@@ -54,9 +54,16 @@ export function packagePromptOwners(manifest: PlanPackageManifest): Map<string, 
 }
 
 export function normalizePackageWatchPath(path: string): string {
-  return toPackagePosixPath(path)
-    .replace(/^\.\/+/, "")
-    .replace(/\/+$/, "");
+  const normalized = toPackagePosixPath(path);
+  let start = 0;
+  if (normalized.startsWith("./")) {
+    start = 2;
+    while (normalized[start] === "/") start += 1;
+  }
+
+  let end = normalized.length;
+  while (end > start && normalized[end - 1] === "/") end -= 1;
+  return normalized.slice(start, end);
 }
 
 export function isPackageNodesPath(path: string): boolean {
