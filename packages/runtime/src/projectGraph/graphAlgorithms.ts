@@ -18,7 +18,10 @@ export function reachable(adjacency: Map<string, string[]>, from: string, to: st
   return false;
 }
 
-export function findCycle(adjacency: Map<string, string[]>): string[] | null {
+export function findCycle(
+  adjacency: Map<string, string[]>,
+  direction: "directed" | "undirected" = "directed"
+): string[] | null {
   const visiting = new Set<string>();
   const visited = new Set<string>();
 
@@ -38,6 +41,9 @@ export function findCycle(adjacency: Map<string, string[]>): string[] | null {
         continue;
       }
       frame.nextIndex += 1;
+      if (direction === "undirected" && next === stack[stack.length - 2]?.id) {
+        continue;
+      }
       if (!adjacency.has(next)) {
         continue;
       }
@@ -55,6 +61,58 @@ export function findCycle(adjacency: Map<string, string[]>): string[] | null {
     }
   }
   return null;
+}
+
+export function findStrongComponents(adjacency: Map<string, string[]>): Map<string, string> {
+  const incoming = new Map<string, string[]>();
+  for (const [from, dependencies] of adjacency) {
+    for (const to of dependencies) {
+      addAdjacency(incoming, to, from);
+    }
+  }
+
+  const visited = new Set<string>();
+  const finished: string[] = [];
+  for (const id of adjacency.keys()) {
+    if (visited.has(id)) {
+      continue;
+    }
+    visited.add(id);
+    const stack = [{ id, nextIndex: 0 }];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      const next = adjacency.get(frame.id)?.[frame.nextIndex];
+      if (next === undefined) {
+        finished.push(frame.id);
+        stack.pop();
+        continue;
+      }
+      frame.nextIndex += 1;
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push({ id: next, nextIndex: 0 });
+      }
+    }
+  }
+
+  const components = new Map<string, string>();
+  for (const id of finished.reverse()) {
+    if (components.has(id)) {
+      continue;
+    }
+    components.set(id, id);
+    const stack = [id];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      for (const next of incoming.get(current) ?? []) {
+        if (!components.has(next)) {
+          components.set(next, id);
+          stack.push(next);
+        }
+      }
+    }
+  }
+  return components;
 }
 
 export function addAdjacency(adjacency: Map<string, string[]>, from: string, to: string): void {

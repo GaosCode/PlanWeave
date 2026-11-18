@@ -7,7 +7,8 @@ import type {
   ProjectWorkspace,
   ValidationIssue
 } from "../types.js";
-import { findCycle, reachable } from "./graphAlgorithms.js";
+import { addAdjacency, findCycle, reachable } from "./graphAlgorithms.js";
+import { findMixedProjectCycle } from "./mixedProjectCycle.js";
 import {
   parseProjectTaskRefKey,
   projectCanvasEdgeKey,
@@ -39,64 +40,6 @@ function addUnique(map: Map<string, string[]>, from: string, to: string): void {
   if (!values.includes(to)) {
     values.push(to);
   }
-}
-
-function canvasPairKey(from: string, to: string): string {
-  return `${from}\u0000${to}`;
-}
-
-function cycleUsesEdge(cycle: string[], edgeKeys: Set<string>): boolean {
-  for (let index = 0; index < cycle.length - 1; index += 1) {
-    if (edgeKeys.has(canvasPairKey(cycle[index], cycle[index + 1]))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function findMixedCycle(
-  adjacency: Map<string, string[]>,
-  canvasEdgeKeys: Set<string>,
-  crossTaskEdgeKeys: Set<string>
-): string[] | null {
-  const path: string[] = [];
-  const indexesById = new Map<string, number>();
-  const visited = new Set<string>();
-
-  const visit = (id: string): string[] | null => {
-    path.push(id);
-    indexesById.set(id, path.length - 1);
-    for (const next of adjacency.get(id) ?? []) {
-      const index = indexesById.get(next);
-      if (index !== undefined) {
-        const cycle = path.slice(index).concat(next);
-        if (cycleUsesEdge(cycle, canvasEdgeKeys) && cycleUsesEdge(cycle, crossTaskEdgeKeys)) {
-          return cycle;
-        }
-        continue;
-      }
-      if (!visited.has(next) && adjacency.has(next)) {
-        const cycle = visit(next);
-        if (cycle) {
-          return cycle;
-        }
-      }
-    }
-    indexesById.delete(id);
-    path.pop();
-    visited.add(id);
-    return null;
-  };
-
-  for (const id of adjacency.keys()) {
-    if (!visited.has(id)) {
-      const cycle = visit(id);
-      if (cycle) {
-        return cycle;
-      }
-    }
-  }
-  return null;
 }
 
 type CanvasReadResult = {
@@ -183,21 +126,18 @@ export async function compileProjectGraph(
   const canvasDependenciesByCanvas = new Map<string, string[]>();
   const canvasDependentsByCanvas = new Map<string, string[]>();
   const canvasAdjacency = new Map<string, string[]>();
-  const projectCanvasAdjacency = new Map<string, string[]>();
-  const canvasEdgeKeys = new Set<string>();
-  const crossTaskEdgeKeys = new Set<string>();
   const crossTaskDependenciesByTaskRef = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
   const crossTaskDependentsByTaskRef = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
   const taskDependenciesByTaskRef = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
   const taskDependentsByTaskRef = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
   const taskAdjacency = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
+  const localTaskDependencies = new Map<ProjectTaskRefString, ProjectTaskRefString[]>();
   const taskRefsInProjectOrder: ProjectTaskRef[] = [];
 
   for (const canvasId of canvasIdsInOrder) {
     canvasDependenciesByCanvas.set(canvasId, []);
     canvasDependentsByCanvas.set(canvasId, []);
     canvasAdjacency.set(canvasId, []);
-    projectCanvasAdjacency.set(canvasId, []);
   }
 
   const seenEdges = new Set<string>();
@@ -237,8 +177,6 @@ export async function compileProjectGraph(
     addUnique(canvasDependenciesByCanvas, edge.from, edge.to);
     addUnique(canvasDependentsByCanvas, edge.to, edge.from);
     addUnique(canvasAdjacency, edge.from, edge.to);
-    addUnique(projectCanvasAdjacency, edge.from, edge.to);
-    canvasEdgeKeys.add(canvasPairKey(edge.from, edge.to));
   }
 
   const taskIdsByCanvas = new Map<string, Set<string>>();
@@ -268,6 +206,9 @@ export async function compileProjectGraph(
       addUnique(taskDependenciesByTaskRef, from, to);
       addUnique(taskDependentsByTaskRef, to, from);
       addUnique(taskAdjacency, from, to);
+      if (result.taskIds.has(edge.from) && result.taskIds.has(edge.to)) {
+        addAdjacency(localTaskDependencies, from, to);
+      }
     }
   }
 
@@ -332,10 +273,6 @@ export async function compileProjectGraph(
     addUnique(taskDependenciesByTaskRef, from, to);
     addUnique(taskDependentsByTaskRef, to, from);
     addUnique(taskAdjacency, from, to);
-    if (edge.from.canvasId !== edge.to.canvasId) {
-      addUnique(projectCanvasAdjacency, edge.from.canvasId, edge.to.canvasId);
-      crossTaskEdgeKeys.add(canvasPairKey(edge.from.canvasId, edge.to.canvasId));
-    }
   }
 
   const canvasCycle = findCycle(canvasAdjacency);
@@ -358,16 +295,21 @@ export async function compileProjectGraph(
       )
     );
   }
-  const mixedProjectCycle = findMixedCycle(
-    projectCanvasAdjacency,
-    canvasEdgeKeys,
-    crossTaskEdgeKeys
+  const mixedProjectCycle = findMixedProjectCycle(
+    canvasDependenciesByCanvas,
+    taskIdsByCanvas,
+    localTaskDependencies,
+    crossTaskDependenciesByTaskRef
   );
   if (mixedProjectCycle) {
+    const { path, ambiguousWaits } = mixedProjectCycle;
+    const details = ambiguousWaits
+      .map(({ from, to, via }) => `${from} -> ${to} via ${via} dependency`)
+      .join(", ");
     errors.push(
       issue(
         "project_mixed_depends_on_cycle",
-        `Mixed project dependency cycle detected: ${mixedProjectCycle.join(" -> ")}.`,
+        `Mixed project dependency cycle detected: ${path.join(" -> ")}.${details ? ` Used ${details}.` : ""}`,
         "crossTaskEdges"
       )
     );

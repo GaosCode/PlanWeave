@@ -13,6 +13,7 @@ import {
   projectGraphPath,
   projectGraphSchema
 } from "../projectGraph/index.js";
+import type { ProjectCrossTaskEdge, ProjectGraphManifest } from "../projectGraph/types.js";
 import { manifestSchema } from "../schema/manifest.js";
 import { createEmptyState } from "../state.js";
 import type { PlanPackageManifest } from "../types.js";
@@ -70,6 +71,41 @@ async function createTwoCanvasProject(manifest = projectGraph()) {
   await writePromptFiles(desktopPackageDir, desktopManifest);
   await writeJsonFile(projectGraphPath(init.workspace), manifest);
   return loadProjectGraph(root);
+}
+
+async function createCycleProject(
+  canvasManifests: Record<string, PlanPackageManifest>,
+  edges: ProjectGraphManifest["edges"],
+  crossTaskEdges: ProjectGraphManifest["crossTaskEdges"]
+) {
+  const { root, init } = await createTestWorkspace();
+  for (const [id, manifest] of Object.entries(canvasManifests)) {
+    const packageDir = join(init.workspace.workspaceRoot, "canvases", id, "package");
+    await writeJsonFile(join(packageDir, "manifest.json"), manifest);
+    await writePromptFiles(packageDir, manifest);
+  }
+  await writeJsonFile(projectGraphPath(init.workspace), {
+    version: "plan-project/v1",
+    canvases: Object.keys(canvasManifests).map((id) =>
+      canonicalProjectCanvasNode({ id, title: id })
+    ),
+    edges,
+    crossTaskEdges
+  });
+  return loadProjectGraph(root);
+}
+
+function crossTaskEdge(
+  fromCanvas: string,
+  toCanvas: string,
+  fromTask = "T-001",
+  toTask = "T-001"
+): ProjectCrossTaskEdge {
+  return {
+    from: { canvasId: fromCanvas, taskId: fromTask },
+    to: { canvasId: toCanvas, taskId: toTask },
+    type: "depends_on"
+  };
 }
 
 async function writeLegacyRootDefaultCanvas(
@@ -211,6 +247,150 @@ describe("project graph schema and compiler", () => {
     expect(codes(graph)).toContain("project_mixed_depends_on_cycle");
     expect(codes(graph)).not.toContain("project_task_depends_on_cycle");
     expect(codes(graph)).not.toContain("project_canvas_depends_on_cycle");
+  });
+
+  it("reports the same closed task path for all six cross-task edge orders", async () => {
+    const loaded = await createCycleProject(
+      {
+        A: basicManifest({ includeSecondTask: true }),
+        B: basicManifest({ includeSecondTask: true }),
+        C: basicManifest()
+      },
+      [{ from: "C", to: "B", type: "depends_on" }],
+      [crossTaskEdge("A", "B", "T-002", "T-002"), crossTaskEdge("B", "A"), crossTaskEdge("A", "C")]
+    );
+    const results = [];
+    for (const order of [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0]
+    ]) {
+      const graph = await compileProjectGraph({
+        ...loaded,
+        manifest: {
+          ...loaded.manifest,
+          crossTaskEdges: order.map((index) => loaded.manifest.crossTaskEdges[index])
+        }
+      });
+      results.push({ order: order.join(""), errors: graph.diagnostics.errors });
+    }
+    for (const { order, errors } of results) {
+      expect.soft(errors, order).toEqual([
+        {
+          code: "project_mixed_depends_on_cycle",
+          message:
+            "Mixed project dependency cycle detected: A::T-001 -> C::T-001 -> B::T-001 -> A::T-001.",
+          path: "crossTaskEdges"
+        }
+      ]);
+    }
+  });
+
+  it("also follows same-canvas task blockers on a mixed cycle", async () => {
+    const loaded = await createCycleProject(
+      {
+        C: basicManifest(),
+        B: basicManifest(),
+        A: basicManifest(),
+        D: basicManifest({ includeSecondTask: true, taskDependsOn: ["T-002"] })
+      },
+      [{ from: "C", to: "B", type: "depends_on" }],
+      [crossTaskEdge("A", "C"), crossTaskEdge("B", "D"), crossTaskEdge("D", "A", "T-002")]
+    );
+
+    const graph = await compileProjectGraph(loaded);
+
+    expect(graph.diagnostics.errors).toEqual([
+      {
+        code: "project_mixed_depends_on_cycle",
+        path: "crossTaskEdges",
+        message:
+          "Mixed project dependency cycle detected: A::T-001 -> C::T-001 -> B::T-001 -> D::T-001 -> D::T-002 -> A::T-001."
+      }
+    ]);
+  });
+
+  it("accepts opposite canvas references when task endpoints cannot form a waiting cycle", async () => {
+    const loaded = await createCycleProject(
+      {
+        A: basicManifest({ includeSecondTask: true }),
+        B: basicManifest({ includeSecondTask: true }),
+        C: basicManifest()
+      },
+      [{ from: "C", to: "A", type: "depends_on" }],
+      [
+        crossTaskEdge("A", "B"),
+        crossTaskEdge("B", "A", "T-002", "T-002"),
+        crossTaskEdge("B", "C", "T-002")
+      ]
+    );
+
+    const graph = await compileProjectGraph(loaded);
+
+    expect(graph.diagnostics.errors).toEqual([]);
+  });
+
+  it.each([
+    { description: "disjoint", from: "C" },
+    { description: "sharing one task", from: "A" }
+  ])("keeps pure cycles $description separate", async ({ from }) => {
+    const loaded = await createCycleProject(
+      {
+        A: basicManifest({ includeSecondTask: true, taskDependsOn: ["T-002"] }),
+        B: basicManifest(),
+        C: basicManifest(),
+        D: basicManifest()
+      },
+      [
+        { from: "A", to: "B", type: "depends_on" },
+        { from: "B", to: "A", type: "depends_on" }
+      ],
+      [crossTaskEdge(from, "D"), crossTaskEdge("D", from)]
+    );
+
+    expect(codes(await compileProjectGraph(loaded))).toEqual([
+      "project_canvas_depends_on_cycle",
+      "project_task_depends_on_cycle"
+    ]);
+  });
+
+  it("finds a mixed cycle even when every participating edge is also on a pure cycle", async () => {
+    const loaded = await createCycleProject(
+      { A: basicManifest(), B: basicManifest(), C: basicManifest() },
+      [
+        { from: "A", to: "B", type: "depends_on" },
+        { from: "B", to: "A", type: "depends_on" }
+      ],
+      [crossTaskEdge("A", "B"), crossTaskEdge("B", "C"), crossTaskEdge("C", "A")]
+    );
+
+    const graph = await compileProjectGraph(loaded);
+
+    expect(codes(graph)).toEqual([
+      "project_canvas_depends_on_cycle",
+      "project_task_depends_on_cycle",
+      "project_mixed_depends_on_cycle"
+    ]);
+    expect(graph.diagnostics.errors[2].message).toMatch(
+      /A::T-001 -> B::T-001 -> (?:A::T-001\. Used A::T-001 -> B::T-001 via task dependency|C::T-001 -> A::T-001\. Used A::T-001 -> B::T-001 via canvas dependency)\.$/
+    );
+  });
+
+  it("preserves canvas-only diagnostics but does not propagate a mixed wait through an empty canvas", async () => {
+    const loaded = await createCycleProject(
+      { A: basicManifest(), B: basicManifest(), Empty: { ...basicManifest(), nodes: [] } },
+      [
+        { from: "A", to: "Empty", type: "depends_on" },
+        { from: "Empty", to: "B", type: "depends_on" },
+        { from: "B", to: "A", type: "depends_on" }
+      ],
+      [crossTaskEdge("B", "A")]
+    );
+
+    expect(codes(await compileProjectGraph(loaded))).toEqual(["project_canvas_depends_on_cycle"]);
   });
 
   it("detects task cycles from same-canvas and cross-task edges", async () => {
