@@ -125,6 +125,140 @@ async function loadPages(f: Awaited<ReturnType<typeof panel>>, depth: number) {
   for (let page = 1; page < depth; page += 1) await act(async () => f.result.current.loadMore());
 }
 
+describe("comments panel initial tracking", () => {
+  const forbidden = {
+    kind: "forbidden",
+    code: "initial_comments_forbidden",
+    message: "Initial comments forbidden",
+    httpStatus: 403,
+    retryable: false
+  };
+
+  async function reopenWithPendingTrack() {
+    const f = await panel(1);
+    f.rerender({ item: taskItem, open: false });
+    const tracked = deferred<CommentListPage>();
+    f.listComments.mockClear().mockReturnValueOnce(tracked.promise);
+    f.rerender({ item: taskItem, open: true });
+    await waitFor(() => expect(f.listComments).toHaveBeenCalledTimes(1));
+    expect(f.reads()).toHaveLength(0);
+    expect(f.result.current.loading).toBe(true);
+    return { ...f, tracked };
+  }
+
+  it.each([
+    "success",
+    "403"
+  ])("loads one first page after a retired tracking %s", async (outcome) => {
+    const f = await reopenWithPendingTrack();
+    const latest = commentProjection("comment-1", "current after catchup", 2);
+    f.setRecords([latest]);
+    const firstPage = deferred<CommentListPage>();
+    f.listComments.mockImplementation(async (query: Query) =>
+      query.limit === pageSize ? firstPage.promise : f.readPage(query)
+    );
+    await act(async () => {
+      f.emitObserver({
+        ...exampleObserverCatchupRequired,
+        profileId: "profile-1",
+        projectId: "project-1"
+      });
+    });
+    expect(f.shell.controller.getSnapshot().syncPhase).toBe("ready");
+    expect(Object.values(f.shell.controller.getSnapshot().commentsByWorkItem)).toEqual([[latest]]);
+
+    await act(async () => {
+      if (outcome === "403") f.tracked.reject(forbidden);
+      else {
+        f.tracked.resolve({
+          items: [commentProjection("comment-1", "retired from previous generation", 99)],
+          nextCursor: null
+        });
+      }
+    });
+    expect(f.result.current).toMatchObject({
+      mode: "loading",
+      loading: true,
+      actionError: null,
+      canCompose: true,
+      rows: []
+    });
+    expect(f.reads()).toEqual([expect.objectContaining({ workItem: taskItem, cursor: undefined })]);
+    expect(Object.values(f.shell.controller.getSnapshot().commentsByWorkItem)).toEqual([[latest]]);
+
+    await act(async () => firstPage.resolve({ items: [latest], nextCursor: null }));
+    expect(f.result.current).toMatchObject({
+      mode: "ready",
+      loading: false,
+      actionError: null,
+      canCompose: true,
+      rows: [expect.objectContaining({ body: latest.body, revision: 2 })]
+    });
+    expect(f.reads()).toHaveLength(1);
+  });
+
+  it.each([
+    { error: forbidden, mode: "forbidden" },
+    {
+      error: { ...forbidden, kind: "auth", code: "initial_comments_expired", httpStatus: 401 },
+      mode: "auth_expired"
+    }
+  ])("keeps comments readonly when current tracking returns $error.httpStatus", async ({
+    error,
+    mode
+  }) => {
+    const f = await reopenWithPendingTrack();
+    act(() => f.result.current.setDraftBody("unsent draft"));
+    await act(async () => f.tracked.reject(error));
+    expect(f.result.current).toMatchObject({
+      mode,
+      loading: false,
+      canCompose: false,
+      draft: { body: "unsent draft" }
+    });
+    expect(f.result.current.actionError).toContain(error.code);
+    expect(f.listComments).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "project switch",
+    "unmount"
+  ])("discards a tracking denial after %s", async (transition) => {
+    const f = await reopenWithPendingTrack();
+    if (transition === "unmount") f.unmount();
+    else {
+      f.setRecords([
+        { ...commentProjection("comment-1", "project B comment"), projectId: "project-B" }
+      ]);
+      await act(async () => {
+        f.changeStatus("project-B");
+        await f.shell.controller.setActiveProject(
+          scopedProjectFixture({
+            profileId: "profile-1",
+            projectId: "project-B",
+            canvasId: "canvas-1"
+          })
+        );
+      });
+      await waitFor(() => expect(f.result.current.rows[0]?.body).toBe("project B comment"));
+      act(() => f.result.current.setDraftBody("project B draft"));
+    }
+    f.listComments.mockClear();
+    await act(async () => f.tracked.reject(forbidden));
+    expect(f.listComments).not.toHaveBeenCalled();
+    if (transition === "project switch") {
+      expect(f.result.current).toMatchObject({
+        mode: "ready",
+        canCompose: true,
+        loading: false,
+        actionError: null,
+        draft: { body: "project B draft" },
+        rows: [expect.objectContaining({ body: "project B comment" })]
+      });
+    }
+  });
+});
+
 describe("comments panel paginated revalidation", () => {
   it("refreshes later-page edits and tombstones without dropping raw history, drafts or attachments", async () => {
     const f = await panel(pageSize * 3 + 5);
@@ -291,6 +425,114 @@ describe("comments panel paginated revalidation", () => {
     );
     expect(f.result.current.rows).toHaveLength(pageSize * 2);
     expect(f.reads()).toHaveLength(2);
+  });
+
+  it("drains an Observer comment invalidation after member recovery fails again", async () => {
+    const f = await panel(pageSize + 2);
+    const { controller } = f.shell;
+    const members = vi.mocked(f.api.listCollaborationMembers);
+    const unavailable = {
+      kind: "offline",
+      code: "members_unavailable",
+      message: "Members temporarily unavailable",
+      httpStatus: 503,
+      retryable: true
+    };
+    members.mockRejectedValueOnce(unavailable);
+    await act(async () => {
+      f.result.current.setDraftBody("same draft");
+      await controller.refreshAuthoritative();
+    });
+    expect(f.result.current.canCompose).toBe(false);
+    members.mockClear();
+    const retry = deferred<Awaited<ReturnType<typeof members>>>();
+    members.mockReturnValueOnce(retry.promise);
+    f.listComments.mockClear();
+    let refreshing!: Promise<void>;
+    act(() => {
+      refreshing = f.result.current.refresh();
+    });
+    await waitFor(() => expect(members).toHaveBeenCalledTimes(1));
+
+    const next = records(pageSize + 2);
+    next[0] = { ...next[0]!, body: "edited while recovering", revision: 2 };
+    f.setRecords(next);
+    act(() => f.invalidate());
+    await waitFor(() => expect(controller.getSnapshot().observerCursor).toBe(1));
+    expect(f.reads()).toHaveLength(0);
+    await act(async () => {
+      retry.reject(unavailable);
+      await refreshing;
+    });
+
+    expect(f.result.current.rows[0]?.body).toBe("edited while recovering");
+    expect(f.reads()).toHaveLength(1);
+    expect(f.result.current.loading).toBe(false);
+    expect(f.result.current.actionError).toContain("members_unavailable");
+    expect(f.result.current.canCompose).toBe(false);
+    expect(f.result.current.draft.body).toBe("same draft");
+  });
+
+  it.each([
+    { operation: "refresh", stale: "resolution", expectedDepth: 1 },
+    { operation: "loadMore", stale: "rejection", expectedDepth: 2 }
+  ] as const)("drains same-project catchup after stale $operation $stale", async ({
+    operation,
+    stale,
+    expectedDepth
+  }) => {
+    const f = await panel(pageSize * 2 + 2);
+    const pending = deferred<CommentListPage>();
+    f.listComments.mockClear().mockReturnValueOnce(pending.promise);
+    let reading!: Promise<void>;
+    act(() => {
+      reading = f.result.current[operation]();
+    });
+    await waitFor(() => expect(f.reads()).toHaveLength(1));
+
+    const next = records(pageSize * 2 + 2);
+    next[0] = { ...next[0]!, body: "caught-up comment", revision: 2 };
+    f.setRecords(next);
+    const current = deferred<CommentListPage>();
+    f.listComments.mockImplementation(async (query: Query) =>
+      query.limit === pageSize && !query.cursor ? current.promise : f.readPage(query)
+    );
+    await act(async () => {
+      f.emitObserver({
+        ...exampleObserverCatchupRequired,
+        profileId: "profile-1",
+        projectId: "project-1"
+      });
+    });
+    expect(f.shell.controller.getSnapshot().syncPhase).toBe("ready");
+
+    await act(async () => {
+      if (stale === "resolution") {
+        pending.resolve({
+          items: [{ ...next[0]!, body: "retired response", revision: 99 }],
+          nextCursor: null
+        });
+      } else {
+        pending.reject({
+          kind: "forbidden",
+          code: "retired_read",
+          message: "Retired read",
+          retryable: false
+        });
+      }
+    });
+    await waitFor(() => expect(f.reads()).toHaveLength(2));
+    expect(f.result.current.loading).toBe(true);
+    expect(f.result.current.rows[0]?.body).toBe("body-1");
+    expect(f.result.current.actionError).toBeNull();
+    await act(async () => {
+      current.resolve(f.readPage({ workItem: taskItem, limit: pageSize, includeTombstoned: true }));
+      await reading;
+    });
+    expect(f.result.current.rows).toHaveLength(pageSize * expectedDepth);
+    expect(f.result.current.rows[0]?.body).toBe("caught-up comment");
+    expect(f.result.current.canCompose).toBe(true);
+    expect(f.result.current.loading || f.result.current.loadingMore).toBe(false);
   });
 
   it("preserves append intent arriving during revalidation and does not publish a partial failed refresh", async () => {

@@ -166,6 +166,16 @@ export class CollaborationReadModelController {
     return this.cachedSnapshot;
   }
 
+  captureReadScope(scope: CollaborationOperationScope): () => boolean {
+    const generation = this.state.generation;
+    return () =>
+      !this.disposed &&
+      generation === this.state.generation &&
+      this.operationSessionId === scope.sessionId &&
+      this.state.profileId === scope.profileId &&
+      this.state.projectId === scope.projectId;
+  }
+
   subscribe(listener: (snapshot: CollaborationReadModelSnapshot) => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -250,7 +260,7 @@ export class CollaborationReadModelController {
   }
 
   async refreshAuthoritative(
-    meta: { reason: string } = { reason: "manual" },
+    meta: { reason: string; deferTrackedCommentKey?: string } = { reason: "manual" },
     generation = this.state.generation
   ): Promise<AuthoritativeRefreshResult> {
     this.assertOpen();
@@ -273,7 +283,9 @@ export class CollaborationReadModelController {
       }
       this.emit();
 
-      const trackedComments = [...this.state.trackedCommentWorkItems.values()];
+      const trackedComments = [...this.state.trackedCommentWorkItems].flatMap(([key, workItem]) =>
+        key === meta.deferTrackedCommentKey ? [] : [workItem]
+      );
       const authorityRefresh = this.authorityReads.startBatch(
         [...this.state.trackedAuthorityWorkItems.values()],
         generation

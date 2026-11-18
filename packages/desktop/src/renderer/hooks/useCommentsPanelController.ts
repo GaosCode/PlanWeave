@@ -120,6 +120,12 @@ function mapBoundaryError(error: unknown): CollaborationBoundaryErrorView {
   };
 }
 
+function commentAccessPhase(error: CollaborationBoundaryErrorView | null) {
+  if (error?.kind === "auth") return "auth_expired";
+  if (error?.kind === "forbidden") return "forbidden";
+  return null;
+}
+
 /**
  * On-demand comments controller for one WorkItemRef.
  * Reuses the shared collaboration hub for identity/sync; history is lazy-loaded
@@ -156,6 +162,16 @@ export function useCommentsPanelController(
   const [pagination, setPagination] = useState(emptyCommentPaginationSnapshot);
   const { items: comments, nextCursor, loading, loadingMore } = pagination;
   const paginationRef = useRef<CommentPaginationSession | null>(null);
+  const refreshRef = useRef<{
+    session: CommentPaginationSession;
+    deferInvalidation: boolean;
+    completion: Promise<void>;
+  } | null>(null);
+  const [refreshState, setRefreshState] = useState<{ scope: object; recovering: boolean } | null>(
+    null
+  );
+  const [pageAccessPhase, setPageAccessPhase] =
+    useState<ReturnType<typeof commentAccessPhase>>(null);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
@@ -175,6 +191,8 @@ export function useCommentsPanelController(
   const connectionScopeKey = JSON.stringify([
     args.enabled !== false,
     operationScope?.sessionId,
+    operationScope?.profileId,
+    operationScope?.projectId,
     activeProfile?.serverBaseUrl,
     activeProfile?.credentialRevision,
     activeProfile?.humanPrincipalId,
@@ -182,8 +200,16 @@ export function useCommentsPanelController(
     status?.workspaceConnection.credentialRevision
   ]);
   const scopeToken = useMemo(
-    () => ({ api, controller, open: args.open, scopeKey, workKey, connectionScopeKey }),
-    [api, controller, args.open, scopeKey, workKey, connectionScopeKey]
+    () => ({
+      api,
+      controller,
+      open: args.open,
+      scopeKey,
+      workKey,
+      connectionScopeKey,
+      canvasId: snapshot.canvasId
+    }),
+    [api, controller, args.open, scopeKey, workKey, connectionScopeKey, snapshot.canvasId]
   );
   useLayoutEffect(() => {
     currentScopeRef.current = scopeToken;
@@ -214,12 +240,16 @@ export function useCommentsPanelController(
   const storedDraft = useSyncExternalStore(subscribeCommentDrafts, getDraftSnapshot);
   const draft = storedDraft ?? { body: "", showPreview: false };
 
+  const refreshing = refreshState?.scope === scopeToken;
+  const recovering = refreshing && refreshState.recovering;
+  const syncPhase = pageAccessPhase ?? snapshot.syncPhase;
   const canMutate =
     sessionConnected &&
-    (snapshot.syncPhase === "ready" ||
-      snapshot.syncPhase === "degraded" ||
-      snapshot.syncPhase === "stale_conflict" ||
-      snapshot.syncPhase === "loading");
+    !recovering &&
+    (syncPhase === "ready" ||
+      syncPhase === "degraded" ||
+      syncPhase === "stale_conflict" ||
+      (syncPhase === "loading" && !snapshot.lastError?.retryable));
 
   const invalidationVersion = workKey
     ? snapshot.commentInvalidationVersionByWorkItem[workKey]
@@ -231,11 +261,20 @@ export function useCommentsPanelController(
     setPagination(emptyCommentPaginationSnapshot());
     setSubmitting(false);
     setActionError(null);
+    setRefreshState(null);
+    setPageAccessPhase(null);
     if (!args.open || !args.workItem || !sessionConnected || !api || !operationScope) return;
     const generation = generationRef.current;
     const workItem = args.workItem;
+    const isCurrentPagination = (): boolean =>
+      isCurrentScope() && generation === generationRef.current && paginationRef.current === session;
+    const captureReadScope = () => {
+      const isCurrentRead = controller?.captureReadScope(operationScope);
+      return () => isCurrentPagination() && (isCurrentRead?.() ?? true);
+    };
     const session = new CommentPaginationSession({
       initialVersion: invalidationVersion ?? 0,
+      captureReadScope,
       listPage: (cursor) =>
         api.listCollaborationComments({
           operationScope,
@@ -245,38 +284,43 @@ export function useCommentsPanelController(
           cursor
         }),
       onChange: (next) => {
-        if (
-          isCurrentScope() &&
-          generation === generationRef.current &&
-          paginationRef.current === session
-        )
-          setPagination(next);
+        if (isCurrentPagination()) setPagination(next);
       },
       onError: (error) => {
-        if (isCurrentScope() && generation === generationRef.current)
-          setActionError(collaborationErrorMessage(mapBoundaryError(error)));
+        if (!isCurrentPagination()) return;
+        const boundary = mapBoundaryError(error);
+        const phase = commentAccessPhase(boundary);
+        if (phase) setPageAccessPhase(phase);
+        setActionError(collaborationErrorMessage(boundary));
       },
       onRequestStart: () => {
-        if (isCurrentScope() && generation === generationRef.current) setActionError(null);
+        if (isCurrentPagination()) setActionError(null);
+      },
+      onPageApplied: () => {
+        if (isCurrentPagination()) setPageAccessPhase(null);
       }
     });
     paginationRef.current = session;
     setPagination({ ...emptyCommentPaginationSnapshot(), loading: true });
     void (async () => {
+      const isCurrentTrackedRead = captureReadScope();
       try {
-        if (controller) await controller.trackWorkItemComments(workItem);
-        if (!isCurrentScope() || generation !== generationRef.current) return;
-        await session.start();
+        if (controller && isCurrentTrackedRead()) await controller.trackWorkItemComments(workItem);
       } catch (error) {
-        if (isCurrentScope() && generation === generationRef.current) {
-          setActionError(collaborationErrorMessage(mapBoundaryError(error)));
+        if (isCurrentTrackedRead()) {
+          const boundary = mapBoundaryError(error);
+          setPageAccessPhase(commentAccessPhase(boundary));
+          setActionError(collaborationErrorMessage(boundary));
           setPagination((current) => ({ ...current, loading: false, loadingMore: false }));
+          return;
         }
       }
+      if (isCurrentPagination()) await session.start();
     })();
     return () => {
       session.dispose();
       if (paginationRef.current === session) paginationRef.current = null;
+      if (refreshRef.current?.session === session) refreshRef.current = null;
     };
   }, [scopeToken, sessionConnected]);
 
@@ -288,8 +332,9 @@ export function useCommentsPanelController(
       !isCurrentScope()
     )
       return;
-    if (invalidationVersion !== undefined)
-      void paginationRef.current?.invalidate(invalidationVersion);
+    const session = paginationRef.current;
+    if (refreshRef.current?.session === session && refreshRef.current?.deferInvalidation) return;
+    if (invalidationVersion !== undefined) void session?.invalidate(invalidationVersion);
   }, [
     activeProfile?.profileId,
     activeProfile?.projectId,
@@ -320,8 +365,8 @@ export function useCommentsPanelController(
   const mode = resolveCommentsPanelMode({
     sessionConnected,
     sessionPhase: status?.session.phase ?? null,
-    syncPhase: snapshot.syncPhase,
-    loading,
+    syncPhase,
+    loading: loading || refreshing,
     hasComments: rows.length > 0,
     lastErrorKind: snapshot.lastError?.kind ?? (actionError ? "error" : null)
   });
@@ -342,9 +387,82 @@ export function useCommentsPanelController(
     [args.workItem, isCurrentScope, scopeKey]
   );
 
-  const refresh = useCallback(async () => {
-    if (sessionConnected && isCurrentScope()) await paginationRef.current?.refresh();
-  }, [isCurrentScope, sessionConnected]);
+  const refresh = useCallback((): Promise<void> => {
+    const session = paginationRef.current;
+    if (!sessionConnected || !isCurrentScope() || !session || !workKey || !operationScope)
+      return Promise.resolve();
+    if (refreshRef.current?.session === session) return refreshRef.current.completion;
+
+    const current = controller?.getSnapshot();
+    if (current?.syncPhase === "auth_expired" || current?.syncPhase === "forbidden")
+      return Promise.resolve();
+
+    const recoveryController =
+      current?.lastError?.retryable &&
+      (current.syncPhase === "error" ||
+        current.syncPhase === "disconnected" ||
+        current.syncPhase === "reconnecting" ||
+        current.syncPhase === "loading")
+        ? controller
+        : null;
+    const generation = generationRef.current;
+    const isCurrentPanel = () =>
+      isCurrentScope() && generation === generationRef.current && paginationRef.current === session;
+    const isCurrentRead = controller?.captureReadScope(operationScope);
+    const isCurrent = () => isCurrentPanel() && (isCurrentRead?.() ?? true);
+    if (!isCurrent()) return Promise.resolve();
+    const pending = { scope: scopeToken, recovering: recoveryController !== null };
+    setRefreshState(pending);
+    setActionError(null);
+    const releaseInvalidation = () => {
+      flight.deferInvalidation = false;
+      if (!controller || !isCurrentPanel() || !controller.captureReadScope(operationScope)())
+        return;
+      const version = controller.getSnapshot().commentInvalidationVersionByWorkItem[workKey];
+      if (version !== undefined) return session.invalidate(version);
+    };
+    const completion = Promise.resolve().then(async () => {
+      let refreshError: string | null = null;
+      try {
+        if (!isCurrent()) return;
+        if (recoveryController) {
+          const result = await recoveryController.refreshAuthoritative({
+            reason: "comments_panel_recovery",
+            deferTrackedCommentKey: workKey
+          });
+          if (!isCurrent() || result.status === "retired") return;
+          if (result.status === "failed") {
+            refreshError = collaborationErrorMessage(result.error);
+            return;
+          }
+          const refreshed = recoveryController.getSnapshot();
+          if (result.status !== "applied" || refreshed.syncPhase !== "ready") {
+            refreshError = refreshed.lastError
+              ? collaborationErrorMessage(refreshed.lastError)
+              : args.t("commentsError");
+            return;
+          }
+        }
+        const page = session.refresh();
+        void releaseInvalidation();
+        await page;
+      } catch (error) {
+        refreshError = collaborationErrorMessage(error);
+      } finally {
+        if (flight.deferInvalidation) await releaseInvalidation();
+        if (refreshRef.current === flight) {
+          refreshRef.current = null;
+          if (isCurrentPanel()) {
+            if (refreshError !== null && isCurrent()) setActionError(refreshError);
+            setRefreshState(null);
+          }
+        }
+      }
+    });
+    const flight = { session, deferInvalidation: pending.recovering, completion };
+    refreshRef.current = flight;
+    return completion;
+  }, [args.t, controller, isCurrentScope, operationScope, scopeToken, sessionConnected, workKey]);
 
   const loadMore = useCallback(async () => {
     if (sessionConnected && isCurrentScope()) await paginationRef.current?.loadMore();
@@ -640,11 +758,17 @@ export function useCommentsPanelController(
     rows,
     draft,
     stagedAttachments,
-    loading,
+    loading: loading || refreshing,
     loadingMore,
     hasMore: nextCursor != null,
     submitting,
-    actionError,
+    actionError:
+      actionError ??
+      (!refreshing &&
+      snapshot.lastError &&
+      (syncPhase === "error" || syncPhase === "auth_expired" || syncPhase === "forbidden")
+        ? collaborationErrorMessage(snapshot.lastError)
+        : null),
     canCompose: canMutate && Boolean(args.workItem) && sessionConnected,
     setDraftBody,
     setShowPreview,

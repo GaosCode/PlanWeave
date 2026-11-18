@@ -34,16 +34,17 @@ export class CommentPaginationSession {
   private started = false;
   private retired = false;
   private generation = 0;
-  private requestIdentity = 0;
   private active: Promise<void> | null = null;
 
   constructor(
     private readonly options: {
       initialVersion: number;
       listPage(cursor?: CommentListCursor): Promise<CommentListPage>;
+      captureReadScope?(): () => boolean;
       onChange(snapshot: CommentPaginationSnapshot): void;
       onError(error: unknown): void;
       onRequestStart(): void;
+      onPageApplied?(): void;
     }
   ) {
     this.dirtyVersion = options.initialVersion;
@@ -70,7 +71,6 @@ export class CommentPaginationSession {
   refresh(): Promise<void> {
     if (this.retired) return Promise.resolve();
     this.generation += 1;
-    this.requestIdentity += 1;
     this.resetRequested = true;
     this.requestedDepth = 1;
     this.started = true;
@@ -89,7 +89,6 @@ export class CommentPaginationSession {
   dispose(): void {
     this.retired = true;
     this.generation += 1;
-    this.requestIdentity += 1;
   }
 
   private needsWork(): boolean {
@@ -107,10 +106,7 @@ export class CommentPaginationSession {
     if (this.retired || !this.started) return Promise.resolve();
     if (this.active) return this.active;
     // Install the flight before callbacks can synchronously request another operation.
-    const completion = Promise.resolve().then(() => this.run());
-    this.active = completion.finally(() => {
-      this.active = null;
-    });
+    this.active = Promise.resolve().then(() => this.run());
     return this.active;
   }
 
@@ -118,12 +114,11 @@ export class CommentPaginationSession {
     try {
       while (this.needsWork()) {
         const generation = this.generation;
-        const request = ++this.requestIdentity;
-        const current = () =>
-          !this.retired && generation === this.generation && request === this.requestIdentity;
+        const isCurrentRead = this.options.captureReadScope?.();
+        const current = () => generation === this.generation && (isCurrentRead?.() ?? true);
+        if (!current()) break;
         const version = this.dirtyVersion;
         const reset = this.resetRequested;
-        this.resetRequested = false;
         const replace = reset || this.pageDepth === 0 || version > this.appliedVersion;
         const limit =
           reset || this.pageDepth === 0
@@ -155,17 +150,21 @@ export class CommentPaginationSession {
             depth = this.pageDepth + 1;
           }
           if (!current()) continue;
+          this.resetRequested = false;
           this.pageDepth = depth;
           this.appliedVersion = version;
           this.requestedDepth = cursor === null ? depth : Math.max(this.requestedDepth, depth);
           this.publish(items, cursor);
+          this.options.onPageApplied?.();
         } catch (error) {
           if (!current()) continue;
+          this.resetRequested = false;
           this.options.onError(error);
-          break;
+          if (version === this.dirtyVersion) break;
         }
       }
     } finally {
+      this.active = null;
       if (!this.retired) {
         this.snapshot = { ...this.snapshot, loading: false, loadingMore: false };
         this.options.onChange(this.snapshot);

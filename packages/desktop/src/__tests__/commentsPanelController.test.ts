@@ -633,6 +633,245 @@ describe("comments hook mutation scope and composer ownership", () => {
   });
 });
 
+const unavailableMembers = {
+  kind: "offline",
+  code: "members_unavailable",
+  message: "Members temporarily unavailable",
+  httpStatus: 503,
+  retryable: true
+};
+
+async function failCommentAuthority(panel: Awaited<ReturnType<typeof scopedPanel>>) {
+  const members = vi.mocked(panel.api.listCollaborationMembers);
+  members.mockRejectedValueOnce(unavailableMembers);
+  await act(async () => {
+    await panel.shell.controller.refreshAuthoritative();
+    panel.result.current.setDraftBody("unsent same-panel draft");
+  });
+  expect(panel.result.current.canCompose).toBe(false);
+  panel.listComments.mockClear();
+  members.mockClear();
+  return members;
+}
+
+describe("comments panel refresh recovery", () => {
+  it.each(
+    [[], [commentProjection("comment-2", "current Server row")]].map((items) => ({ items }))
+  )("restores writes and preserves the draft with $items.length current rows", async ({
+    items
+  }) => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    const memberPage = await members();
+    members.mockClear();
+    const pendingMembers = deferred<typeof memberPage>();
+    members.mockReturnValueOnce(pendingMembers.promise);
+    panel.listComments.mockResolvedValueOnce({ items, nextCursor: null });
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    await act(async () => {
+      first = panel.result.current.refresh();
+      second = panel.result.current.refresh();
+    });
+    await waitFor(() => expect(members).toHaveBeenCalledTimes(1));
+    expect(panel.result.current.loading).toBe(true);
+    expect(panel.result.current.canCompose).toBe(false);
+    expect(panel.listComments).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pendingMembers.resolve(memberPage);
+      await Promise.all([first, second]);
+    });
+
+    expect(members).toHaveBeenCalledTimes(1);
+    expect(panel.listComments).toHaveBeenCalledTimes(1);
+    expect(panel.result.current.rows.map((row) => row.body)).toEqual(
+      items.map((item) => item.body)
+    );
+    expect(panel.result.current.mode).toBe(items.length ? "ready" : "empty");
+    expect(panel.result.current.actionError).toBeNull();
+    expect(panel.result.current.loading).toBe(false);
+    expect(panel.result.current.canCompose).toBe(true);
+    expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+  });
+
+  it("retries another disconnection and reports a subsequent pagination failure independently", async () => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    members.mockRejectedValueOnce({
+      ...unavailableMembers,
+      code: "members_timeout",
+      kind: "timeout",
+      httpStatus: undefined
+    });
+    await act(async () => panel.result.current.refresh());
+    expect(panel.result.current.actionError).toContain("members_timeout");
+    expect(panel.result.current.loading).toBe(false);
+    expect(panel.result.current.canCompose).toBe(false);
+    expect(panel.listComments).not.toHaveBeenCalled();
+
+    panel.listComments.mockRejectedValueOnce({
+      ...unavailableMembers,
+      code: "comments_unavailable"
+    });
+    await act(async () => panel.result.current.refresh());
+    expect(members).toHaveBeenCalledTimes(2);
+    expect(panel.result.current.actionError).toContain("comments_unavailable");
+    expect(panel.result.current.loading).toBe(false);
+    expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+
+    await act(async () => panel.result.current.refresh());
+    expect(members).toHaveBeenCalledTimes(2);
+    expect(panel.result.current.actionError).toBeNull();
+    expect(panel.result.current.canCompose).toBe(true);
+    expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+  });
+
+  it("keeps the composer readonly when the refreshed page is denied after authority recovers", async () => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    panel.listComments.mockRejectedValueOnce({
+      kind: "forbidden",
+      code: "comments_forbidden",
+      message: "Comments forbidden",
+      httpStatus: 403,
+      retryable: false
+    });
+    await act(async () => panel.result.current.refresh());
+    expect(members).toHaveBeenCalledTimes(1);
+    expect(panel.result.current.mode).toBe("forbidden");
+    expect(panel.result.current.actionError).toContain("comments_forbidden");
+    expect(panel.result.current.canCompose).toBe(false);
+    expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+  });
+
+  it("waits for a superseding members read without using an incomplete recovery receipt", async () => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    const memberPage = await members();
+    members.mockClear();
+    const aggregate = deferred<typeof memberPage>();
+    const successor = deferred<typeof memberPage>();
+    members.mockReturnValueOnce(aggregate.promise).mockReturnValueOnce(successor.promise);
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = panel.result.current.refresh();
+    });
+    await waitFor(() => expect(members).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      panel.emitObserver({
+        type: "human.observer.event",
+        profileId: "profile-1",
+        projectId: "project-1",
+        event: {
+          type: "human.observer.event",
+          protocolVersion: 1,
+          cursor: 1,
+          previousCursor: 0,
+          kind: "membership",
+          occurredAt: "2030-01-01T00:00:02.000Z"
+        }
+      });
+    });
+    await waitFor(() => expect(members).toHaveBeenCalledTimes(2));
+    try {
+      await act(async () => {
+        aggregate.resolve(memberPage);
+        await pending;
+      });
+      expect(panel.listComments).not.toHaveBeenCalled();
+      expect(panel.result.current.canCompose).toBe(false);
+      expect(panel.result.current.loading).toBe(false);
+      expect(panel.result.current.actionError).toContain("members_unavailable");
+    } finally {
+      await act(async () => successor.resolve(memberPage));
+    }
+  });
+
+  it.each([
+    { kind: "forbidden", httpStatus: 403, expectedMode: "forbidden" },
+    { kind: "auth", httpStatus: 401, expectedMode: "auth_expired" }
+  ] as const)("keeps the draft readonly after a $httpStatus recovery rejection", async ({
+    kind,
+    httpStatus,
+    expectedMode
+  }) => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    members.mockRejectedValueOnce({
+      kind,
+      code: `members_${kind}`,
+      message: kind,
+      httpStatus,
+      retryable: false
+    });
+    await act(async () => panel.result.current.refresh());
+    expect(panel.result.current.mode).toBe(expectedMode);
+    expect(panel.result.current.actionError).toContain(`members_${kind}`);
+    expect(panel.result.current.canCompose).toBe(false);
+    expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+    expect(panel.listComments).not.toHaveBeenCalled();
+
+    await act(async () => panel.result.current.refresh());
+    expect(members).toHaveBeenCalledTimes(1);
+    expect(panel.listComments).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "same profile",
+    "other profile",
+    "unmount"
+  ] as const)("retires the old recovery across %s", async (transition) => {
+    const panel = await scopedPanel();
+    const members = await failCommentAuthority(panel);
+    const lateMembers =
+      deferred<Awaited<ReturnType<PlanWeaveCollaborationApi["listCollaborationMembers"]>>>();
+    members.mockReturnValueOnce(lateMembers.promise);
+    let oldRefresh!: Promise<void>;
+    await act(async () => {
+      oldRefresh = panel.result.current.refresh();
+    });
+    await waitFor(() => expect(members).toHaveBeenCalledTimes(1));
+
+    if (transition === "unmount") panel.unmount();
+    else {
+      await panel.switchProject(
+        "project-B",
+        transition === "same profile" ? "profile-1" : "profile-B"
+      );
+      await act(async () => panel.result.current.setDraftBody("scope B draft"));
+    }
+    panel.listComments.mockClear();
+    await act(async () => {
+      lateMembers.reject(unavailableMembers);
+      await oldRefresh;
+    });
+    expect(panel.listComments).not.toHaveBeenCalled();
+    if (transition !== "unmount") {
+      expect(panel.result.current.actionError).toBeNull();
+      expect(panel.result.current.canCompose).toBe(true);
+      expect(panel.result.current.draft.body).toBe("scope B draft");
+    }
+  });
+
+  it("does not present recovery or editable controls without a collaboration bridge", async () => {
+    const panel = renderHook(() =>
+      useCommentsPanelController({
+        api: null,
+        open: true,
+        workItem: taskItem,
+        t: createTranslator("en")
+      })
+    );
+    await act(async () => panel.result.current.refresh());
+    expect(panel.result.current.mode).toBe("disconnected");
+    expect(panel.result.current.canCompose).toBe(false);
+    expect(panel.result.current.loading).toBe(false);
+    expect(panel.result.current.actionError).toBeNull();
+  });
+});
+
 describe("draft attachment cancellation and submission", () => {
   it("blocks submission while the file read is queued, including the staging event", async () => {
     const f = await scopedPanel();
