@@ -224,6 +224,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install verifier dependencies
+        run: pnpm --filter @planweave-ai/desktop install --frozen-lockfile --ignore-scripts
+
       - name: Download desktop artifacts
         uses: actions/download-artifact@v4
         with:

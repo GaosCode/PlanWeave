@@ -240,6 +240,9 @@ importers:
       esbuild:
         specifier: ^0.28.1
         version: 0.28.1
+      js-yaml:
+        specifier: 4.3.2
+        version: 4.3.2
       jsdom:
         specifier: ^29.1.1
         version: 29.1.1(@noble/hashes@2.2.0)
