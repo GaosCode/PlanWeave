@@ -416,6 +416,7 @@
         "desktopProjectDraftRecovery.test.tsx",
         "desktopMutationIpcContract.test.ts",
         "desktopReleaseConfig.test.ts",
+        "desktopReleasePublish.test.ts",
         "desktopSettingsHandlers.test.ts",
         "desktopSettingsStore.test.ts",
         "developmentToolDetectionCache.test.ts",
