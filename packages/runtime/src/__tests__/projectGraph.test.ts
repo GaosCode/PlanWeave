@@ -16,6 +16,7 @@ import {
 import type { ProjectCrossTaskEdge, ProjectGraphManifest } from "../projectGraph/types.js";
 import { manifestSchema } from "../schema/manifest.js";
 import { createEmptyState } from "../state.js";
+import { claimBlock, claimNext } from "../taskManager/index.js";
 import type { PlanPackageManifest } from "../types.js";
 import { basicManifest, createTestWorkspace, writePromptFiles } from "./promptTestHelpers.js";
 
@@ -433,6 +434,71 @@ describe("project graph schema and compiler", () => {
     expect(graph.taskDependencies({ canvasId: "desktop", taskId: "T-001" })).toEqual([
       { canvasId: "default", taskId: "T-001" }
     ]);
+  });
+
+  it("rejects a same-canvas cross-task edge even when the project is acyclic", async () => {
+    const loaded = await createCycleProject(
+      { A: basicManifest({ includeSecondTask: true }), B: basicManifest() },
+      [],
+      [crossTaskEdge("B", "A"), crossTaskEdge("A", "A", "T-001", "T-002")]
+    );
+
+    const graph = await compileProjectGraph(loaded);
+
+    expect(graph.diagnostics.errors).toEqual([
+      {
+        code: "project_cross_task_edge_same_canvas",
+        path: "crossTaskEdges.1",
+        message: expect.stringMatching(/A::T-001 -> A::T-002.*manifest\.edges.*canvas 'A'/)
+      }
+    ]);
+    expect(graph.taskDependencies({ canvasId: "A", taskId: "T-001" })).toEqual([]);
+    expect(graph.crossTaskDependencies({ canvasId: "B", taskId: "T-001" })).toEqual([
+      { canvasId: "A", taskId: "T-001" }
+    ]);
+  });
+});
+
+describe("project graph claim admission", () => {
+  it.each([
+    false,
+    true
+  ])("rejects an invalid formal project graph before claiming or writing state (current=%s)", async (current) => {
+    const { root, init } = await createTestWorkspace(
+      basicManifest({ includeSecondTask: true, parallel: true, maxConcurrent: 2 })
+    );
+    if (current) {
+      expect(await claimNext({ projectRoot: root })).toMatchObject({
+        kind: "block",
+        ref: "T-001#B-001"
+      });
+    }
+    await writeJsonFile(projectGraphPath(init.workspace), {
+      version: "plan-project/v1",
+      canvases: [canonicalProjectCanvasNode({ id: "default", title: "Test" })],
+      edges: [],
+      crossTaskEdges: [
+        {
+          from: { canvasId: "default", taskId: "T-001" },
+          to: { canvasId: "default", taskId: "T-002" },
+          type: "depends_on"
+        }
+      ]
+    });
+    const stateBefore = await readFile(init.workspace.stateFile, "utf8");
+    const blocked = {
+      kind: "blocked",
+      reason: expect.stringContaining("project_cross_task_edge_same_canvas [crossTaskEdges.0]")
+    };
+
+    expect(await claimNext({ projectRoot: root, dryRun: true })).toMatchObject(blocked);
+    expect(
+      await claimBlock({ projectRoot: root, ref: "T-002#B-001", dispatch: true })
+    ).toMatchObject({ ...blocked, ref: "T-002#B-001" });
+    expect(await readFile(init.workspace.stateFile, "utf8")).toBe(stateBefore);
+    expect(await claimNext({ projectRoot: root })).toMatchObject(blocked);
+    expect(await claimNext({ projectRoot: root, parallel: true })).toMatchObject(blocked);
+    expect(await readFile(init.workspace.stateFile, "utf8")).toBe(stateBefore);
   });
 });
 

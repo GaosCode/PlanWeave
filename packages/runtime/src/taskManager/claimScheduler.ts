@@ -15,7 +15,11 @@ import { applyCurrentReviewResumeClaim } from "./blockStatusMutations.js";
 import { patchFeedbackArtifact } from "./feedbackArtifacts.js";
 import { createProjectGraphClaimGuard } from "./projectGraphClaimGuard.js";
 import { updateTaskIndex } from "./resultIndex.js";
-import { loadRuntimeReadonly, refreshDerivedState } from "./runtimeContext.js";
+import {
+  loadRuntimeReadonly,
+  persistReconciledRuntimeState,
+  refreshDerivedState
+} from "./runtimeContext.js";
 import { missingImplementationClaimIdentityReason } from "./implementationClaimIdentity.js";
 import {
   markClaimed,
@@ -82,6 +86,13 @@ async function claimNextUnlocked(options: {
     return invalidScope;
   }
   const projectGuard = await createProjectGraphClaimGuard(context);
+  if (projectGuard.invalidGraphReason !== null) {
+    return {
+      kind: "blocked",
+      ref: scope.kind === "block" ? scope.blockRef : undefined,
+      reason: projectGuard.invalidGraphReason
+    };
+  }
   const readiness = buildClaimReadiness({ graph, manifest, state, scope, blockType, projectGuard });
 
   if (
@@ -96,8 +107,8 @@ async function claimNextUnlocked(options: {
       reason: missingImplementationClaimIdentityReason(readiness.claimOrder.ref)
     };
   }
-  if (!dryRun && JSON.stringify(context.rawState) !== JSON.stringify(state)) {
-    await writeState(workspace.stateFile, state);
+  if (!dryRun) {
+    await persistReconciledRuntimeState(context);
   }
 
   if (readiness.claimOrder.kind === "blocked") {

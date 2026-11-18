@@ -14,7 +14,12 @@ export type ProjectGraphClaimGuard = {
   blockerReasonForTask(taskId: string): string | null;
 };
 
-const noProjectGraphBlockers: ProjectGraphClaimGuard = {
+type ProjectGraphClaimAdmission = ProjectGraphClaimGuard & {
+  invalidGraphReason: string | null;
+};
+
+const noProjectGraphBlockers: ProjectGraphClaimAdmission = {
+  invalidGraphReason: null,
   blockersForTask: () => [],
   blockerReasonForTask: () => null
 };
@@ -26,7 +31,7 @@ function issueDisplayName(issue: ValidationIssue): string {
 export function createProjectGraphClaimGuardFromAggregation(
   context: RuntimeContext,
   aggregation: ProjectCanvasRuntimeAggregationContext
-): ProjectGraphClaimGuard {
+): ProjectGraphClaimAdmission {
   if (aggregation.loaded.source !== "project_graph") {
     return noProjectGraphBlockers;
   }
@@ -35,17 +40,23 @@ export function createProjectGraphClaimGuardFromAggregation(
       "Project graph is invalid; no task canvas work can be claimed.",
       ...aggregation.graph.diagnostics.errors.map((error) => `- ${issueDisplayName(error)}`)
     ].join("\n");
-    return { blockersForTask: () => [reason], blockerReasonForTask: () => reason };
+    return {
+      invalidGraphReason: reason,
+      blockersForTask: () => [reason],
+      blockerReasonForTask: () => reason
+    };
   }
   const currentCanvas = currentProjectCanvasForWorkspace(aggregation, context.workspace);
   if (!currentCanvas) {
     return {
+      invalidGraphReason: null,
       blockersForTask: () => ["Current task canvas is not listed in project-graph.json."],
       blockerReasonForTask: () => "Current task canvas is not listed in project-graph.json."
     };
   }
 
   return {
+    invalidGraphReason: null,
     blockersForTask: (taskId: string) =>
       projectBlockersForTask(aggregation, currentCanvas.canvasId, taskId),
     blockerReasonForTask: (taskId: string) =>
@@ -55,7 +66,7 @@ export function createProjectGraphClaimGuardFromAggregation(
 
 export async function createProjectGraphClaimGuard(
   context: RuntimeContext
-): Promise<ProjectGraphClaimGuard> {
+): Promise<ProjectGraphClaimAdmission> {
   return createProjectGraphClaimGuardFromAggregation(
     context,
     await loadProjectCanvasRuntimeAggregation(context.workspace)

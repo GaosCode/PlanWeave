@@ -12,6 +12,7 @@ import type { BlockType, PackageWorkspaceRef } from "../types.js";
 import { submitRemoteBlockResult } from "./blockSubmission.js";
 import { applyCurrentReviewResumeClaim } from "./blockStatusMutations.js";
 import { reviewClaimForm } from "./claimReadiness.js";
+import { createProjectGraphClaimGuard } from "./projectGraphClaimGuard.js";
 import { materializeRemoteAcpFailure } from "./remoteAcpTranscript.js";
 import { updateTaskIndex } from "./resultIndex.js";
 import {
@@ -64,6 +65,7 @@ import { remoteBlockSourceEvidence, sameRemoteBlockAuthority } from "./remoteBlo
 import {
   loadRuntime,
   loadRuntimeReadonly,
+  persistReconciledRuntimeState,
   refreshDerivedState,
   type RuntimeContext
 } from "./runtimeContext.js";
@@ -212,6 +214,14 @@ export function createRemoteBlockRuntimePort(options: {
     claim: async (rawInput) => {
       const input = remoteBlockClaimInputSchema.parse(rawInput);
       return withLock(async (context) => {
+        const projectGuard = await createProjectGraphClaimGuard(context);
+        if (projectGuard.invalidGraphReason !== null) {
+          throw new RemoteBlockRuntimeError(
+            "remote_block_not_dispatchable",
+            projectGuard.invalidGraphReason
+          );
+        }
+        await persistReconciledRuntimeState(context);
         const blockType = remoteExecutableBlockType(context, input.ref);
         const existing = context.state.blocks[input.ref];
         const current =
@@ -250,7 +260,7 @@ export function createRemoteBlockRuntimePort(options: {
             );
           }
         } else {
-          await assertRemoteBlockDispatchable(context, input.ref);
+          await assertRemoteBlockDispatchable(context, input.ref, projectGuard);
           const source = await remoteBlockSourceEvidence(context, input.ref);
           if (!sameRemoteBlockAuthority(source, input)) {
             throw new RemoteBlockRuntimeError(
@@ -274,7 +284,7 @@ export function createRemoteBlockRuntimePort(options: {
         }
         await writeLockedState(context);
         return bindingView(context, input.ref);
-      });
+      }, loadRuntimeReadonly);
     },
 
     activate: async (rawInput) => {

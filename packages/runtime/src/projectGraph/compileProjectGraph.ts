@@ -213,7 +213,7 @@ export async function compileProjectGraph(
   }
 
   const seenCrossTaskEdges = new Set<string>();
-  for (const edge of manifest.crossTaskEdges) {
+  for (const [index, edge] of manifest.crossTaskEdges.entries()) {
     const key = projectCrossTaskEdgeKey(edge);
     if (seenCrossTaskEdges.has(key)) {
       errors.push(
@@ -265,6 +265,16 @@ export async function compileProjectGraph(
     }
     const from = projectTaskRefKey(edge.from);
     const to = projectTaskRefKey(edge.to);
+    if (edge.from.canvasId === edge.to.canvasId) {
+      errors.push(
+        issue(
+          "project_cross_task_edge_same_canvas",
+          `Cross task edge '${from} -> ${to}' must connect different canvases. Move this dependency to manifest.edges in canvas '${edge.from.canvasId}'.`,
+          `crossTaskEdges.${index}`
+        )
+      );
+      continue;
+    }
     if (!taskAdjacency.has(from) || !taskAdjacency.has(to)) {
       continue;
     }

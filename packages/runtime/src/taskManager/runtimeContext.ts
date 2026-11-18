@@ -68,21 +68,14 @@ async function assertSessionWorkspace(
   await assertCurrentCanvasWorkspaceIdentity(captured);
 }
 
-async function loadRuntimeContext(options: RuntimeOptions): Promise<{
-  context: RuntimeContext;
-  rawState: RuntimeState;
-  derivedState: RuntimeState;
-}> {
+/** Read-only load: never persists `state.json`. */
+export async function loadRuntimeReadonly(options: RuntimeOptions): Promise<RuntimeContext> {
   if (options.executionSnapshot) {
     const { workspace, manifest, graph } = options.executionSnapshot;
     const rawState = await readState(workspace.stateFile);
     await assertExecutionStateCompatible(options.executionSnapshot, rawState);
     const derivedState = ensureStateForManifest(manifest, rawState);
-    return {
-      context: { workspace, manifest, graph, rawState, state: derivedState },
-      rawState,
-      derivedState
-    };
+    return { workspace, manifest, graph, rawState, state: derivedState };
   }
   let session = options.session;
   if (session) {
@@ -102,27 +95,25 @@ async function loadRuntimeContext(options: RuntimeOptions): Promise<{
   const graph = session.graph;
   const rawState = await readState(workspace.stateFile);
   const derivedState = ensureStateForManifest(manifest, rawState);
-  return {
-    context: { workspace, manifest, graph, rawState, state: derivedState },
-    rawState,
-    derivedState
-  };
+  return { workspace, manifest, graph, rawState, state: derivedState };
 }
 
-/** Read-only load: never persists `state.json`. */
-export async function loadRuntimeReadonly(options: RuntimeOptions): Promise<RuntimeContext> {
-  const { context } = await loadRuntimeContext(options);
-  return context;
+export async function persistReconciledRuntimeState({
+  workspace,
+  rawState,
+  state
+}: RuntimeContext): Promise<void> {
+  if (JSON.stringify(rawState) !== JSON.stringify(state)) {
+    await writeState(workspace.stateFile, state);
+  }
 }
 
 /**
  * Mutating load: persists `state.json` only when `ensureStateForManifest` changed content.
  */
 export async function loadRuntime(options: RuntimeOptions): Promise<RuntimeContext> {
-  const { context, rawState, derivedState } = await loadRuntimeContext(options);
-  if (JSON.stringify(rawState) !== JSON.stringify(derivedState)) {
-    await writeState(context.workspace.stateFile, derivedState);
-  }
+  const context = await loadRuntimeReadonly(options);
+  await persistReconciledRuntimeState(context);
   return context;
 }
 

@@ -211,6 +211,59 @@ describe("STEP-1 CLI contract: project graph", () => {
     await checkProjectDraft(draft, [], [...taskWaits, taskWait("A", "B", "T-001", "T-002")]);
   }, 30_000);
 
+  it("refuses to apply a draft with a same-canvas project edge and preserves target files", async () => {
+    const draft = await createProjectDraft({
+      A: basicManifest({ includeSecondTask: true }),
+      B: basicManifest(),
+      C: basicManifest()
+    });
+    await writeFile(
+      join(draft.root, "project-graph.json"),
+      JSON.stringify({
+        version: "plan-project/v1",
+        canvases: draft.canvases,
+        edges: [canvasWait("C", "B")],
+        crossTaskEdges: [
+          taskWait("B", "A"),
+          taskWait("A", "C", "T-002"),
+          taskWait("A", "A", "T-001", "T-002")
+        ]
+      })
+    );
+    const targetRoot = await mkdtemp(join(tmpdir(), "planweave-draft-target-"));
+    const env = { ...process.env, PLANWEAVE_HOME: draft.home };
+    const init = JSON.parse(
+      (await runCli(["--project-root", targetRoot, "init", "--project-graph", "--json"], env))
+        .stdout
+    ) as InitWorkspaceResult;
+    await writeFile(join(init.workspace.resultsDir, "sentinel.txt"), "Keep target results.\n");
+    const targetBefore = await workspaceFiles(init.workspace.workspaceRoot);
+
+    const failure = await runCliExpectFailure(
+      [
+        "--project-root",
+        targetRoot,
+        "package",
+        "import",
+        "--from",
+        draft.root,
+        "--apply",
+        "--json"
+      ],
+      env
+    );
+
+    expect(failure.code).toBe(1);
+    expect(JSON.parse(failure.stdout)).toMatchObject({
+      ok: false,
+      applied: false,
+      validation: {
+        errors: [{ code: "project_cross_task_edge_same_canvas", path: "crossTaskEdges.2" }]
+      }
+    });
+    expect(await workspaceFiles(init.workspace.workspaceRoot)).toEqual(targetBefore);
+  }, 20_000);
+
   it("preserves pure cycle and missing-endpoint diagnostics without adding a mixed cycle", async () => {
     const draft = await createProjectDraft({
       A: basicManifest(),

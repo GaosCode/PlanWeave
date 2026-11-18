@@ -4,7 +4,11 @@ import { writeState } from "../state.js";
 import type { ClaimResult, ExecutionGraphSession, PackageWorkspaceRef } from "../types.js";
 import { projectBlockerReason } from "./claimReadinessRules.js";
 import { createProjectGraphClaimGuard } from "./projectGraphClaimGuard.js";
-import { loadRuntime, refreshDerivedState } from "./runtimeContext.js";
+import {
+  loadRuntimeReadonly,
+  persistReconciledRuntimeState,
+  refreshDerivedState
+} from "./runtimeContext.js";
 import {
   canDispatchImplementationBlock,
   claimedBlockState,
@@ -24,7 +28,12 @@ export async function claimDispatchedBlock(options: {
 }): Promise<ClaimResult> {
   const { workspace } = options.executionSnapshot ?? (await loadPackage(options.projectRoot));
   return withExecutionStateLock(options, workspace, async () => {
-    const context = await loadRuntime({ ...options, projectRoot: workspace });
+    const context = await loadRuntimeReadonly({ ...options, projectRoot: workspace });
+    const projectGuard = await createProjectGraphClaimGuard(context);
+    if (projectGuard.invalidGraphReason !== null) {
+      return { kind: "blocked", ref: options.ref, reason: projectGuard.invalidGraphReason };
+    }
+    await persistReconciledRuntimeState(context);
     const { workspace: lockedWorkspace, manifest, graph, state } = context;
     const invalidScope = validateClaimScope({ kind: "block", blockRef: options.ref }, graph);
     if (invalidScope) {
@@ -39,10 +48,7 @@ export async function claimDispatchedBlock(options: {
       };
     }
     const taskId = graph.blockTaskByRef.get(options.ref);
-    const projectBlocker = projectBlockerReason(
-      await createProjectGraphClaimGuard(context),
-      taskId
-    );
+    const projectBlocker = projectBlockerReason(projectGuard, taskId);
     if (projectBlocker) {
       return { kind: "blocked", ref: options.ref, reason: projectBlocker };
     }

@@ -1,7 +1,10 @@
 import type { PackageWorkspaceRef } from "../types.js";
 import { commandCanvasIdForWorkspace } from "./canvasCommandScope.js";
 import { projectBlockerReason } from "./claimReadinessRules.js";
-import { createProjectGraphClaimGuard } from "./projectGraphClaimGuard.js";
+import {
+  createProjectGraphClaimGuard,
+  type ProjectGraphClaimGuard
+} from "./projectGraphClaimGuard.js";
 import {
   remoteBlockDispatchCandidateSchema,
   RemoteBlockRuntimeError,
@@ -50,11 +53,15 @@ export function assertRemoteBlockImplementation(context: RuntimeContext, ref: st
 
 export async function assertRemoteBlockDispatchable(
   context: RuntimeContext,
-  ref: string
+  ref: string,
+  projectGuard?: ProjectGraphClaimGuard
 ): Promise<void> {
   assertRemoteBlockExecutable(context, ref);
   const taskId = context.graph.blockTaskByRef.get(ref);
-  const blocker = projectBlockerReason(await createProjectGraphClaimGuard(context), taskId);
+  const blocker = projectBlockerReason(
+    projectGuard ?? (await createProjectGraphClaimGuard(context)),
+    taskId
+  );
   if (blocker) {
     throw new RemoteBlockRuntimeError("remote_block_not_dispatchable", blocker);
   }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { projectGraphPath } from "../projectGraph/index.js";
+import { projectGraphPath, projectGraphSchema } from "../projectGraph/index.js";
 import { updateProjectPrompt, updateProjectPromptPolicy } from "../projectPromptPolicy.js";
 import { readState, writeState } from "../state.js";
 import {
@@ -469,6 +469,59 @@ describe("remote block runtime inspection", () => {
     if (source === "project_canvas_context") {
       expect(refreshed.renderedPrompt).toContain("Changed remote canvas");
     }
+  });
+
+  it.each([
+    "initial",
+    "replay"
+  ])("preserves historical state if the project graph becomes invalid before %s claim", async (mode) => {
+    const { root, init } = await createTestWorkspace(remoteManifest({ upstreamTask: true }));
+    const ref = "T-001#B-001";
+    const port = createRemoteBlockRuntimePort({ projectRoot: root });
+    const identity = claimIdentity(activeIdentity(await port.inspect({ ref })));
+    const request = { ref, ...identity };
+    const statePath = init.workspace.stateFile;
+    const prepared = mode === "replay" ? await port.claim(request) : undefined;
+    if (prepared) {
+      expect(await port.claim(request)).toEqual(prepared);
+      const state = await readState(statePath);
+      delete state.blocks["T-002#B-001"];
+      await writeState(statePath, state);
+    }
+
+    const graphPath = projectGraphPath(init.workspace);
+    const originalGraph = await readFile(graphPath, "utf8");
+    await writeFile(
+      graphPath,
+      JSON.stringify({
+        ...projectGraphSchema.parse(JSON.parse(originalGraph)),
+        crossTaskEdges: [
+          {
+            from: { canvasId: "default", taskId: "T-001" },
+            to: { canvasId: "default", taskId: "T-002" },
+            type: "depends_on"
+          }
+        ]
+      })
+    );
+    const stateBefore = await readFile(statePath);
+    const { mtimeMs } = await stat(statePath);
+
+    await expect.soft(port.claim(request)).rejects.toMatchObject({
+      code: "remote_block_not_dispatchable",
+      message: expect.stringContaining("project_cross_task_edge_same_canvas [crossTaskEdges.0]")
+    });
+    expect(await readFile(statePath)).toEqual(stateBefore);
+    expect((await stat(statePath)).mtimeMs).toBe(mtimeMs);
+
+    await writeFile(graphPath, originalGraph);
+    const repaired = await port.claim(request);
+    expect(repaired).toMatchObject({
+      ref,
+      status: "in_progress",
+      ownership: { ...identity, phase: "preparing" }
+    });
+    if (prepared) expect(repaired).toEqual(prepared);
   });
 
   it("rejects review before implementation completes and rejects locally in-progress blocks", async () => {
