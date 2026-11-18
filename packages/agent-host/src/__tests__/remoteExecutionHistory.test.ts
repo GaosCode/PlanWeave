@@ -7,6 +7,7 @@ import { exampleExecuteDelivery } from "@planweave-ai/agent-host-protocol";
 import { openAgentHostState, type AgentHostState } from "../state/agentHostState.js";
 import { digestJson } from "../state/agentHostStateMigrations.js";
 import { openAgentHostDatabase, type SqliteDatabase } from "../state/sqliteDatabase.js";
+import { reconcileRemoteExecutionCounts } from "./support/remoteExecutionCountsFixture.js";
 
 const directories: string[] = [];
 const states: AgentHostState[] = [];
@@ -103,6 +104,7 @@ describe("historical permission record import", () => {
       sourcePresent: true
     });
     expect(state.records(identity)).toEqual([permission]);
+    expect(reconcileRemoteExecutionCounts(inspected)).toBe(1);
     const row = inspected
       .prepare("SELECT record_json FROM agent_host_remote_execution_outbox")
       .get();
@@ -120,6 +122,7 @@ describe("historical permission record import", () => {
       sourcePresent: true
     });
     expect(reopened.records(identity)).toEqual([permission]);
+    expect(reconcileRemoteExecutionCounts(inspected)).toBe(1);
     expect(
       legacy.prepare("SELECT record_json FROM agent_host_remote_execution_outbox").get()
         ?.record_json
@@ -182,7 +185,9 @@ describe("historical permission record import", () => {
   });
 
   it("rolls back the entire import if the record count budget is exceeded", async () => {
-    const { state, legacyPath, insert } = await fixture({ maxRemoteRecordsPerExecution: 1 });
+    const { state, legacyPath, insert, inspected } = await fixture({
+      maxRemoteRecordsPerExecution: 1
+    });
     insert(JSON.stringify(permission));
     insert(
       JSON.stringify({ ...permission, request: { ...permission.request, requestId: "second" } }),
@@ -192,5 +197,6 @@ describe("historical permission record import", () => {
       "remote_execution_record_retention_limit_exceeded"
     );
     expect(state.records(identity)).toEqual([]);
+    expect(reconcileRemoteExecutionCounts(inspected)).toBe(0);
   });
 });

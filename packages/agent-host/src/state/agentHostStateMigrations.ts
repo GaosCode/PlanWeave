@@ -4,6 +4,10 @@ import { createHash } from "node:crypto";
 import { parseHistoricalAgentHostMailboxCommand } from "../protocol.js";
 import { historicalMailboxCommandSchema } from "@planweave-ai/agent-host-protocol";
 import { storedCanvasRuntimeCommandIdentitySchema } from "./storedCanvasRuntimeCommandIdentity.js";
+import {
+  assertRemoteExecutionCountTriggers,
+  migrateRemoteExecutionCounts
+} from "./remoteExecutionOutboxSchema.js";
 import { inWriteTransaction, type SqliteDatabase } from "./sqliteDatabase.js";
 import {
   acknowledgedReplayAckSql,
@@ -17,7 +21,8 @@ import {
   outboxOriginalMailboxAckSql
 } from "./agentHostTerminalMaintenanceSchema.js";
 
-const CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION = 14;
+const CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION = 15;
+const TERMINAL_MAINTENANCE_SCHEMA_VERSION = 14;
 const PRE_REMOTE_RUNNER_EVENT_PROTOCOL_SCHEMA_VERSION = 8;
 const PRE_RESET_RESULT_SCHEMA_VERSION = 7;
 const PRE_RESET_OPERATION_SCHEMA_VERSION = 6;
@@ -624,7 +629,7 @@ const versionThirteenRequiredTables: Readonly<Record<string, RequiredTableShape>
   }
 };
 
-const currentRequiredTables: Readonly<Record<string, RequiredTableShape>> = {
+const versionFourteenRequiredTables: Readonly<Record<string, RequiredTableShape>> = {
   ...versionThirteenRequiredTables,
   agent_host_terminal_retirement: {
     columns: ["singleton", "inbox_sequence", "compacted_at", "retained_mailbox"],
@@ -637,6 +642,14 @@ const currentRequiredTables: Readonly<Record<string, RequiredTableShape>> = {
   agent_host_receipt_counts: {
     columns: ["singleton", "mailbox_count"],
     uniqueKeys: [["singleton"]]
+  }
+};
+
+const currentRequiredTables: Readonly<Record<string, RequiredTableShape>> = {
+  ...versionFourteenRequiredTables,
+  agent_host_remote_execution_counts: {
+    columns: ["dispatch_id", "lease_id", "execution_attempt_id", "record_count"],
+    uniqueKeys: [["dispatch_id", "lease_id", "execution_attempt_id"]]
   }
 };
 
@@ -776,6 +789,7 @@ function assertCurrentSchemaComplete(database: SqliteDatabase): void {
     currentRequiredTables,
     CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION
   );
+  assertRemoteExecutionCountTriggers(database);
   assertCheckpointIntegrity(database);
 }
 
@@ -983,6 +997,13 @@ export function initializeAgentHostStateSchema(database: SqliteDatabase): void {
     const priorVersion = storedSchemaVersion(database);
     if (priorVersion === CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION) {
       assertCurrentSchemaComplete(database);
+    } else if (priorVersion === TERMINAL_MAINTENANCE_SCHEMA_VERSION) {
+      assertRequiredTablesAndVersion(
+        database,
+        versionFourteenRequiredTables,
+        TERMINAL_MAINTENANCE_SCHEMA_VERSION
+      );
+      assertCheckpointIntegrity(database);
     } else if (priorVersion === 13) {
       assertRequiredTablesAndVersion(database, versionThirteenRequiredTables, 13);
       assertCheckpointIntegrity(database);
@@ -1057,13 +1078,16 @@ export function initializeAgentHostStateSchema(database: SqliteDatabase): void {
     backfillCommandDigests(database);
     migratePrototypeExecutions(database);
     initializeMailboxCheckpoint(database);
-    if (priorVersion !== CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION && priorVersion !== 13) {
+    if (priorVersion === undefined || priorVersion < 13) {
       migrateAgentHostProtocolArchives(database);
     }
     initializeTerminalMaintenanceIndexes(
       database,
-      priorVersion !== CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION
+      priorVersion === undefined || priorVersion < TERMINAL_MAINTENANCE_SCHEMA_VERSION
     );
+    if (priorVersion !== CURRENT_AGENT_HOST_STATE_SCHEMA_VERSION) {
+      migrateRemoteExecutionCounts(database);
+    }
     database
       .prepare(
         `INSERT INTO agent_host_state_schema(singleton,version,migrated_at) VALUES(1,?,?)

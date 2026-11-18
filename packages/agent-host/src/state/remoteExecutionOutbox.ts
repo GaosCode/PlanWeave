@@ -19,6 +19,7 @@ import {
 } from "./sqliteDatabase.js";
 
 const recordRowSchema = z.object({ record_json: z.string() });
+const recordCountRowSchema = z.object({ record_count: z.number().int().positive().safe() });
 const storageSequenceRowSchema = z.object({ sequence: z.number().int().positive().safe() });
 const engineRecordRowSchema = storageSequenceRowSchema.extend({ record_json: z.string() });
 type EngineRecord = Extract<AgentHostRemoteExecutionRecord, { kind: "engine_event" }>;
@@ -102,13 +103,12 @@ export class AgentHostRemoteExecutionRecordStore implements AgentHostRemoteExecu
         throw new Error("remote_execution_stale_lease");
       }
     }
-    const key = [
+    const identity = [
       parsed.identity.dispatchId,
       parsed.identity.leaseId,
-      parsed.identity.executionAttemptId,
-      parsed.kind,
-      recordId(parsed)
+      parsed.identity.executionAttemptId
     ] as const;
+    const key = [...identity, parsed.kind, recordId(parsed)] as const;
     const existing = this.database
       .prepare(
         `SELECT record_json FROM agent_host_remote_execution_outbox
@@ -122,14 +122,27 @@ export class AgentHostRemoteExecutionRecordStore implements AgentHostRemoteExecu
       }
       return false;
     }
-    const count = this.database
+    const countRow = this.database
       .prepare(
-        `SELECT COUNT(*) AS count FROM agent_host_remote_execution_outbox
+        `SELECT record_count FROM agent_host_remote_execution_counts
          WHERE dispatch_id=? AND lease_id=? AND execution_attempt_id=?`
       )
-      .get(parsed.identity.dispatchId, parsed.identity.leaseId, parsed.identity.executionAttemptId);
-    if (Number(count?.count ?? 0) >= this.retention.maxRecordsPerExecution) {
-      throw new Error("remote_execution_record_retention_limit_exceeded");
+      .get(...identity);
+    if (countRow) {
+      const count = recordCountRowSchema.safeParse(countRow);
+      if (!count.success) throw new Error("remote_execution_outbox_count_inconsistent");
+      if (count.data.record_count >= this.retention.maxRecordsPerExecution) {
+        throw new Error("remote_execution_record_retention_limit_exceeded");
+      }
+    } else if (
+      this.database
+        .prepare(
+          `SELECT 1 FROM agent_host_remote_execution_outbox
+           WHERE dispatch_id=? AND lease_id=? AND execution_attempt_id=? LIMIT 1`
+        )
+        .get(...identity)
+    ) {
+      throw new Error("remote_execution_outbox_count_inconsistent");
     }
     this.database
       .prepare(
@@ -298,5 +311,10 @@ export async function openAgentHostRemoteExecutionOutbox(
   } = {}
 ): Promise<AgentHostSqliteRemoteExecutionOutbox> {
   const database = await openAgentHostDatabase(path, options.busyTimeoutMs ?? 5_000);
-  return new AgentHostSqliteRemoteExecutionOutbox(database, options.retention);
+  try {
+    return new AgentHostSqliteRemoteExecutionOutbox(database, options.retention);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 }

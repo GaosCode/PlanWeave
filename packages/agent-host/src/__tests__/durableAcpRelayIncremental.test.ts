@@ -13,6 +13,7 @@ import { openAgentHostDatabase, type SqliteDatabase } from "../state/sqliteDatab
 import { openAgentHostRemoteExecutionOutbox } from "../state/remoteExecutionOutbox.js";
 import type { AgentHostRemoteExecutionIdentity } from "../execution/remoteAcpPorts.js";
 import { acpCapabilitySnapshotTestValue } from "./support/acpCapabilitySnapshotTestValues.js";
+import { reconcileRemoteExecutionCounts } from "./support/remoteExecutionCountsFixture.js";
 
 const directories: string[] = [];
 const states: AgentHostState[] = [];
@@ -309,6 +310,7 @@ describe("incremental durable ACP relay", () => {
     expect(() => appendLifecycle(state, identity, 700)).toThrow("injected_relay_failure");
     expect(state.executionEvidence(1)?.eventCursor).toBe(2);
     expect(state.records(identity)).toHaveLength(2);
+    expect(reconcileRemoteExecutionCounts(database)).toBe(1);
     expect(state.pendingEvents()).toEqual(pending);
     database.exec("DROP TRIGGER fail_relay");
     closeState(state);
@@ -317,6 +319,12 @@ describe("incremental durable ACP relay", () => {
     expect(reopened.pendingEvents()).toEqual(pending);
     appendLifecycle(reopened, identity, 700);
     expect(runnerEvents(reopened).map((event) => event.cursor)).toEqual([1, 2, 3]);
+    const inspected = await openAgentHostDatabase(path, 5_000);
+    try {
+      expect(reconcileRemoteExecutionCounts(inspected)).toBe(1);
+    } finally {
+      inspected.close();
+    }
   });
 
   it("recovers the existing durable checkpoint across ACK and repeated restarts without schema changes", async () => {
@@ -325,7 +333,7 @@ describe("incremental durable ACP relay", () => {
     appendSession(state, identity);
     appendLifecycle(state, identity, 900);
     const pending = state.pendingEvents();
-    expect(database.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(14);
+    expect(database.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(15);
     closeState(state);
     const reopened = await openAgentHostState(path);
     states.push(reopened);
@@ -342,6 +350,99 @@ describe("incremental durable ACP relay", () => {
     expect(runnerEvents(again)).toEqual(next);
     appendLifecycle(again, identity, 1200);
     expect(runnerEvents(again).map((event) => event.cursor)).toEqual([4, 5]);
+  });
+
+  it("migrates v14 mixed outbox histories and rolls back both backfill and triggers on upgrade failure", async () => {
+    const { state, identity, path } = await setup();
+    appendCapability(state, identity);
+    appendSession(state, identity);
+    const pending = state.pendingEvents();
+    const records = state.records(identity);
+    closeState(state);
+
+    const legacy = await openAgentHostDatabase(path, 5_000);
+    try {
+      legacy.exec(`
+        DROP TRIGGER IF EXISTS agent_host_count_remote_execution_insert;
+        DROP TRIGGER IF EXISTS agent_host_count_remote_execution_delete;
+        DROP TABLE IF EXISTS agent_host_remote_execution_counts;
+        UPDATE agent_host_state_schema SET version=14;
+        INSERT INTO agent_host_remote_execution_outbox(
+          dispatch_id,lease_id,execution_attempt_id,record_kind,record_id,record_json,created_at
+        )
+        SELECT dispatch_id,lease_id||'-old',execution_attempt_id,record_kind,record_id,
+               json_set(record_json,'$.identity.leaseId',lease_id||'-old'),created_at
+        FROM agent_host_remote_execution_outbox WHERE sequence=1;
+        CREATE TRIGGER reject_capacity_upgrade AFTER UPDATE OF version ON agent_host_state_schema
+        WHEN NEW.version=15 BEGIN SELECT RAISE(ABORT,'capacity upgrade rejected'); END;
+      `);
+      const source = legacy
+        .prepare("SELECT * FROM agent_host_remote_execution_outbox ORDER BY sequence")
+        .all();
+      await expect(
+        openAgentHostState(path).then((unexpected) => unexpected.close())
+      ).rejects.toThrow("capacity upgrade rejected");
+      expect(legacy.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(14);
+      expect(
+        legacy
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE name IN ('agent_host_remote_execution_counts','agent_host_count_remote_execution_insert','agent_host_count_remote_execution_delete')"
+          )
+          .all()
+      ).toEqual([]);
+      expect(
+        legacy.prepare("SELECT * FROM agent_host_remote_execution_outbox ORDER BY sequence").all()
+      ).toEqual(source);
+      legacy.exec("DROP TRIGGER reject_capacity_upgrade");
+
+      const limits = { maxRemoteRecordsPerExecution: 3 };
+      const upgraded = await openAgentHostState(path, 5_000, limits);
+      states.push(upgraded);
+      expect(legacy.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(15);
+      expect(upgraded.records(identity)).toEqual(records);
+      expect(upgraded.pendingEvents()).toEqual(pending);
+      expect(upgraded.executionEvidence(1)?.eventCursor).toBe(2);
+      const oldIdentity = { ...identity, leaseId: `${identity.leaseId}-old` };
+      expect(upgraded.records(oldIdentity)).toHaveLength(1);
+      expect(() => appendCapability(upgraded, oldIdentity)).toThrow("remote_execution_stale_lease");
+      expect(reconcileRemoteExecutionCounts(legacy)).toBe(2);
+      appendLifecycle(upgraded, identity, 30);
+      closeState(upgraded);
+
+      const reopened = await openAgentHostState(path, 5_000, limits);
+      states.push(reopened);
+      appendLifecycle(reopened, identity, 30);
+      expect(() => appendSession(reopened, identity, 30)).toThrow(
+        "remote_execution_outbox_conflict"
+      );
+      expect(() => appendLifecycle(reopened, identity, 40)).toThrow(
+        "remote_execution_record_retention_limit_exceeded"
+      );
+      expect(reopened.executionEvidence(1)?.eventCursor).toBe(3);
+      expect(reopened.records(identity)).toHaveLength(3);
+      expect(reconcileRemoteExecutionCounts(legacy)).toBe(2);
+    } finally {
+      legacy.close();
+    }
+  });
+
+  it("rejects a missing count for retained outbox history without reinitializing it on open", async () => {
+    const { state, identity, path } = await setup();
+    appendCapability(state, identity);
+    closeState(state);
+    const inspected = await openAgentHostDatabase(path, 5_000);
+    try {
+      inspected.exec("DELETE FROM agent_host_remote_execution_counts");
+      const reopened = await openAgentHostState(path);
+      states.push(reopened);
+      appendCapability(reopened, identity);
+      expect(() => appendLifecycle(reopened, identity, 20)).toThrow(
+        "remote_execution_outbox_count_inconsistent"
+      );
+      expect(reopened.records(identity)).toHaveLength(1);
+    } finally {
+      inspected.close();
+    }
   });
 
   it("rejects a durable cursor whose source record is missing instead of skipping history", async () => {

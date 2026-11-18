@@ -13,6 +13,7 @@ import { acpCapabilitySnapshotTestValue } from "./support/acpCapabilitySnapshotT
 import { emptyHostReadiness } from "./support/agentHostOutboxFailureHarness.js";
 import { HostTransportSocketHarness } from "./support/hostTransportSocketHarness.js";
 import { remoteRunnerEventV2Request } from "./support/remoteRunnerEventCapabilityTestValues.js";
+import { reconcileRemoteExecutionCounts } from "./support/remoteExecutionCountsFixture.js";
 import {
   acknowledgeByType,
   cancelDelivery,
@@ -134,6 +135,19 @@ describe("Agent Host terminal maintenance", () => {
     state.startExecution(1);
     acknowledgeByType(state, "dispatch.accepted");
     const last = 150;
+    const identity = {
+      dispatchId: original.command.dispatchId,
+      leaseId: original.command.leaseId,
+      executionAttemptId: original.command.executionAttemptId
+    };
+    state.setRemoteRunnerEventProtocolVersion(2);
+    for (let sequence = 1; sequence <= last; sequence += 1) {
+      state.append({
+        kind: "engine_event",
+        identity,
+        event: { kind: "lifecycle", state: "running", sequence, timestamp: "2026-08-16T00:00:00Z" }
+      });
+    }
     for (let sequence = 2; sequence <= last; sequence += 1) {
       const received = state.receive(cancelDelivery(sequence));
       state.acknowledgeEvent(received.acknowledgement.messageId);
@@ -162,9 +176,13 @@ describe("Agent Host terminal maintenance", () => {
       retryable: false
     });
     acknowledgeByType(state, "dispatch.failed");
-    vi.advanceTimersToNextTimer();
     const database = await openAgentHostDatabase(path, 5_000);
     try {
+      expect(reconcileRemoteExecutionCounts(database)).toBe(1);
+      expect(state.records(identity)).toHaveLength(last);
+      vi.advanceTimersToNextTimer();
+      expect(state.records(identity)).toHaveLength(last - 64);
+      expect(reconcileRemoteExecutionCounts(database)).toBe(1);
       expect(count(database, "agent_host_inbox")).toBeGreaterThan(1);
       expect(count(database, "agent_host_compacted_mailbox_receipts")).toBeGreaterThan(0);
       expect(count(database, "agent_host_terminal_execution_receipts")).toBe(0);
@@ -184,6 +202,8 @@ describe("Agent Host terminal maintenance", () => {
       });
       expect(count(database, "agent_host_inbox")).toBe(before);
       expect(count(database, "agent_host_compacted_mailbox_receipts")).toBe(last + 1 - before);
+      expect(state.records(identity)).toHaveLength(last - 64);
+      expect(reconcileRemoteExecutionCounts(database)).toBe(1);
       expect(state.executionEvidence(1)?.terminalAcknowledgedAt).toEqual(expect.any(String));
       database.exec("DROP TRIGGER fail_retirement_page");
       state.close();
@@ -191,6 +211,7 @@ describe("Agent Host terminal maintenance", () => {
       const reopened = await openAgentHostState(path);
       states.push(reopened);
       expect(reopened.lastAcknowledgedSequence()).toBe(last + 1);
+      expect(reconcileRemoteExecutionCounts(database)).toBe(1);
       expect(reopened.receive(cancelDelivery(last))).toEqual(replay);
       expect(reopened.receive(permission)).toEqual(permissionReplay);
       expect(() => reopened.receive(cancelDelivery(last + 2))).toThrow("mailbox_message_conflict");
@@ -198,11 +219,14 @@ describe("Agent Host terminal maintenance", () => {
       expect(reopened.acknowledgeEvent(permissionReplay.acknowledgement.messageId)).toBe(true);
       for (let batch = 0; batch < 10 && reopened.executionEvidence(1); batch += 1) {
         vi.advanceTimersToNextTimer();
+        reconcileRemoteExecutionCounts(database);
       }
       expect(reopened.executionEvidence(1)).toBeUndefined();
       expect(count(database, "agent_host_inbox")).toBe(0);
       expect(count(database, "agent_host_terminal_execution_receipts")).toBe(1);
       expect(count(database, "agent_host_compacted_mailbox_receipts")).toBe(last + 1);
+      expect(reopened.records(identity)).toHaveLength(0);
+      expect(reconcileRemoteExecutionCounts(database)).toBe(0);
       expect(reopened.receive(original).stored).toBe(false);
     } finally {
       database.close();
@@ -325,7 +349,7 @@ describe("Agent Host terminal maintenance", () => {
       }
     });
     states.push(reopened);
-    expect(database.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(14);
+    expect(database.prepare("SELECT version FROM agent_host_state_schema").get()?.version).toBe(15);
     expect(count(database, "agent_host_terminal_execution_receipts")).toBe(
       maxReceipts + 130 - receiptPruneBatchSize
     );
