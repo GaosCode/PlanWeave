@@ -58,6 +58,23 @@ export type PlanGraphOperationLogEntry = {
   undoneAt: string | null;
 };
 
+export type ProjectGraphHistoryChange = Pick<
+  PlanGraphOperationLogEntry,
+  "id" | "graphVersionBefore" | "graphVersionAfter" | "undoneAt"
+> & {
+  replacement: Pick<
+    PlanGraphOperationLogEntry,
+    "graphVersionBefore" | "graphVersionAfter" | "command"
+  > | null;
+};
+
+export type ProjectGraphHistoryCleanup = {
+  graphVersionAfter: string;
+  changes: ProjectGraphHistoryChange[];
+};
+
+export type ProjectGraphHistoryEntry = Omit<PlanGraphOperationLogEntry, "affected" | "createdAt">;
+
 export type PlanGraphOperationLog = {
   append(entry: Omit<PlanGraphOperationLogEntry, "id" | "createdAt" | "undoneAt">): Promise<number>;
   latestUndoable(): Promise<PlanGraphOperationLogEntry | null>;
@@ -65,6 +82,9 @@ export type PlanGraphOperationLog = {
   markUndone(id: number): Promise<void>;
   markRedone(id: number): Promise<void>;
   clear(): Promise<void>;
+  projectEntries(direction: "undo" | "redo"): AsyncIterable<ProjectGraphHistoryEntry>;
+  stageProjectGraphCleanup(cleanup: ProjectGraphHistoryCleanup): Promise<void>;
+  settleProjectGraphCleanup(): Promise<void>;
 };
 
 export type PlanGraphIndexStoreFactory = (options: {

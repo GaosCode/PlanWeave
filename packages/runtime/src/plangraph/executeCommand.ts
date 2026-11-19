@@ -18,11 +18,8 @@ import {
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
 import { stableJson } from "./hash.js";
-import {
-  applyProjectGraphHistoryCommand,
-  executeProjectGraphCommand,
-  isProjectGraphCommand
-} from "./projectGraphCommand.js";
+import { executeProjectGraphCommand } from "./projectGraphCommand.js";
+import { isProjectGraphCommand } from "./projectGraphTransition.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import type {
   AppliedPlanGraphCommand,
@@ -505,19 +502,23 @@ async function applyHistoryCommand(
   command: PlanGraphCommand | PlanGraphCommand[],
   expectedGraphVersion: string,
   workspaceRef: PackageWorkspaceRef,
-  inverseOf?: PlanGraphCommand
+  inverseOf?: PlanGraphCommand,
+  undoTargetVersion?: string
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
     ...options.dependencies
   };
   if (!Array.isArray(command) && isProjectGraphCommand(command)) {
-    return applyProjectGraphHistoryCommand(
-      { indexPath: options.indexPath },
-      dependencies,
-      command,
-      expectedGraphVersion,
-      workspaceRef
+    return executeProjectGraphCommand(
+      {
+        projectRoot: workspaceRef,
+        command,
+        indexPath: options.indexPath,
+        recordOperation: false,
+        historyReplay: { expectedVersion: expectedGraphVersion, undoTargetVersion }
+      },
+      dependencies
     );
   }
   await assertCanvasCommandWorkspace(options.projectRoot);
@@ -603,6 +604,7 @@ async function undoPlanGraphCommandLocked(
     ...options.dependencies
   };
   const store = await dependencies.createIndexStore(options);
+  await store.log.settleProjectGraphCleanup();
   let entry: PlanGraphOperationLogEntry | null;
   try {
     entry = await store.log.latestUndoable();
@@ -623,7 +625,8 @@ async function undoPlanGraphCommandLocked(
     entry.inverse,
     entry.graphVersionAfter,
     entry.workspaceRef,
-    entry.command
+    entry.command,
+    entry.graphVersionBefore
   );
   if (result.ok) {
     await store.log.markUndone(entry.id);
@@ -647,6 +650,7 @@ async function redoPlanGraphCommandLocked(
     ...options.dependencies
   };
   const store = await dependencies.createIndexStore(options);
+  await store.log.settleProjectGraphCleanup();
   let entry: PlanGraphOperationLogEntry | null;
   try {
     entry = await store.log.latestRedoable();

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { PlanGraphOperationLogParseError } from "../commandSchema.js";
 import { resolvePackageWorkspace } from "../../package/loadPackage.js";
 import { resolveProjectWorkspaceInHome } from "../../project.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../../types.js";
@@ -16,16 +17,28 @@ import {
 import {
   mergeAffectedRefs,
   operationLogEntry,
+  projectOperationLogEntry,
   promptHistoryTarget,
   sameWorkspaceRef,
   tryOperationLogCoalescingEntry
 } from "./operationLogRows.js";
+import {
+  clearOperationHistory,
+  settleProjectGraphHistoryCleanup,
+  stageProjectGraphHistoryCleanup
+} from "./projectGraphHistoryCleanup.js";
 import {
   clearProjectionVersions,
   readProjectionVersion,
   writeProjectionVersion
 } from "./projectionRows.js";
 import { ensureSchema } from "./schema.js";
+
+const activeHistory = `operation_log.project_root = ? AND NOT EXISTS (
+  SELECT 1 FROM retired_project_graph_history WHERE operation_id = operation_log.id
+)`;
+const undoOrder = "undone_at IS NULL ORDER BY id DESC";
+const redoOrder = "undone_at IS NOT NULL ORDER BY undone_at DESC, id ASC";
 
 export function defaultPlanGraphIndexPath(workspace: ProjectWorkspace): string {
   return join(workspace.workspaceRoot, "cache", "plangraph.sqlite");
@@ -73,7 +86,7 @@ export async function createSqlitePlanGraphStore(options: {
       });
       writeGraphIndex(db, graphKey, loaded.graph);
       if (rebuildOptions.clearHistory) {
-        db.prepare("DELETE FROM operation_log WHERE project_root = ?").run(historyKey);
+        clearOperationHistory(db, historyKey);
       }
       clearProjectionVersions(db, graphKey);
       return loaded.graph;
@@ -99,7 +112,7 @@ export async function createSqlitePlanGraphStore(options: {
         });
         writeChangedPromptIndex(db, graphKey, loaded.graph, paths);
         if (rebuildOptions.clearHistory) {
-          db.prepare("DELETE FROM operation_log WHERE project_root = ?").run(historyKey);
+          clearOperationHistory(db, historyKey);
         }
         clearProjectionVersions(db, graphKey);
         return loaded.graph;
@@ -143,6 +156,7 @@ export async function createSqlitePlanGraphStore(options: {
       async append(entry) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
+          await settleProjectGraphHistoryCleanup(db, workspace);
           db.prepare(
             "DELETE FROM operation_log WHERE project_root = ? AND undone_at IS NOT NULL"
           ).run(historyKey);
@@ -150,7 +164,7 @@ export async function createSqlitePlanGraphStore(options: {
           if (promptTarget) {
             const latest = db
               .prepare(
-                "SELECT * FROM operation_log WHERE project_root = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1"
+                `SELECT * FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`
               )
               .get(historyKey);
             if (latest) {
@@ -200,9 +214,7 @@ export async function createSqlitePlanGraphStore(options: {
         const db = await openPlanGraphDatabase(indexPath);
         try {
           const row = db
-            .prepare(
-              "SELECT * FROM operation_log WHERE project_root = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1"
-            )
+            .prepare(`SELECT * FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`)
             .get(historyKey);
           return row ? await operationLogEntry(row, workspace) : null;
         } finally {
@@ -213,9 +225,7 @@ export async function createSqlitePlanGraphStore(options: {
         const db = await openPlanGraphDatabase(indexPath);
         try {
           const row = db
-            .prepare(
-              "SELECT * FROM operation_log WHERE project_root = ? AND undone_at IS NOT NULL ORDER BY undone_at DESC, id ASC LIMIT 1"
-            )
+            .prepare(`SELECT * FROM operation_log WHERE ${activeHistory} AND ${redoOrder} LIMIT 1`)
             .get(historyKey);
           return row ? await operationLogEntry(row, workspace) : null;
         } finally {
@@ -245,7 +255,41 @@ export async function createSqlitePlanGraphStore(options: {
       async clear() {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          db.prepare("DELETE FROM operation_log WHERE project_root = ?").run(historyKey);
+          clearOperationHistory(db, historyKey);
+        } finally {
+          db.close();
+        }
+      },
+      async *projectEntries(direction) {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          const rows = db
+            .prepare(
+              `SELECT * FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
+            )
+            .all(historyKey);
+          for (const row of rows) {
+            const entry = await projectOperationLogEntry(row, workspace);
+            if (entry) yield entry;
+          }
+        } catch (error) {
+          if (!(error instanceof PlanGraphOperationLogParseError)) throw error;
+        } finally {
+          db.close();
+        }
+      },
+      async stageProjectGraphCleanup(cleanup) {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          stageProjectGraphHistoryCleanup(db, workspace, cleanup);
+        } finally {
+          db.close();
+        }
+      },
+      async settleProjectGraphCleanup() {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          await settleProjectGraphHistoryCleanup(db, workspace);
         } finally {
           db.close();
         }

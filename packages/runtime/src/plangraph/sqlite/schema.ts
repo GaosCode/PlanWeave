@@ -96,6 +96,24 @@ export function ensureSchema(db: SqliteDatabase): void {
       undone_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS retired_project_graph_history (
+      operation_id INTEGER PRIMARY KEY REFERENCES operation_log(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_project_graph_history_cleanup (
+      project_root TEXT NOT NULL,
+      operation_id INTEGER NOT NULL,
+      project_created_at TEXT,
+      cleanup_after TEXT NOT NULL,
+      entry_before TEXT NOT NULL,
+      entry_after TEXT NOT NULL,
+      undone_at TEXT,
+      replacement_before TEXT,
+      replacement_after TEXT,
+      replacement_command TEXT,
+      PRIMARY KEY (project_root, operation_id)
+    );
+
     CREATE TABLE IF NOT EXISTS projection_versions (
       project_root TEXT NOT NULL,
       projection_name TEXT NOT NULL,

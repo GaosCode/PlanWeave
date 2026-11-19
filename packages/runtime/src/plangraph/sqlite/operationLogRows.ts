@@ -6,7 +6,8 @@ import {
   planGraphCommandIssueSummary
 } from "../commandSchema.js";
 import type { PlanGraphAffectedRefs, PlanGraphCommand } from "../commands.js";
-import type { PlanGraphOperationLogEntry } from "../ports.js";
+import type { PlanGraphOperationLogEntry, ProjectGraphHistoryEntry } from "../ports.js";
+import { isProjectGraphCommand } from "../projectGraphTransition.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../../types.js";
 import { operationLogWorkspaceRef } from "./workspaceRef.js";
 import { nullableStringColumn, numberColumn, parseJsonRecord, stringColumn } from "./columns.js";
@@ -74,7 +75,26 @@ export async function operationLogEntry(
   row: Record<string, unknown>,
   workspace: ProjectWorkspace
 ): Promise<PlanGraphOperationLogEntry> {
+  return {
+    ...(await operationLogReplay(row, workspace, operationLogCommand(row))),
+    affected: parseAffected(stringColumn(row, "affected_json")),
+    createdAt: stringColumn(row, "created_at")
+  };
+}
+
+export async function projectOperationLogEntry(
+  row: Record<string, unknown>,
+  workspace: ProjectWorkspace
+): Promise<ProjectGraphHistoryEntry | null> {
   const command = operationLogCommand(row);
+  return isProjectGraphCommand(command) ? operationLogReplay(row, workspace, command) : null;
+}
+
+async function operationLogReplay(
+  row: Record<string, unknown>,
+  workspace: ProjectWorkspace,
+  command: PlanGraphCommand
+): Promise<ProjectGraphHistoryEntry> {
   return {
     id: numberColumn(row, "id"),
     workspaceRef: await operationLogWorkspaceRef(row, workspace, command),
@@ -82,8 +102,6 @@ export async function operationLogEntry(
     graphVersionAfter: stringColumn(row, "graph_version_after"),
     command,
     inverse: operationLogInverse(row),
-    affected: parseAffected(stringColumn(row, "affected_json")),
-    createdAt: stringColumn(row, "created_at"),
     undoneAt: nullableStringColumn(row, "undone_at")
   };
 }

@@ -840,6 +840,7 @@
         "projectDoctor.test.ts",
         "customDefaultCanvasMigration.test.ts",
         "projectGraph.test.ts",
+        "projectGraphLegacyHistory.test.ts",
         "projectGraphMaterializeRace.test.ts",
         "refreshPrompt.test.ts",
         "refreshPromptsReuse.test.ts",

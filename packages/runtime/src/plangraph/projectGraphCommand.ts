@@ -2,16 +2,12 @@ import { dirname } from "node:path";
 import {
   compileProjectGraph,
   loadProjectGraphForWorkspace,
-  projectCanvasEdgeKey,
-  projectCrossTaskEdgeKey,
   projectGraphPath,
   writeProjectGraph,
   type CompiledProjectGraph,
   type LoadedProjectGraph,
-  type ProjectCanvasEdge,
   type ProjectCrossTaskEdge,
-  type ProjectGraphManifest,
-  type ProjectTaskRef
+  type ProjectGraphManifest
 } from "../projectGraph/index.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
@@ -25,7 +21,15 @@ import type {
   ProjectGraphCommand
 } from "./commands.js";
 import { emptyAffectedRefs } from "./commands.js";
-import { sha256Hex, stableJson } from "./hash.js";
+import {
+  crossTaskEdge,
+  crossTaskEdgeIdentity,
+  inverseForProjectGraphCommand,
+  nextProjectGraphManifest,
+  previousProjectGraphManifest,
+  projectGraphVersion
+} from "./projectGraphTransition.js";
+import { prepareProjectGraphHistoryCleanup } from "./projectGraphHistory.js";
 import type { PlanGraphCommandDependencies } from "./ports.js";
 
 type ExecuteProjectGraphCommandOptions = {
@@ -33,14 +37,11 @@ type ExecuteProjectGraphCommandOptions = {
   command: ProjectGraphCommand;
   indexPath?: string;
   recordOperation?: boolean;
+  historyReplay?: { expectedVersion: string; undoTargetVersion?: string };
 };
 
 function diagnostic(code: string, message: string, path?: string): PlanGraphCommandDiagnostic {
   return { code, message, path };
-}
-
-function projectGraphVersion(manifest: ProjectGraphManifest): string {
-  return `pgg-${sha256Hex(stableJson(manifest))}`;
 }
 
 function projectGraphFingerprint(manifest: ProjectGraphManifest): string {
@@ -64,54 +65,6 @@ function fail(options: {
   };
 }
 
-function canvasEdge(fromCanvasId: string, toCanvasId: string): ProjectCanvasEdge {
-  return { from: fromCanvasId, to: toCanvasId, type: "depends_on" };
-}
-
-function crossTaskEdge(from: ProjectTaskRef, to: ProjectTaskRef): ProjectCrossTaskEdge {
-  return { from, to, type: "depends_on" };
-}
-
-function crossTaskEdgeIdentity(edge: ProjectCrossTaskEdge): string {
-  return JSON.stringify([
-    edge.from.canvasId,
-    edge.from.taskId,
-    edge.to.canvasId,
-    edge.to.taskId,
-    edge.type
-  ]);
-}
-
-export function isProjectGraphCommand(command: PlanGraphCommand): command is ProjectGraphCommand {
-  return (
-    command.type === "addCanvasDependency" ||
-    command.type === "removeCanvasDependency" ||
-    command.type === "addCrossTaskDependency" ||
-    command.type === "removeCrossTaskDependency"
-  );
-}
-
-function inverseForProjectGraphCommand(command: ProjectGraphCommand): ProjectGraphCommand {
-  if (command.type === "addCanvasDependency") {
-    return {
-      type: "removeCanvasDependency",
-      fromCanvasId: command.fromCanvasId,
-      toCanvasId: command.toCanvasId
-    };
-  }
-  if (command.type === "removeCanvasDependency") {
-    return {
-      type: "addCanvasDependency",
-      fromCanvasId: command.fromCanvasId,
-      toCanvasId: command.toCanvasId
-    };
-  }
-  if (command.type === "addCrossTaskDependency") {
-    return { type: "removeCrossTaskDependency", from: command.from, to: command.to };
-  }
-  return { type: "addCrossTaskDependency", from: command.from, to: command.to };
-}
-
 function commandAffectedRefs(command: ProjectGraphCommand): PlanGraphAffectedRefs {
   if (command.type === "addCanvasDependency" || command.type === "removeCanvasDependency") {
     return {
@@ -128,46 +81,6 @@ function commandAffectedRefs(command: ProjectGraphCommand): PlanGraphAffectedRef
       `${command.to.canvasId}:${command.to.taskId}`
     ],
     packageFiles: ["project-graph.json"]
-  };
-}
-
-function nextProjectGraphManifest(
-  manifest: ProjectGraphManifest,
-  command: ProjectGraphCommand
-): { manifest: ProjectGraphManifest; changed: boolean } {
-  if (command.type === "addCanvasDependency") {
-    const edge = canvasEdge(command.fromCanvasId, command.toCanvasId);
-    const key = projectCanvasEdgeKey(edge);
-    if (manifest.edges.some((candidate) => projectCanvasEdgeKey(candidate) === key)) {
-      return { manifest, changed: false };
-    }
-    return { manifest: { ...manifest, edges: [...manifest.edges, edge] }, changed: true };
-  }
-  if (command.type === "removeCanvasDependency") {
-    const edge = canvasEdge(command.fromCanvasId, command.toCanvasId);
-    const key = projectCanvasEdgeKey(edge);
-    const edges = manifest.edges.filter((candidate) => projectCanvasEdgeKey(candidate) !== key);
-    return { manifest: { ...manifest, edges }, changed: edges.length !== manifest.edges.length };
-  }
-  if (command.type === "addCrossTaskDependency") {
-    const edge = crossTaskEdge(command.from, command.to);
-    const key = projectCrossTaskEdgeKey(edge);
-    if (manifest.crossTaskEdges.some((candidate) => projectCrossTaskEdgeKey(candidate) === key)) {
-      return { manifest, changed: false };
-    }
-    return {
-      manifest: { ...manifest, crossTaskEdges: [...manifest.crossTaskEdges, edge] },
-      changed: true
-    };
-  }
-  const edge = crossTaskEdge(command.from, command.to);
-  const key = crossTaskEdgeIdentity(edge);
-  const crossTaskEdges = manifest.crossTaskEdges.filter(
-    (candidate) => crossTaskEdgeIdentity(candidate) !== key
-  );
-  return {
-    manifest: { ...manifest, crossTaskEdges },
-    changed: crossTaskEdges.length !== manifest.crossTaskEdges.length
   };
 }
 
@@ -259,9 +172,17 @@ async function executeProjectGraphCommandLocked(
   const recordOperation = options.recordOperation ?? true;
   const loaded = await loadProjectGraphForWorkspace(options.projectRoot);
   const projectRoot = loaded.workspace;
+  const { command, historyReplay } = options;
   const beforeVersion = projectGraphVersion(loaded.manifest);
   const beforeFingerprint = projectGraphFingerprint(loaded.manifest);
-  const baseVersionDiagnostic = validateBaseVersion(beforeVersion, options.command);
+  const baseVersionDiagnostic =
+    historyReplay && historyReplay.expectedVersion !== beforeVersion
+      ? diagnostic(
+          "graph_version_conflict",
+          "Project graph changed after this history entry was recorded; refusing to apply stale undo/redo.",
+          "project-graph.json"
+        )
+      : validateBaseVersion(beforeVersion, command);
   if (baseVersionDiagnostic) {
     return fail({
       command: options.command,
@@ -271,9 +192,20 @@ async function executeProjectGraphCommandLocked(
     });
   }
 
-  const inverse = inverseForProjectGraphCommand(options.command);
-  const next = nextProjectGraphManifest(loaded.manifest, options.command);
+  const removedSameCanvasEdge =
+    command.type === "removeCrossTaskDependency" && command.from.canvasId === command.to.canvasId
+      ? crossTaskEdge(command.from, command.to)
+      : undefined;
+  const inverse = inverseForProjectGraphCommand(command);
+  const next = nextProjectGraphManifest(loaded.manifest, command);
   if (!next.changed) {
+    if (removedSameCanvasEdge) {
+      const store = await dependencies.createIndexStore({
+        projectRoot,
+        indexPath: options.indexPath
+      });
+      await store.log.settleProjectGraphCleanup();
+    }
     return {
       ok: true,
       workspaceRef: projectRoot,
@@ -287,14 +219,13 @@ async function executeProjectGraphCommandLocked(
     };
   }
 
-  const command = options.command;
-  const removedSameCanvasEdge =
-    command.type === "removeCrossTaskDependency" && command.from.canvasId === command.to.canvasId
-      ? crossTaskEdge(command.from, command.to)
-      : undefined;
+  const manifest = historyReplay?.undoTargetVersion
+    ? (previousProjectGraphManifest(loaded.manifest, command, historyReplay.undoTargetVersion) ??
+      next.manifest)
+    : next.manifest;
   const compiled = await compileProjectGraph({
     workspace: loaded.workspace,
-    manifest: next.manifest,
+    manifest,
     source: "project_graph",
     diagnostics: []
   });
@@ -311,21 +242,38 @@ async function executeProjectGraphCommandLocked(
     });
   }
 
-  await writeProjectGraph(loaded.workspace, next.manifest);
-  const afterVersion = projectGraphVersion(next.manifest);
+  const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
+  await store.log.settleProjectGraphCleanup();
+  const afterVersion = projectGraphVersion(manifest);
+  if (removedSameCanvasEdge) {
+    const changes = await prepareProjectGraphHistoryCleanup(
+      store.log,
+      projectRoot,
+      loaded.manifest,
+      command,
+      removedSameCanvasEdge
+    );
+    if (changes.length > 0) {
+      await store.log.stageProjectGraphCleanup({
+        graphVersionAfter: afterVersion,
+        changes
+      });
+    }
+  }
+  await writeProjectGraph(loaded.workspace, manifest);
+  if (removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
   const affected = commandAffectedRefs(options.command);
   const result: AppliedPlanGraphCommand = {
     ok: true,
     workspaceRef: projectRoot,
     graphVersion: afterVersion,
-    packageFingerprint: projectGraphFingerprint(next.manifest),
+    packageFingerprint: projectGraphFingerprint(manifest),
     command: options.command,
     inverse,
     affected,
     changedPaths: [projectGraphPath(loaded.workspace)],
     diagnostics: []
   };
-  const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
   await store.clearProjectionVersions();
   if (recordOperation && !removedSameCanvasEdge) {
     result.operationId = await store.log.append({
@@ -338,76 +286,4 @@ async function executeProjectGraphCommandLocked(
     });
   }
   return result;
-}
-
-export async function applyProjectGraphHistoryCommand(
-  options: { indexPath?: string },
-  dependencies: PlanGraphCommandDependencies,
-  command: ProjectGraphCommand,
-  expectedGraphVersion: string,
-  workspaceRef: PackageWorkspaceRef
-): Promise<PlanGraphCommandResult> {
-  const workspace =
-    typeof workspaceRef === "string"
-      ? await requireInitializedProjectWorkspace(workspaceRef)
-      : workspaceRef;
-  return withProjectMutationLock(dirname(workspace.projectFile), async () => {
-    await assertCurrentProjectWorkspace(workspace);
-    return applyProjectGraphHistoryCommandLocked(
-      options,
-      dependencies,
-      command,
-      expectedGraphVersion,
-      workspace
-    );
-  });
-}
-
-async function applyProjectGraphHistoryCommandLocked(
-  options: { indexPath?: string },
-  dependencies: PlanGraphCommandDependencies,
-  command: ProjectGraphCommand,
-  expectedGraphVersion: string,
-  workspaceRef: ProjectWorkspace
-): Promise<PlanGraphCommandResult> {
-  const loaded = await loadProjectGraphForWorkspace(workspaceRef);
-  const projectRoot = loaded.workspace;
-  const currentVersion = projectGraphVersion(loaded.manifest);
-  if (currentVersion !== expectedGraphVersion) {
-    return fail({
-      command,
-      diagnostics: [
-        diagnostic(
-          "graph_version_conflict",
-          "Project graph changed after this history entry was recorded; refusing to apply stale undo/redo.",
-          "project-graph.json"
-        )
-      ],
-      graphVersion: currentVersion,
-      packageFingerprint: projectGraphFingerprint(loaded.manifest)
-    });
-  }
-
-  let latest: PlanGraphCommandResult | null = null;
-  for (const item of [command]) {
-    latest = await executeProjectGraphCommand(
-      {
-        projectRoot,
-        command: item,
-        indexPath: options.indexPath,
-        recordOperation: false
-      },
-      dependencies
-    );
-    if (!latest.ok) {
-      return latest;
-    }
-  }
-  return (
-    latest ??
-    fail({
-      command,
-      diagnostics: [diagnostic("history_empty", "No project graph command to apply.")]
-    })
-  );
 }

@@ -3,7 +3,7 @@ import {
   resultsStorageIdentitySchema
 } from "../../package/packageStorageIdentitySchema.js";
 import { assertCurrentCanvasWorkspace } from "../../package/assertCurrentCanvasWorkspace.js";
-import { isProjectGraphCommand } from "../projectGraphCommand.js";
+import { isProjectGraphCommand } from "../projectGraphTransition.js";
 import type { PlanGraphCommand } from "../commands.js";
 import {
   capturePackageStorageIdentity,

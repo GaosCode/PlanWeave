@@ -12,7 +12,7 @@ import {
   undoPlanGraphCommand
 } from "../plangraph/index.js";
 import { handlerForCommand, planGraphCommandHandlers } from "../plangraph/commandHandlers/index.js";
-import { isProjectGraphCommand } from "../plangraph/projectGraphCommand.js";
+import { isProjectGraphCommand } from "../plangraph/projectGraphTransition.js";
 import type { PlanGraphCommand, ProjectGraphCommand } from "../plangraph/index.js";
 import type { ManifestBlock, PlanPackageManifest } from "../types.js";
 import { basicManifest, createTestWorkspace } from "./promptTestHelpers.js";
