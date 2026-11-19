@@ -6,6 +6,8 @@ import {
   projectCrossTaskEdgeKey,
   projectGraphPath,
   writeProjectGraph,
+  type CompiledProjectGraph,
+  type LoadedProjectGraph,
   type ProjectCanvasEdge,
   type ProjectCrossTaskEdge,
   type ProjectGraphManifest,
@@ -68,6 +70,16 @@ function canvasEdge(fromCanvasId: string, toCanvasId: string): ProjectCanvasEdge
 
 function crossTaskEdge(from: ProjectTaskRef, to: ProjectTaskRef): ProjectCrossTaskEdge {
   return { from, to, type: "depends_on" };
+}
+
+function crossTaskEdgeIdentity(edge: ProjectCrossTaskEdge): string {
+  return JSON.stringify([
+    edge.from.canvasId,
+    edge.from.taskId,
+    edge.to.canvasId,
+    edge.to.taskId,
+    edge.type
+  ]);
 }
 
 export function isProjectGraphCommand(command: PlanGraphCommand): command is ProjectGraphCommand {
@@ -149,14 +161,65 @@ function nextProjectGraphManifest(
     };
   }
   const edge = crossTaskEdge(command.from, command.to);
-  const key = projectCrossTaskEdgeKey(edge);
+  const key = crossTaskEdgeIdentity(edge);
   const crossTaskEdges = manifest.crossTaskEdges.filter(
-    (candidate) => projectCrossTaskEdgeKey(candidate) !== key
+    (candidate) => crossTaskEdgeIdentity(candidate) !== key
   );
   return {
     manifest: { ...manifest, crossTaskEdges },
     changed: crossTaskEdges.length !== manifest.crossTaskEdges.length
   };
+}
+
+function diagnosticCrossTaskEdgeIdentity(
+  error: PlanGraphCommandDiagnostic,
+  manifest: ProjectGraphManifest
+): string | undefined {
+  const match = /^crossTaskEdges\.(\d+)$/.exec(error.path ?? "");
+  const edge = match && manifest.crossTaskEdges[Number(match[1])];
+  return edge ? crossTaskEdgeIdentity(edge) : undefined;
+}
+
+function diagnosticIdentity(error: PlanGraphCommandDiagnostic, edgeIdentity?: string): string {
+  return JSON.stringify([
+    error.code,
+    error.message,
+    edgeIdentity === undefined ? error.path : ["crossTaskEdges", edgeIdentity]
+  ]);
+}
+
+async function canRemoveLegacyCrossTaskDependency(
+  target: ProjectCrossTaskEdge,
+  loaded: LoadedProjectGraph,
+  candidate: CompiledProjectGraph
+): Promise<boolean> {
+  const targetIdentity = crossTaskEdgeIdentity(target);
+  const current = await compileProjectGraph(loaded);
+  const remainingErrors = new Map<string, number>();
+  let removedTargetError = false;
+  for (const error of current.diagnostics.errors) {
+    const edgeIdentity = diagnosticCrossTaskEdgeIdentity(error, current.manifest);
+    if (error.code === "project_cross_task_edge_same_canvas" && edgeIdentity === targetIdentity) {
+      removedTargetError = true;
+      continue;
+    }
+    const identity = diagnosticIdentity(error, edgeIdentity);
+    remainingErrors.set(identity, (remainingErrors.get(identity) ?? 0) + 1);
+  }
+
+  return (
+    removedTargetError &&
+    candidate.diagnostics.errors.every((error) => {
+      const identity = diagnosticIdentity(
+        error,
+        diagnosticCrossTaskEdgeIdentity(error, candidate.manifest)
+      );
+      const remaining = remainingErrors.get(identity) ?? 0;
+      if (remaining === 0) return false;
+      remainingErrors.set(identity, remaining - 1);
+      return true;
+    })
+  );
 }
 
 function validateBaseVersion(
@@ -224,13 +287,22 @@ async function executeProjectGraphCommandLocked(
     };
   }
 
+  const command = options.command;
+  const removedSameCanvasEdge =
+    command.type === "removeCrossTaskDependency" && command.from.canvasId === command.to.canvasId
+      ? crossTaskEdge(command.from, command.to)
+      : undefined;
   const compiled = await compileProjectGraph({
     workspace: loaded.workspace,
     manifest: next.manifest,
     source: "project_graph",
     diagnostics: []
   });
-  if (compiled.diagnostics.errors.length > 0) {
+  if (
+    compiled.diagnostics.errors.length > 0 &&
+    (!removedSameCanvasEdge ||
+      !(await canRemoveLegacyCrossTaskDependency(removedSameCanvasEdge, loaded, compiled)))
+  ) {
     return fail({
       command: options.command,
       diagnostics: compiled.diagnostics.errors,
@@ -255,7 +327,7 @@ async function executeProjectGraphCommandLocked(
   };
   const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
   await store.clearProjectionVersions();
-  if (recordOperation) {
+  if (recordOperation && !removedSameCanvasEdge) {
     result.operationId = await store.log.append({
       workspaceRef: projectRoot,
       graphVersionBefore: beforeVersion,

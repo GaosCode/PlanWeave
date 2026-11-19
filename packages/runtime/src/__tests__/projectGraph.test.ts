@@ -1,7 +1,17 @@
 import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  addCrossTaskDependency,
+  removeCrossTaskDependency
+} from "../desktop/projectGraphEditApi.js";
 import { writeJsonFile } from "../json.js";
+import { loadPackage } from "../package/loadPackage.js";
+import {
+  executePlanGraphCommand,
+  redoPlanGraphCommand,
+  undoPlanGraphCommand
+} from "../plangraph/index.js";
 import {
   canonicalCanvasWorkspacePaths,
   canonicalProjectCanvasNode,
@@ -11,7 +21,8 @@ import {
   loadProjectGraph,
   projectCanvasWorkspace,
   projectGraphPath,
-  projectGraphSchema
+  projectGraphSchema,
+  resolveProjectCanvasWorkspace
 } from "../projectGraph/index.js";
 import type { ProjectCrossTaskEdge, ProjectGraphManifest } from "../projectGraph/types.js";
 import { manifestSchema } from "../schema/manifest.js";
@@ -499,6 +510,125 @@ describe("project graph claim admission", () => {
     expect(await claimNext({ projectRoot: root })).toMatchObject(blocked);
     expect(await claimNext({ projectRoot: root, parallel: true })).toMatchObject(blocked);
     expect(await readFile(init.workspace.stateFile, "utf8")).toBe(stateBefore);
+  });
+});
+
+describe("project graph dependency repair", () => {
+  it.each([
+    "A",
+    "B"
+  ])("removes historical same-canvas edges independently, starting with %s", async (firstCanvas) => {
+    const a = crossTaskEdge("A", "A", "T-001", "T-002");
+    const b = crossTaskEdge("B", "B", "T-001", "T-002");
+    const legal = crossTaskEdge("B", "A", "T-001", "T-002");
+    const loaded = await createCycleProject(
+      {
+        A: basicManifest({ includeSecondTask: true }),
+        B: basicManifest({ includeSecondTask: true })
+      },
+      [],
+      [legal, a, b]
+    );
+    const root = loaded.workspace.rootPath;
+    const [first, second] = firstCanvas === "A" ? [a, b] : [b, a];
+    const before = await compileProjectGraph(loaded);
+    const remaining = before.diagnostics.errors.find((error) =>
+      error.message.includes(`${second.from.canvasId}::T-001 -> ${second.to.canvasId}::T-002`)
+    );
+    expect(remaining).toMatchObject({
+      code: "project_cross_task_edge_same_canvas",
+      path: firstCanvas === "A" ? "crossTaskEdges.2" : "crossTaskEdges.1"
+    });
+
+    await expect(removeCrossTaskDependency(root, first.from, first.to)).resolves.toMatchObject({
+      ok: true,
+      diagnostics: [],
+      graph: { crossTaskEdges: [legal, second] }
+    });
+    const after = await loadProjectGraph(root);
+    expect(after.manifest.crossTaskEdges).toEqual([legal, second]);
+    expect((await compileProjectGraph(after)).diagnostics.errors).toEqual([
+      { ...remaining, path: "crossTaskEdges.1" }
+    ]);
+
+    await expect(addCrossTaskDependency(root, first.from, first.to)).resolves.toMatchObject({
+      ok: false,
+      diagnostics: [
+        { code: "project_cross_task_edge_same_canvas" },
+        { code: "project_cross_task_edge_same_canvas" }
+      ],
+      graph: { crossTaskEdges: [legal, second] }
+    });
+    await expect(removeCrossTaskDependency(root, legal.from, legal.to)).resolves.toMatchObject({
+      ok: false,
+      diagnostics: [{ code: "project_cross_task_edge_same_canvas" }],
+      graph: { crossTaskEdges: [legal, second] }
+    });
+
+    await expect(removeCrossTaskDependency(root, second.from, second.to)).resolves.toMatchObject({
+      ok: true,
+      diagnostics: [],
+      graph: { crossTaskEdges: [legal] }
+    });
+    expect((await compileProjectGraph(await loadProjectGraph(root))).diagnostics.errors).toEqual(
+      []
+    );
+  });
+
+  it("preserves canvas undo and redo across partial and final historical removals", async () => {
+    const a = crossTaskEdge("A", "A", "T-001", "T-002");
+    const b = crossTaskEdge("B", "B", "T-001", "T-002");
+    const legal = crossTaskEdge("B", "A", "T-001", "T-002");
+    const loaded = await createCycleProject(
+      {
+        A: basicManifest({ includeSecondTask: true }),
+        B: basicManifest({ includeSecondTask: true })
+      },
+      [],
+      [legal, a, b]
+    );
+    const root = loaded.workspace.rootPath;
+    const canvas = await resolveProjectCanvasWorkspace(root, "A");
+    const readTitle = async () => (await loadPackage(canvas)).manifest.nodes[0].title;
+    const originalTitle = await readTitle();
+    const title = "Edited task title";
+    const edit = await executePlanGraphCommand({
+      projectRoot: canvas,
+      command: { type: "updateTaskFields", taskId: "T-001", fields: { title } }
+    });
+    expect(edit).toMatchObject({ ok: true, operationId: expect.any(Number) });
+
+    async function checkHistory(action: "undo" | "redo", expectedEdges: ProjectCrossTaskEdge[]) {
+      const apply = action === "undo" ? undoPlanGraphCommand : redoPlanGraphCommand;
+      expect(await apply({ projectRoot: canvas })).toMatchObject({
+        ok: true,
+        command: { type: "updateTaskFields", taskId: "T-001" }
+      });
+      expect(await readTitle()).toBe(action === "undo" ? originalTitle : title);
+      expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual(expectedEdges);
+    }
+
+    await expect(removeCrossTaskDependency(root, a.from, a.to)).resolves.toMatchObject({
+      ok: true
+    });
+    await checkHistory("undo", [legal, b]);
+    await checkHistory("redo", [legal, b]);
+    await checkHistory("undo", [legal, b]);
+
+    await expect(removeCrossTaskDependency(root, b.from, b.to)).resolves.toMatchObject({
+      ok: true
+    });
+    await checkHistory("redo", [legal]);
+    await checkHistory("undo", [legal]);
+
+    await expect(removeCrossTaskDependency(root, legal.from, legal.to)).resolves.toMatchObject({
+      ok: true
+    });
+    await expect(undoPlanGraphCommand({ projectRoot: canvas })).resolves.toMatchObject({
+      ok: true,
+      command: { type: "addCrossTaskDependency", from: legal.from, to: legal.to }
+    });
+    expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual([legal]);
   });
 });
 
