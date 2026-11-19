@@ -69,6 +69,7 @@ export function attachConversationHttpFixture(
     inspectOwnerCanvasMaterializationHead: unused,
     materializeOwnerCanvas: unused,
     executeAction: unusedAsync,
+    readResumeStatus: unused,
     replayEvents: unused,
     listPendingInteractions: unused,
     settleInteraction: unused,
