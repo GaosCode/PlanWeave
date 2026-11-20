@@ -14,6 +14,7 @@ import {
   isProjectGraphCommand,
   nextProjectGraphManifest,
   previousProjectGraphManifest,
+  previousProjectGraphManifests,
   projectGraphVersion
 } from "./projectGraphTransition.js";
 
@@ -23,6 +24,7 @@ type ProjectHistoryStep = ProjectGraphHistoryEntry & {
   inverse: ProjectGraphCommand;
 };
 type ProjectHistoryProof = { changes: ProjectGraphHistoryChange[]; verifiedIds: Set<number> };
+const BASE_ORDERED_ANCHOR_PASSES = 256;
 
 function projectHistoryStep(
   workspace: ProjectWorkspace,
@@ -158,6 +160,62 @@ export async function prepareProjectGraphHistoryCleanup(
   return [...undo.changes, ...redo.changes];
 }
 
+function* projectedPreviousManifests(
+  current: ProjectGraphManifest,
+  step: ProjectHistoryStep
+): Generator<ProjectGraphManifest> {
+  const { command, inverse } = step;
+  if (sameCanvasHistoryEdge(command)) {
+    yield current;
+    return;
+  }
+  if (command.type === "addCanvasDependency") {
+    const last = current.edges.at(-1);
+    if (last?.from !== command.fromCanvasId || last.to !== command.toCanvasId) return;
+  }
+  if (command.type === "addCrossTaskDependency") {
+    const last = current.crossTaskEdges.at(-1);
+    const added = crossTaskEdgeIdentity(crossTaskEdge(command.from, command.to));
+    if (!last || crossTaskEdgeIdentity(last) !== added) return;
+  }
+  yield* previousProjectGraphManifests(current, inverse);
+}
+
+function findOrderedHistoricalAnchor(
+  manifest: ProjectGraphManifest,
+  steps: ProjectHistoryStep[],
+  firstLegacyIndex: number,
+  maxPositions: number
+): { anchor: ProjectGraphManifest; stepCount: number } | undefined {
+  const pending = [projectedPreviousManifests(manifest, steps[0])];
+  let probes = steps.length * Math.max(BASE_ORDERED_ANCHOR_PASSES, 2 * maxPositions);
+  while (pending.length > 0 && probes > 0) {
+    probes -= 1;
+    const index = pending.length - 1;
+    const candidate = pending[index].next();
+    if (candidate.done) {
+      pending.pop();
+      continue;
+    }
+    const anchor = candidate.value;
+    if (
+      index >= firstLegacyIndex &&
+      projectGraphVersion(anchor) === steps[index].graphVersionBefore
+    ) {
+      return { anchor, stepCount: index + 1 };
+    }
+    const older = steps[index + 1];
+    if (older) pending.push(projectedPreviousManifests(anchor, older));
+  }
+}
+
+function historicalAnchor(anchor: ProjectGraphManifest, steps: ProjectHistoryStep[]) {
+  const removed = new Set(
+    steps.map((step) => sameCanvasHistoryEdge(step.command)).filter((edge) => edge !== undefined)
+  );
+  return { anchor, steps: steps.reverse(), removed };
+}
+
 async function findHistoricalAnchor(
   log: PlanGraphOperationLog,
   workspace: ProjectWorkspace,
@@ -166,25 +224,33 @@ async function findHistoricalAnchor(
   { anchor: ProjectGraphManifest; steps: ProjectHistoryStep[]; removed: Set<string> } | undefined
 > {
   const steps: ProjectHistoryStep[] = [];
-  const removed = new Set<string>();
+  let firstLegacyIndex: number | undefined;
+  let maxPositions = 1;
   let anchor = manifest;
   for await (const entry of log.projectEntries("undo")) {
     const step = projectHistoryStep(workspace, entry);
     const newer = steps.at(-1);
-    if (!step || (newer && step.graphVersionAfter !== newer.graphVersionBefore)) return;
-    steps.push(step);
-    const legacyEdge = sameCanvasHistoryEdge(step.command);
-    if (legacyEdge) {
-      removed.add(legacyEdge);
+    if (!step || (newer && step.graphVersionAfter !== newer.graphVersionBefore)) break;
+    if (sameCanvasHistoryEdge(step.command)) {
+      firstLegacyIndex ??= steps.length;
     } else {
       const previous = nextProjectGraphManifest(anchor, step.inverse);
-      if (!previous.changed) return;
+      if (!previous.changed) break;
       anchor = previous.manifest;
+      if (step.inverse.type === "addCanvasDependency") {
+        maxPositions = Math.max(maxPositions, anchor.edges.length);
+      } else if (step.inverse.type === "addCrossTaskDependency") {
+        maxPositions = Math.max(maxPositions, anchor.crossTaskEdges.length);
+      }
     }
-    if (removed.size > 0 && projectGraphVersion(anchor) === step.graphVersionBefore) {
-      return { anchor, steps: steps.reverse(), removed };
+    steps.push(step);
+    if (firstLegacyIndex !== undefined && projectGraphVersion(anchor) === step.graphVersionBefore) {
+      return historicalAnchor(anchor, steps);
     }
   }
+  if (maxPositions === 1 || firstLegacyIndex === undefined) return;
+  const ordered = findOrderedHistoricalAnchor(manifest, steps, firstLegacyIndex, maxPositions);
+  if (ordered) return historicalAnchor(ordered.anchor, steps.slice(0, ordered.stepCount));
 }
 
 export async function prepareProjectGraphHistoryRecovery(

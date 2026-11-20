@@ -293,16 +293,35 @@ async function previouslyCleaned(
   const oldA = await appendLegacyEdge(root, a);
   const oldB = await appendLegacyEdge(root, b);
   const legalId = firstLegalId ?? (await appendLegacyEdge(root, legal));
-  const { workspace, manifest } = await loadProjectGraph(root);
+  await cleanWithoutHistory(root, cleanupOrder);
+  return { root, canvas, titleId, legalId, oldA, oldB };
+}
+
+async function cleanWithoutHistory(root: string, cleanupOrder: ProjectCrossTaskEdge[]) {
   for (const removed of cleanupOrder) {
+    const { workspace, manifest } = await loadProjectGraph(root);
     await writeProjectGraph(workspace, {
       ...manifest,
-      crossTaskEdges: (await loadProjectGraph(root)).manifest.crossTaskEdges.filter(
+      crossTaskEdges: manifest.crossTaskEdges.filter(
         (candidate) => stableJson(candidate) !== stableJson(removed)
       )
     });
   }
-  return { root, canvas, titleId, legalId, oldA, oldB };
+}
+
+async function previouslyCleanedRemoval(
+  initialEdges: ProjectCrossTaskEdge[],
+  removed: ProjectCrossTaskEdge
+) {
+  const { root, canvas } = await createProject();
+  const { workspace, manifest } = await loadProjectGraph(root);
+  await writeProjectGraph(workspace, { ...manifest, crossTaskEdges: initialEdges });
+  const titleId = await editTitle(canvas);
+  const oldA = await appendLegacyEdge(root, a);
+  const oldB = await appendLegacyEdge(root, b);
+  const removalId = await appendLegacyEdge(root, removed, "remove");
+  await cleanWithoutHistory(root, [a, b]);
+  return { root, canvas, titleId, removalId, oldA, oldB };
 }
 
 async function historyRows(canvas: ProjectWorkspace) {
@@ -381,6 +400,81 @@ describe("project dependency history upgrades", () => {
     expect(after.find((row) => row.id === legalId)?.inverse_json).toBe(
       before.find((row) => row.id === legalId)?.inverse_json
     );
+  });
+
+  it.each([
+    0, 1
+  ] as const)("restores the original position of legal edge %s after prior cleanup", async (index) => {
+    const edges = [legal, edge("other", "default")] as const;
+    const remaining = [edges[1 - index]];
+    const { root, canvas, titleId, removalId, oldA, oldB } = await previouslyCleanedRemoval(
+      [...edges],
+      edges[index]
+    );
+    expect((await validatePackage({ projectRoot: root })).ok).toBe(true);
+    const options = { projectRoot: canvas };
+    const assertState = async (
+      title: string,
+      expectedEdges: readonly ProjectCrossTaskEdge[],
+      cursors: (number | undefined)[]
+    ) => {
+      const { log } = await createSqlitePlanGraphStore(options);
+      expect((await loadPackage(canvas)).manifest.nodes[0].title).toBe(title);
+      expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual(expectedEdges);
+      expect(
+        [await log.latestUndoable(), await log.latestRedoable()].map((row) => row?.id)
+      ).toEqual(cursors);
+    };
+    await assertState(editedTitle, remaining, [removalId, undefined]);
+    const steps = [
+      [undoPlanGraphCommand, "addCrossTaskDependency", editedTitle, edges, titleId, removalId],
+      [undoPlanGraphCommand, "updateTaskFields", originalTitle, edges, undefined, titleId],
+      [redoPlanGraphCommand, "updateTaskFields", editedTitle, edges, titleId, removalId],
+      [
+        redoPlanGraphCommand,
+        "removeCrossTaskDependency",
+        editedTitle,
+        remaining,
+        removalId,
+        undefined
+      ]
+    ] as const;
+    for (const [apply, type, title, expectedEdges, undo, redo] of steps) {
+      await expect(apply(options)).resolves.toMatchObject({
+        ok: true,
+        diagnostics: [],
+        command: { type }
+      });
+      await assertState(title, expectedEdges, [undo, redo]);
+    }
+    const rows = await historyRows(canvas);
+    expect(rows.filter((row) => row.retired === 1).map((row) => row.id)).toEqual([oldA, oldB]);
+  });
+
+  it("keeps external reordering of legal edges as a version conflict after prior cleanup", async () => {
+    const second = edge("other", "default");
+    const third = { ...legal, to: { ...legal.to, taskId: "T-001" } };
+    const { root, canvas, removalId } = await previouslyCleanedRemoval(
+      [legal, second, third],
+      legal
+    );
+    const { workspace, manifest } = await loadProjectGraph(root);
+    await writeProjectGraph(workspace, { ...manifest, crossTaskEdges: [third, second] });
+    expect((await validatePackage({ projectRoot: root })).ok).toBe(true);
+    const options = { projectRoot: canvas };
+    const graphPath = projectGraphPath(workspace);
+    const graphBefore = await readFile(graphPath, "utf8");
+    const rowsBefore = await historyRows(canvas);
+    const { log } = await createSqlitePlanGraphStore(options);
+    const cursors = [await log.latestUndoable(), await log.latestRedoable()];
+    expect(cursors.map((row) => row?.id)).toEqual([removalId, undefined]);
+    await expect(undoPlanGraphCommand(options)).resolves.toMatchObject({
+      ok: false,
+      diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+    });
+    expect(await readFile(graphPath, "utf8")).toBe(graphBefore);
+    expect(await historyRows(canvas)).toEqual(rowsBefore);
+    expect([await log.latestUndoable(), await log.latestRedoable()]).toEqual(cursors);
   });
 
   it.each([

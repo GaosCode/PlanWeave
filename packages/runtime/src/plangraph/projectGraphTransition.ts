@@ -109,24 +109,31 @@ function* earlierEdgePositions<Edge>(edges: Edge[]): Generator<Edge[]> {
   }
 }
 
+export function* previousProjectGraphManifests(
+  current: ProjectGraphManifest,
+  inverse: ProjectGraphCommand
+): Generator<ProjectGraphManifest> {
+  const previous = nextProjectGraphManifest(current, inverse);
+  if (!previous.changed) return;
+  yield previous.manifest;
+  if (inverse.type === "addCanvasDependency") {
+    for (const edges of earlierEdgePositions(previous.manifest.edges)) {
+      yield { ...current, edges };
+    }
+  }
+  if (inverse.type === "addCrossTaskDependency") {
+    for (const crossTaskEdges of earlierEdgePositions(previous.manifest.crossTaskEdges)) {
+      yield { ...current, crossTaskEdges };
+    }
+  }
+}
+
 export function previousProjectGraphManifest(
   current: ProjectGraphManifest,
   inverse: ProjectGraphCommand,
   expectedVersion: string
 ): ProjectGraphManifest | undefined {
-  const previous = nextProjectGraphManifest(current, inverse);
-  if (!previous.changed) return;
-  if (projectGraphVersion(previous.manifest) === expectedVersion) return previous.manifest;
-  if (inverse.type === "addCanvasDependency") {
-    for (const edges of earlierEdgePositions(previous.manifest.edges)) {
-      const manifest = { ...current, edges };
-      if (projectGraphVersion(manifest) === expectedVersion) return manifest;
-    }
-  }
-  if (inverse.type === "addCrossTaskDependency") {
-    for (const crossTaskEdges of earlierEdgePositions(previous.manifest.crossTaskEdges)) {
-      const manifest = { ...current, crossTaskEdges };
-      if (projectGraphVersion(manifest) === expectedVersion) return manifest;
-    }
+  for (const manifest of previousProjectGraphManifests(current, inverse)) {
+    if (projectGraphVersion(manifest) === expectedVersion) return manifest;
   }
 }
