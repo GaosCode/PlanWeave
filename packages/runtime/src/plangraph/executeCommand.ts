@@ -19,7 +19,12 @@ import {
 } from "./reviewPipelinePromptWrites.js";
 import { stableJson } from "./hash.js";
 import { executeProjectGraphCommand } from "./projectGraphCommand.js";
-import { isProjectGraphCommand } from "./projectGraphTransition.js";
+import {
+  prepareProjectGraphHistoryRecovery,
+  sameCanvasHistoryEdge
+} from "./projectGraphHistory.js";
+import { isProjectGraphCommand, projectGraphVersion } from "./projectGraphTransition.js";
+import { loadProjectGraphForWorkspace } from "../projectGraph/index.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import type {
   AppliedPlanGraphCommand,
@@ -30,7 +35,11 @@ import type {
 } from "./commands.js";
 import { emptyAffectedRefs } from "./commands.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
-import type { PlanGraphCommandDependencies, PlanGraphOperationLogEntry } from "./ports.js";
+import type {
+  PlanGraphCommandDependencies,
+  PlanGraphOperationLogEntry,
+  ProjectGraphHistoryChange
+} from "./ports.js";
 
 export type ExecutePlanGraphCommandOptions = {
   projectRoot: PackageWorkspaceRef;
@@ -503,7 +512,8 @@ async function applyHistoryCommand(
   expectedGraphVersion: string,
   workspaceRef: PackageWorkspaceRef,
   inverseOf?: PlanGraphCommand,
-  undoTargetVersion?: string
+  undoTargetVersion?: string,
+  recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] }
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
@@ -516,7 +526,7 @@ async function applyHistoryCommand(
         command,
         indexPath: options.indexPath,
         recordOperation: false,
-        historyReplay: { expectedVersion: expectedGraphVersion, undoTargetVersion }
+        historyReplay: { expectedVersion: expectedGraphVersion, undoTargetVersion, recovery }
       },
       dependencies
     );
@@ -592,88 +602,129 @@ export async function undoPlanGraphCommand(
   options: PlanGraphHistoryOptions
 ): Promise<PlanGraphCommandResult> {
   return withCommandProjectLock(options.projectRoot, (workspace) =>
-    undoPlanGraphCommandLocked({ ...options, projectRoot: workspace })
+    replayPlanGraphHistory({ ...options, projectRoot: workspace }, "undo")
   );
-}
-
-async function undoPlanGraphCommandLocked(
-  options: PlanGraphHistoryOptions
-): Promise<PlanGraphCommandResult> {
-  const dependencies = {
-    ...defaultPlanGraphCommandDependencies,
-    ...options.dependencies
-  };
-  const store = await dependencies.createIndexStore(options);
-  await store.log.settleProjectGraphCleanup();
-  let entry: PlanGraphOperationLogEntry | null;
-  try {
-    entry = await store.log.latestUndoable();
-  } catch (error) {
-    if (error instanceof PlanGraphOperationLogParseError) {
-      return historyCommandInvalid(error);
-    }
-    throw error;
-  }
-  if (!entry) {
-    return fail({
-      command: { type: "updateLayout", layoutScope: "desktop", layout: null },
-      diagnostics: [diagnostic("history_empty", "No command to undo.")]
-    });
-  }
-  const result = await applyHistoryCommand(
-    options,
-    entry.inverse,
-    entry.graphVersionAfter,
-    entry.workspaceRef,
-    entry.command,
-    entry.graphVersionBefore
-  );
-  if (result.ok) {
-    await store.log.markUndone(entry.id);
-  }
-  return result;
 }
 
 export async function redoPlanGraphCommand(
   options: PlanGraphHistoryOptions
 ): Promise<PlanGraphCommandResult> {
   return withCommandProjectLock(options.projectRoot, (workspace) =>
-    redoPlanGraphCommandLocked({ ...options, projectRoot: workspace })
+    replayPlanGraphHistory({ ...options, projectRoot: workspace }, "redo")
   );
 }
 
-async function redoPlanGraphCommandLocked(
-  options: PlanGraphHistoryOptions
+function emptyHistory(direction: "undo" | "redo"): PlanGraphCommandResult {
+  return fail({
+    command: { type: "updateLayout", layoutScope: "desktop", layout: null },
+    diagnostics: [diagnostic("history_empty", `No command to ${direction}.`)]
+  });
+}
+
+async function replayPlanGraphHistory(
+  options: PlanGraphHistoryOptions & { projectRoot: ProjectWorkspace },
+  direction: "undo" | "redo"
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
     ...options.dependencies
   };
-  const store = await dependencies.createIndexStore(options);
-  await store.log.settleProjectGraphCleanup();
-  let entry: PlanGraphOperationLogEntry | null;
+  const { log } = await dependencies.createIndexStore(options);
+  await log.settleProjectGraphCleanup();
+  const undo = direction === "undo";
+  const latest = (excludedIds?: readonly number[]) =>
+    undo ? log.latestUndoable(excludedIds) : log.latestRedoable(excludedIds);
+  const mark = (id: number) => (undo ? log.markUndone(id) : log.markRedone(id));
+  const replay = (entry: PlanGraphOperationLogEntry, changes?: ProjectGraphHistoryChange[]) =>
+    applyHistoryCommand(
+      options,
+      undo ? entry.inverse : entry.command,
+      undo ? entry.graphVersionAfter : entry.graphVersionBefore,
+      entry.workspaceRef,
+      undo ? entry.command : undefined,
+      undo ? entry.graphVersionBefore : undefined,
+      changes
+        ? { changes, targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter }
+        : undefined
+    );
+
   try {
-    entry = await store.log.latestRedoable();
+    const entry = await latest();
+    if (!entry) return emptyHistory(direction);
+    const result = await replay(entry);
+    if (result.ok) {
+      await mark(entry.id);
+      return result;
+    }
+    if (
+      !isProjectGraphCommand(entry.command) ||
+      !result.graphVersion ||
+      !result.diagnostics.every(
+        (issue) =>
+          issue.code === "graph_version_conflict" ||
+          (issue.code === "project_cross_task_edge_same_canvas" &&
+            sameCanvasHistoryEdge(entry.command))
+      )
+    ) {
+      return result;
+    }
+
+    const loaded = await loadProjectGraphForWorkspace(options.projectRoot);
+    if (
+      loaded.source !== "project_graph" ||
+      projectGraphVersion(loaded.manifest) !== result.graphVersion
+    ) {
+      return result;
+    }
+    const proof = await prepareProjectGraphHistoryRecovery(
+      log,
+      loaded.workspace,
+      loaded.manifest,
+      entry,
+      direction
+    );
+    if (!proof) return result;
+    const { changes, verifiedIds } = proof;
+
+    const retired = changes
+      .filter((change) => change.replacement === null)
+      .map((change) => change.id);
+    const next = retired.includes(entry.id) ? await latest(retired) : entry;
+    if (next && isProjectGraphCommand(next.command) && !verifiedIds.has(next.id)) return result;
+    const replacement = changes.find((change) => change.id === next?.id)?.replacement;
+    const selected = next && replacement ? { ...next, ...replacement } : next;
+    const settledChanges =
+      next && selected
+        ? [
+            ...changes.filter((change) => change.id !== next.id),
+            {
+              id: next.id,
+              graphVersionBefore: next.graphVersionBefore,
+              graphVersionAfter: next.graphVersionAfter,
+              undoneAt: next.undoneAt,
+              replacement: {
+                graphVersionBefore: selected.graphVersionBefore,
+                graphVersionAfter: selected.graphVersionAfter,
+                command: selected.command,
+                replayDirection: direction
+              }
+            }
+          ]
+        : changes;
+    const recovered = selected ? await replay(selected, settledChanges) : emptyHistory(direction);
+    if (selected && !recovered.ok) return result;
+    if (!selected || !isProjectGraphCommand(selected.command)) {
+      await log.stageProjectGraphCleanup({
+        graphVersionAfter: result.graphVersion,
+        changes: settledChanges
+      });
+      await log.settleProjectGraphCleanup();
+    }
+    return recovered;
   } catch (error) {
     if (error instanceof PlanGraphOperationLogParseError) {
       return historyCommandInvalid(error);
     }
     throw error;
   }
-  if (!entry) {
-    return fail({
-      command: { type: "updateLayout", layoutScope: "desktop", layout: null },
-      diagnostics: [diagnostic("history_empty", "No command to redo.")]
-    });
-  }
-  const result = await applyHistoryCommand(
-    options,
-    entry.command,
-    entry.graphVersionBefore,
-    entry.workspaceRef
-  );
-  if (result.ok) {
-    await store.log.markRedone(entry.id);
-  }
-  return result;
 }

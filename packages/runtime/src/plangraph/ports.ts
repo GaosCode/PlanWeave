@@ -62,10 +62,11 @@ export type ProjectGraphHistoryChange = Pick<
   PlanGraphOperationLogEntry,
   "id" | "graphVersionBefore" | "graphVersionAfter" | "undoneAt"
 > & {
-  replacement: Pick<
-    PlanGraphOperationLogEntry,
-    "graphVersionBefore" | "graphVersionAfter" | "command"
-  > | null;
+  replacement:
+    | (Pick<PlanGraphOperationLogEntry, "graphVersionBefore" | "graphVersionAfter" | "command"> & {
+        replayDirection?: "undo" | "redo";
+      })
+    | null;
 };
 
 export type ProjectGraphHistoryCleanup = {
@@ -77,8 +78,8 @@ export type ProjectGraphHistoryEntry = Omit<PlanGraphOperationLogEntry, "affecte
 
 export type PlanGraphOperationLog = {
   append(entry: Omit<PlanGraphOperationLogEntry, "id" | "createdAt" | "undoneAt">): Promise<number>;
-  latestUndoable(): Promise<PlanGraphOperationLogEntry | null>;
-  latestRedoable(): Promise<PlanGraphOperationLogEntry | null>;
+  latestUndoable(excludedIds?: readonly number[]): Promise<PlanGraphOperationLogEntry | null>;
+  latestRedoable(excludedIds?: readonly number[]): Promise<PlanGraphOperationLogEntry | null>;
   markUndone(id: number): Promise<void>;
   markRedone(id: number): Promise<void>;
   clear(): Promise<void>;

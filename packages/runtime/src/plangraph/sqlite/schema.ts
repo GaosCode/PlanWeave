@@ -111,6 +111,7 @@ export function ensureSchema(db: SqliteDatabase): void {
       replacement_before TEXT,
       replacement_after TEXT,
       replacement_command TEXT,
+      replay_direction TEXT CHECK (replay_direction IN ('undo', 'redo')),
       PRIMARY KEY (project_root, operation_id)
     );
 
@@ -129,6 +130,25 @@ export function ensureSchema(db: SqliteDatabase): void {
     !operationLogColumns.some((column) => isRecord(column) && column.name === "workspace_ref_json")
   ) {
     db.exec("ALTER TABLE operation_log ADD COLUMN workspace_ref_json TEXT");
+  }
+  const hasReplayDirection = () =>
+    db
+      .prepare("PRAGMA table_info(pending_project_graph_history_cleanup)")
+      .all()
+      .some((column) => isRecord(column) && column.name === "replay_direction");
+  if (!hasReplayDirection()) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasReplayDirection()) {
+        db.exec(
+          "ALTER TABLE pending_project_graph_history_cleanup ADD COLUMN replay_direction TEXT CHECK (replay_direction IN ('undo', 'redo'))"
+        );
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   const blockColumns = db.prepare("PRAGMA table_info(blocks)").all();
   if (

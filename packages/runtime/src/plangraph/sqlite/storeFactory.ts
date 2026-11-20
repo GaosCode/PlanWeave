@@ -76,6 +76,20 @@ export async function createSqlitePlanGraphStore(options: {
   options = { ...options, projectRoot: workspace };
   const graphKey = workspace.workspaceRoot;
   const historyKey = workspace.rootPath;
+  const readLatestHistory = async (order: string, excludedIds?: readonly number[]) => {
+    const db = await openPlanGraphDatabase(indexPath);
+    try {
+      const excluded = excludedIds ? " AND id NOT IN (SELECT value FROM json_each(?))" : "";
+      const row = db
+        .prepare(
+          `SELECT * FROM operation_log WHERE ${activeHistory}${excluded} AND ${order} LIMIT 1`
+        )
+        .get(historyKey, ...(excludedIds ? [jsonString(excludedIds)] : []));
+      return row ? await operationLogEntry(row, workspace) : null;
+    } finally {
+      db.close();
+    }
+  };
   const rebuild = async (
     rebuildOptions: { clearHistory?: boolean; snapshot?: PlanGraphPackageSnapshot } = {}
   ): Promise<PlanGraph> => {
@@ -210,27 +224,11 @@ export async function createSqlitePlanGraphStore(options: {
           db.close();
         }
       },
-      async latestUndoable() {
-        const db = await openPlanGraphDatabase(indexPath);
-        try {
-          const row = db
-            .prepare(`SELECT * FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`)
-            .get(historyKey);
-          return row ? await operationLogEntry(row, workspace) : null;
-        } finally {
-          db.close();
-        }
+      latestUndoable(excludedIds) {
+        return readLatestHistory(undoOrder, excludedIds);
       },
-      async latestRedoable() {
-        const db = await openPlanGraphDatabase(indexPath);
-        try {
-          const row = db
-            .prepare(`SELECT * FROM operation_log WHERE ${activeHistory} AND ${redoOrder} LIMIT 1`)
-            .get(historyKey);
-          return row ? await operationLogEntry(row, workspace) : null;
-        } finally {
-          db.close();
-        }
+      latestRedoable(excludedIds) {
+        return readLatestHistory(redoOrder, excludedIds);
       },
       async markUndone(id) {
         const db = await openPlanGraphDatabase(indexPath);

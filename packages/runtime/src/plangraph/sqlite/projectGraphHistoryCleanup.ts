@@ -39,8 +39,8 @@ export function stageProjectGraphHistoryCleanup(
     const insert = db.prepare(
       `INSERT INTO pending_project_graph_history_cleanup
        (project_root, operation_id, project_created_at, cleanup_after,
-        entry_before, entry_after, undone_at, replacement_before, replacement_after, replacement_command)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        entry_before, entry_after, undone_at, replacement_before, replacement_after, replacement_command, replay_direction)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const change of cleanup.changes) {
       insert.run(
@@ -53,7 +53,8 @@ export function stageProjectGraphHistoryCleanup(
         change.undoneAt,
         change.replacement?.graphVersionBefore ?? null,
         change.replacement?.graphVersionAfter ?? null,
-        change.replacement ? jsonString(change.replacement.command) : null
+        change.replacement ? jsonString(change.replacement.command) : null,
+        change.replacement?.replayDirection ?? null
       );
     }
   });
@@ -97,11 +98,12 @@ export async function settleProjectGraphHistoryCleanup(
           `UPDATE operation_log AS l
            SET graph_version_before = p.replacement_before,
                graph_version_after = p.replacement_after,
-               command_json = p.replacement_command
+               command_json = p.replacement_command,
+               undone_at = CASE p.replay_direction WHEN 'undo' THEN ? WHEN 'redo' THEN NULL ELSE l.undone_at END
            FROM pending_project_graph_history_cleanup AS p
            WHERE l.id = p.operation_id AND l.project_root = p.project_root
              AND p.project_root = ? AND p.replacement_command IS NOT NULL`
-        ).run(historyKey);
+        ).run(new Date().toISOString(), historyKey);
         clearProjectionVersions(db, loaded.workspace.workspaceRoot);
       }
     }

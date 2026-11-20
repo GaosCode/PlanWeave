@@ -30,14 +30,18 @@ import {
   projectGraphVersion
 } from "./projectGraphTransition.js";
 import { prepareProjectGraphHistoryCleanup } from "./projectGraphHistory.js";
-import type { PlanGraphCommandDependencies } from "./ports.js";
+import type { PlanGraphCommandDependencies, ProjectGraphHistoryChange } from "./ports.js";
 
 type ExecuteProjectGraphCommandOptions = {
   projectRoot: PackageWorkspaceRef;
   command: ProjectGraphCommand;
   indexPath?: string;
   recordOperation?: boolean;
-  historyReplay?: { expectedVersion: string; undoTargetVersion?: string };
+  historyReplay?: {
+    expectedVersion: string;
+    undoTargetVersion?: string;
+    recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] };
+  };
 };
 
 function diagnostic(code: string, message: string, path?: string): PlanGraphCommandDiagnostic {
@@ -175,14 +179,21 @@ async function executeProjectGraphCommandLocked(
   const { command, historyReplay } = options;
   const beforeVersion = projectGraphVersion(loaded.manifest);
   const beforeFingerprint = projectGraphFingerprint(loaded.manifest);
-  const baseVersionDiagnostic =
-    historyReplay && historyReplay.expectedVersion !== beforeVersion
-      ? diagnostic(
+  const failStaleHistory = () =>
+    fail({
+      command,
+      diagnostics: [
+        diagnostic(
           "graph_version_conflict",
           "Project graph changed after this history entry was recorded; refusing to apply stale undo/redo.",
           "project-graph.json"
         )
-      : validateBaseVersion(beforeVersion, command);
+      ],
+      graphVersion: beforeVersion,
+      packageFingerprint: beforeFingerprint
+    });
+  if (historyReplay && historyReplay.expectedVersion !== beforeVersion) return failStaleHistory();
+  const baseVersionDiagnostic = validateBaseVersion(beforeVersion, command);
   if (baseVersionDiagnostic) {
     return fail({
       command: options.command,
@@ -198,7 +209,9 @@ async function executeProjectGraphCommandLocked(
       : undefined;
   const inverse = inverseForProjectGraphCommand(command);
   const next = nextProjectGraphManifest(loaded.manifest, command);
+  const recovery = historyReplay?.recovery;
   if (!next.changed) {
+    if (recovery || (historyReplay && removedSameCanvasEdge)) return failStaleHistory();
     if (removedSameCanvasEdge) {
       const store = await dependencies.createIndexStore({
         projectRoot,
@@ -223,6 +236,8 @@ async function executeProjectGraphCommandLocked(
     ? (previousProjectGraphManifest(loaded.manifest, command, historyReplay.undoTargetVersion) ??
       next.manifest)
     : next.manifest;
+  const afterVersion = projectGraphVersion(manifest);
+  if (recovery && afterVersion !== recovery.targetVersion) return failStaleHistory();
   const compiled = await compileProjectGraph({
     workspace: loaded.workspace,
     manifest,
@@ -244,13 +259,16 @@ async function executeProjectGraphCommandLocked(
 
   const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
   await store.log.settleProjectGraphCleanup();
-  const afterVersion = projectGraphVersion(manifest);
-  if (removedSameCanvasEdge) {
+  if (recovery) {
+    await store.log.stageProjectGraphCleanup({
+      graphVersionAfter: afterVersion,
+      changes: recovery.changes
+    });
+  } else if (removedSameCanvasEdge) {
     const changes = await prepareProjectGraphHistoryCleanup(
       store.log,
       projectRoot,
       loaded.manifest,
-      command,
       removedSameCanvasEdge
     );
     if (changes.length > 0) {
@@ -261,7 +279,7 @@ async function executeProjectGraphCommandLocked(
     }
   }
   await writeProjectGraph(loaded.workspace, manifest);
-  if (removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
+  if (recovery || removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
   const affected = commandAffectedRefs(options.command);
   const result: AppliedPlanGraphCommand = {
     ok: true,
