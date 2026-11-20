@@ -15,6 +15,7 @@ import {
   writeGraphIndex
 } from "./graphRows.js";
 import {
+  canvasOperationLogVersions,
   mergeAffectedRefs,
   operationLogEntry,
   projectOperationLogEntry,
@@ -71,7 +72,14 @@ async function openPlanGraphDatabase(indexPath: string): Promise<SqliteDatabase>
 export async function createSqlitePlanGraphStore(options: {
   projectRoot: PackageWorkspaceRef;
   indexPath?: string;
-}): Promise<PlanGraphIndexStore & { log: PlanGraphOperationLog; indexPath: string }> {
+}): Promise<
+  PlanGraphIndexStore & {
+    log: PlanGraphOperationLog & {
+      latestCanvasHistoryVersions(): Promise<{ undo?: string; redo?: string }>;
+    };
+    indexPath: string;
+  }
+> {
   const { workspace, indexPath } = await resolveIndexPath(options.projectRoot, options.indexPath);
   options = { ...options, projectRoot: workspace };
   const graphKey = workspace.workspaceRoot;
@@ -88,6 +96,20 @@ export async function createSqlitePlanGraphStore(options: {
       return row ? await operationLogEntry(row, workspace) : null;
     } finally {
       db.close();
+    }
+  };
+  const readLatestCanvasHistoryVersion = async (
+    db: SqliteDatabase,
+    direction: "undo" | "redo"
+  ): Promise<string | undefined> => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
+      )
+      .iterate(historyKey);
+    for (const row of rows) {
+      const entry = await canvasOperationLogVersions(row, workspace);
+      if (entry) return direction === "undo" ? entry.graphVersionAfter : entry.graphVersionBefore;
     }
   };
   const rebuild = async (
@@ -229,6 +251,17 @@ export async function createSqlitePlanGraphStore(options: {
       },
       latestRedoable(excludedIds) {
         return readLatestHistory(redoOrder, excludedIds);
+      },
+      async latestCanvasHistoryVersions() {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          return {
+            undo: await readLatestCanvasHistoryVersion(db, "undo"),
+            redo: await readLatestCanvasHistoryVersion(db, "redo")
+          };
+        } finally {
+          db.close();
+        }
       },
       async markUndone(id) {
         const db = await openPlanGraphDatabase(indexPath);

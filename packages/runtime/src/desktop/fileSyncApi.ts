@@ -213,10 +213,7 @@ async function indexPlanGraphExternalChange(
       projectRoot: workspace,
       indexPath: defaultPlanGraphIndexPath(project)
     });
-    const [undo, redo] = await Promise.all([
-      store.log.latestUndoable(),
-      store.log.latestRedoable()
-    ]);
+    const { undo, redo } = await store.log.latestCanvasHistoryVersions();
     const graph = await store.indexChangedPaths(paths, {
       snapshot: observedSnapshot && {
         workspace,
@@ -226,10 +223,9 @@ async function indexPlanGraphExternalChange(
         promptDiagnosticsByPath: observedSnapshot.promptReadFailures
       }
     });
-    const cursorVersion = redo ? redo.graphVersionBefore : undo?.graphVersionAfter;
     if (
-      cursorVersion !== graph.graphVersion ||
-      (undo && undo.graphVersionAfter !== graph.graphVersion)
+      (redo ?? undo) !== graph.graphVersion ||
+      (undo !== undefined && undo !== graph.graphVersion)
     ) {
       await store.log.clear();
     }

@@ -9,7 +9,7 @@ import type { PlanGraphAffectedRefs, PlanGraphCommand } from "../commands.js";
 import type { PlanGraphOperationLogEntry, ProjectGraphHistoryEntry } from "../ports.js";
 import { isProjectGraphCommand } from "../projectGraphTransition.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../../types.js";
-import { operationLogWorkspaceRef } from "./workspaceRef.js";
+import { operationLogBelongsToPeerCanvas, operationLogWorkspaceRef } from "./workspaceRef.js";
 import { nullableStringColumn, numberColumn, parseJsonRecord, stringColumn } from "./columns.js";
 
 export type OperationLogCoalescingEntry = {
@@ -75,8 +75,10 @@ export async function operationLogEntry(
   row: Record<string, unknown>,
   workspace: ProjectWorkspace
 ): Promise<PlanGraphOperationLogEntry> {
+  const command = operationLogCommand(row);
+  const workspaceRef = await operationLogWorkspaceRef(row, workspace, command);
   return {
-    ...(await operationLogReplay(row, workspace, operationLogCommand(row))),
+    ...operationLogReplay(row, workspaceRef, command),
     affected: parseAffected(stringColumn(row, "affected_json")),
     createdAt: stringColumn(row, "created_at")
   };
@@ -87,17 +89,40 @@ export async function projectOperationLogEntry(
   workspace: ProjectWorkspace
 ): Promise<ProjectGraphHistoryEntry | null> {
   const command = operationLogCommand(row);
-  return isProjectGraphCommand(command) ? operationLogReplay(row, workspace, command) : null;
+  if (!isProjectGraphCommand(command)) return null;
+  return operationLogReplay(row, await operationLogWorkspaceRef(row, workspace, command), command);
 }
 
-async function operationLogReplay(
+export async function canvasOperationLogVersions(
   row: Record<string, unknown>,
-  workspace: ProjectWorkspace,
+  workspace: ProjectWorkspace
+): Promise<Pick<PlanGraphOperationLogEntry, "graphVersionBefore" | "graphVersionAfter"> | null> {
+  let command: PlanGraphCommand;
+  try {
+    command = operationLogCommand(row);
+  } catch (error) {
+    if (
+      error instanceof PlanGraphOperationLogParseError &&
+      (await operationLogBelongsToPeerCanvas(row, workspace))
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  if (isProjectGraphCommand(command)) return null;
+  const workspaceRef = await operationLogWorkspaceRef(row, workspace, command, "canvas");
+  if (!workspaceRef || !sameWorkspaceRef(workspaceRef, workspace)) return null;
+  return operationLogReplay(row, workspaceRef, command);
+}
+
+function operationLogReplay(
+  row: Record<string, unknown>,
+  workspaceRef: PackageWorkspaceRef,
   command: PlanGraphCommand
-): Promise<ProjectGraphHistoryEntry> {
+): ProjectGraphHistoryEntry {
   return {
     id: numberColumn(row, "id"),
-    workspaceRef: await operationLogWorkspaceRef(row, workspace, command),
+    workspaceRef,
     graphVersionBefore: stringColumn(row, "graph_version_before"),
     graphVersionAfter: stringColumn(row, "graph_version_after"),
     command,

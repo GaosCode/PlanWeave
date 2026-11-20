@@ -8,7 +8,8 @@ import {
   undoPlanGraphCommand,
   type PlanGraphCommandResult
 } from "../../plangraph/index.js";
-import type { GraphEditResult, PackageWorkspaceRef } from "../../types.js";
+import { isProjectGraphCommand } from "../../plangraph/projectGraphTransition.js";
+import type { GraphEditResult, PackageWorkspaceRef, ProjectWorkspace } from "../../types.js";
 import type { DesktopLayout } from "../types.js";
 import { getDesktopLayout, saveDesktopLayoutDirect } from "../layoutApi.js";
 import { invalidateDesktopProjectProjection } from "./projectProjectionModel.js";
@@ -30,11 +31,12 @@ async function commandResult(
 }
 
 async function finishDesktopCommand(
-  projectRoot: PackageWorkspaceRef,
+  initiatingWorkspace: ProjectWorkspace,
   result: PlanGraphCommandResult,
   layoutSnapshot?: DesktopLayout | null
 ): Promise<GraphEditResult> {
-  const resultWorkspace = result.ok ? result.workspaceRef : projectRoot;
+  const resultWorkspace =
+    result.ok && !isProjectGraphCommand(result.command) ? result.workspaceRef : initiatingWorkspace;
   invalidateDesktopProjectProjection(resultWorkspace);
   if (!result.ok) return commandResult(resultWorkspace, result);
   try {
@@ -68,20 +70,23 @@ export async function executeDesktopPlanGraphCommand(
   command: Parameters<typeof executePlanGraphCommand>[0]["command"],
   options: { layoutSnapshot?: DesktopLayout | null } = {}
 ): Promise<GraphEditResult> {
-  const result = await executePlanGraphCommand({ projectRoot, command });
-  return finishDesktopCommand(projectRoot, result, options.layoutSnapshot);
+  const workspace = await resolvePackageWorkspace(projectRoot);
+  const result = await executePlanGraphCommand({ projectRoot: workspace, command });
+  return finishDesktopCommand(workspace, result, options.layoutSnapshot);
 }
 
 export async function undoDesktopPlanGraphCommand(
   projectRoot: PackageWorkspaceRef
 ): Promise<GraphEditResult> {
-  return finishDesktopCommand(projectRoot, await undoPlanGraphCommand({ projectRoot }));
+  const workspace = await resolvePackageWorkspace(projectRoot);
+  return finishDesktopCommand(workspace, await undoPlanGraphCommand({ projectRoot: workspace }));
 }
 
 export async function redoDesktopPlanGraphCommand(
   projectRoot: PackageWorkspaceRef
 ): Promise<GraphEditResult> {
-  return finishDesktopCommand(projectRoot, await redoPlanGraphCommand({ projectRoot }));
+  const workspace = await resolvePackageWorkspace(projectRoot);
+  return finishDesktopCommand(workspace, await redoPlanGraphCommand({ projectRoot: workspace }));
 }
 
 async function applyLayoutNodeSideEffects(

@@ -12,19 +12,65 @@ import {
   updateTaskTitle
 } from "../desktop/index.js";
 import { writeJsonFile } from "../json.js";
-import { createSqlitePlanGraphStore } from "../plangraph/index.js";
-import { basicManifest, createTestWorkspace } from "./promptTestHelpers.js";
+import { loadPackage } from "../package/loadPackage.js";
+import {
+  createSqlitePlanGraphStore,
+  executePlanGraphCommand,
+  loadPlanGraphPackage
+} from "../plangraph/index.js";
+import { openDatabase } from "../plangraph/sqlite/connection.js";
+import {
+  canonicalProjectCanvasNode,
+  loadProjectGraph,
+  resolveProjectCanvasWorkspace,
+  writeProjectGraph
+} from "../projectGraph/index.js";
+import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
+import { basicManifest, createTestWorkspace, writePromptFiles } from "./promptTestHelpers.js";
 
 afterEach(() => {
   delete process.env.PLANWEAVE_HOME;
   delete process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE;
 });
 
-async function position(root: string) {
+async function position(root: PackageWorkspaceRef) {
   const store = await createSqlitePlanGraphStore({ projectRoot: root });
   const undo = await store.log.latestUndoable();
   const redo = await store.log.latestRedoable();
   return { cursor: undo?.id ?? null, redo: redo?.id ?? null, canUndo: !!undo, canRedo: !!redo };
+}
+
+async function mixedCanvases() {
+  const { root } = await createTestWorkspace();
+  const { workspace, manifest } = await loadProjectGraph(root);
+  await writeProjectGraph(workspace, {
+    ...manifest,
+    canvases: [
+      ...manifest.canvases,
+      ...["peer", "third"].map((id) => canonicalProjectCanvasNode({ id, title: id }))
+    ]
+  });
+  const [canvas, peer, third] = await Promise.all(
+    ["default", "peer", "third"].map(async (id) => {
+      if (id !== "default") {
+        const { manifestFile, packageDir } = await resolveProjectCanvasWorkspace(root, id);
+        const localManifest = basicManifest();
+        localManifest.nodes[0].title = `Task in ${id}`;
+        await writePromptFiles(packageDir, localManifest);
+        await writeJsonFile(manifestFile, localManifest);
+      }
+      return resolveProjectCanvasWorkspace(root, id);
+    })
+  );
+  return { root, canvas, peer, third };
+}
+
+async function writeExternalTitle(canvas: ProjectWorkspace) {
+  const { manifest } = await loadPackage(canvas);
+  await writeJsonFile(canvas.manifestFile, {
+    ...manifest,
+    nodes: manifest.nodes.map((node) => ({ ...node, title: "External canvas edit" }))
+  });
 }
 
 async function setup(link: boolean, earlier: boolean) {
@@ -43,6 +89,162 @@ async function setup(link: boolean, earlier: boolean) {
 }
 
 describe("file sync preserves the current undo and redo position", () => {
+  it.each([
+    "peer",
+    "same-canvas",
+    "legacy-root"
+  ] as const)("handles malformed history according to canvas ownership (%s)", async (ownership) => {
+    const { canvas, peer, third } = await mixedCanvases();
+    await expect(updateTaskTitle(canvas, "T-001", "Current edit")).resolves.toMatchObject({
+      ok: true
+    });
+    const localId = (await position(canvas)).cursor;
+    await expect(updateTaskTitle(peer, "T-001", "Peer edit")).resolves.toMatchObject({ ok: true });
+    const peerId = (await position(peer)).cursor;
+    await expect(updateTaskTitle(third, "T-001", "Third edit")).resolves.toMatchObject({
+      ok: true
+    });
+    const thirdId = (await position(third)).cursor;
+    const store = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const db = await openDatabase(store.indexPath);
+    try {
+      const damagedId = ownership === "same-canvas" ? localId : peerId;
+      db.prepare("UPDATE operation_log SET command_json = ? WHERE id = ?").run("{", damagedId);
+      if (ownership === "legacy-root") {
+        db.prepare("UPDATE operation_log SET workspace_ref_json = NULL WHERE id = ?").run(
+          damagedId
+        );
+      }
+      const rows = () =>
+        db.prepare("SELECT id, command_json, undone_at FROM operation_log ORDER BY id").all();
+      if (ownership === "peer") {
+        await expect(undoDesktopPlanGraphCommand(third)).resolves.toMatchObject({ ok: true });
+        const beforeInvalidReplay = rows();
+        await expect(undoDesktopPlanGraphCommand(peer)).resolves.toMatchObject({
+          ok: false,
+          diagnostics: [expect.objectContaining({ code: "history_command_invalid" })]
+        });
+        expect(rows()).toEqual(beforeInvalidReplay);
+        await expect(redoDesktopPlanGraphCommand(third)).resolves.toMatchObject({ ok: true });
+      }
+      expect(await position(canvas)).toMatchObject({ cursor: thirdId, redo: null });
+      await createDesktopPackageFileSnapshot(canvas);
+      await writeExternalTitle(canvas);
+      const before = rows();
+      const result = await refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] });
+      const diskVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
+      if (ownership === "peer") {
+        expect(result).toMatchObject({ ok: true, fullRefresh: true });
+        expect((await store.load())?.graphVersion).toBe(diskVersion);
+        expect(rows()).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ ok: false });
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: "plangraph_index_refresh_failed",
+            message: expect.stringContaining(`command_json for operation ${damagedId}`)
+          })
+        );
+        expect((await store.load())?.graphVersion).not.toBe(diskVersion);
+        expect(rows()).toEqual(before);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    false,
+    true
+  ])("uses the watched canvas boundaries among peer commands (legacy root row=%s)", async (legacy) => {
+    const { canvas, peer, third } = await mixedCanvases();
+    await expect(updateTaskTitle(peer, "T-001", "Peer edit")).resolves.toMatchObject({ ok: true });
+    const peerId = (await position(peer)).cursor;
+    await expect(updateTaskTitle(canvas, "T-001", "Default edit")).resolves.toMatchObject({
+      ok: true
+    });
+    const canvasId = (await position(canvas)).cursor;
+    if (legacy) {
+      const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+      const db = await openDatabase(indexPath);
+      try {
+        db.prepare("UPDATE operation_log SET workspace_ref_json = NULL WHERE id = ?").run(canvasId);
+      } finally {
+        db.close();
+      }
+    }
+    await expect(updateTaskTitle(third, "T-001", "Third edit")).resolves.toMatchObject({
+      ok: true
+    });
+    const thirdId = (await position(third)).cursor;
+    await expect(undoDesktopPlanGraphCommand(third)).resolves.toMatchObject({ ok: true });
+    await createDesktopPackageFileSnapshot(canvas);
+    await expect(undoDesktopPlanGraphCommand(canvas)).resolves.toMatchObject({ ok: true });
+    await expect(
+      refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] })
+    ).resolves.toMatchObject({ ok: true, primed: false });
+    expect(await position(canvas)).toMatchObject({ cursor: peerId, redo: canvasId });
+
+    await expect(redoDesktopPlanGraphCommand(canvas)).resolves.toMatchObject({ ok: true });
+    await expect(
+      refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] })
+    ).resolves.toMatchObject({ ok: true, primed: false });
+    expect(await position(canvas)).toMatchObject({ cursor: canvasId, redo: thirdId });
+    expect((await loadPackage(third)).manifest.nodes[0]?.title).toBe("Task in third");
+
+    await createDesktopPackageFileSnapshot(peer);
+    await writeExternalTitle(peer);
+    await expect(
+      refreshPackageFileChanges(peer, { changedPaths: ["manifest.json"] })
+    ).resolves.toMatchObject({ ok: true, primed: false });
+    expect(await position(canvas)).toMatchObject({ cursor: null, redo: null });
+    expect((await loadPackage(peer)).manifest.nodes[0]?.title).toBe("External canvas edit");
+  });
+
+  it.each([
+    "project",
+    "peer"
+  ] as const)("preserves unrelated %s history on an unchanged canvas notice and clears it on external drift", async (scope) => {
+    const { root, canvas, peer } = await mixedCanvases();
+    const edited =
+      scope === "project"
+        ? await executePlanGraphCommand({
+            projectRoot: canvas,
+            command: { type: "addCanvasDependency", fromCanvasId: "peer", toCanvasId: "third" }
+          })
+        : await updateTaskTitle(peer, "T-001", "Peer edit");
+    expect(edited).toMatchObject({ ok: true });
+    const before = await position(canvas);
+    await createDesktopPackageFileSnapshot(canvas);
+    const saved = await readFile(canvas.manifestFile);
+    await writeFile(canvas.manifestFile, saved);
+    await expect(
+      refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] })
+    ).resolves.toMatchObject({ ok: true, fullRefresh: false });
+    expect(await position(canvas)).toEqual(before);
+
+    if (scope === "project") {
+      const { workspace, manifest } = await loadProjectGraph(root);
+      await writeProjectGraph(workspace, {
+        ...manifest,
+        canvases: manifest.canvases.map((item) =>
+          item.id === "peer" ? { ...item, title: "External project edit" } : item
+        )
+      });
+      await expect(undoDesktopPlanGraphCommand(canvas)).resolves.toMatchObject({
+        ok: false,
+        diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+      });
+      expect(await position(canvas)).toEqual(before);
+    }
+
+    await writeExternalTitle(canvas);
+    await expect(
+      refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] })
+    ).resolves.toMatchObject({ ok: true, fullRefresh: true });
+    expect(await position(canvas)).toMatchObject({ cursor: null, redo: null });
+  });
+
   it.each(
     [false, true].flatMap((link) =>
       [false, true].flatMap((earlier) =>

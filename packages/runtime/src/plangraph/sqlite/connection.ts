@@ -11,6 +11,7 @@ export type SqliteStatement = {
   run(...values: unknown[]): SqliteRunResult;
   get(...values: unknown[]): Record<string, unknown> | undefined;
   all(...values: unknown[]): Array<Record<string, unknown>>;
+  iterate(...values: unknown[]): Iterable<Record<string, unknown>>;
 };
 
 export type SqliteDatabase = {

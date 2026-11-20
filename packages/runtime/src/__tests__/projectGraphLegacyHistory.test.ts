@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  createDesktopPackageFileSnapshot,
+  refreshPackageFileChanges
+} from "../desktop/fileSyncApi.js";
+import {
+  redoDesktopPlanGraphCommand,
+  undoDesktopPlanGraphCommand
+} from "../desktop/graph/editModelCommand.js";
 import { removeCrossTaskDependency } from "../desktop/projectGraphEditApi.js";
 import { writeJsonFile } from "../json.js";
 import { loadPackage } from "../package/loadPackage.js";
@@ -404,7 +412,7 @@ describe("project dependency history upgrades", () => {
 
   it.each([
     0, 1
-  ] as const)("restores the original position of legal edge %s after prior cleanup", async (index) => {
+  ] as const)("restores the original position of legal edge %s across Desktop file refresh", async (index) => {
     const edges = [legal, edge("other", "default")] as const;
     const remaining = [edges[1 - index]];
     const { root, canvas, titleId, removalId, oldA, oldB } = await previouslyCleanedRemoval(
@@ -427,25 +435,27 @@ describe("project dependency history upgrades", () => {
     };
     await assertState(editedTitle, remaining, [removalId, undefined]);
     const steps = [
-      [undoPlanGraphCommand, "addCrossTaskDependency", editedTitle, edges, titleId, removalId],
-      [undoPlanGraphCommand, "updateTaskFields", originalTitle, edges, undefined, titleId],
-      [redoPlanGraphCommand, "updateTaskFields", editedTitle, edges, titleId, removalId],
-      [
-        redoPlanGraphCommand,
-        "removeCrossTaskDependency",
-        editedTitle,
-        remaining,
-        removalId,
-        undefined
-      ]
+      [undoDesktopPlanGraphCommand, false, editedTitle, edges, titleId, removalId],
+      [undoDesktopPlanGraphCommand, true, originalTitle, edges, undefined, titleId],
+      [redoDesktopPlanGraphCommand, true, editedTitle, edges, titleId, removalId],
+      [redoDesktopPlanGraphCommand, false, editedTitle, remaining, removalId, undefined]
     ] as const;
-    for (const [apply, type, title, expectedEdges, undo, redo] of steps) {
-      await expect(apply(options)).resolves.toMatchObject({
+    for (const [apply, editsCanvas, title, expectedEdges, undo, redo] of steps) {
+      await createDesktopPackageFileSnapshot(canvas);
+      await expect(apply(canvas)).resolves.toMatchObject({
         ok: true,
-        diagnostics: [],
-        command: { type }
+        committed: { graphVersion: expect.any(String) },
+        diagnostics: []
       });
       await assertState(title, expectedEdges, [undo, redo]);
+      if (editsCanvas) {
+        const historyBefore = await historyRows(canvas);
+        await expect(
+          refreshPackageFileChanges(canvas, { changedPaths: ["manifest.json"] })
+        ).resolves.toMatchObject({ ok: true, primed: false, fullRefresh: true });
+        expect(await historyRows(canvas)).toEqual(historyBefore);
+        await assertState(title, expectedEdges, [undo, redo]);
+      }
     }
     const rows = await historyRows(canvas);
     expect(rows.filter((row) => row.retired === 1).map((row) => row.id)).toEqual([oldA, oldB]);

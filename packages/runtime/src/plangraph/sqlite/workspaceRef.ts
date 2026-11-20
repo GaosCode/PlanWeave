@@ -2,7 +2,10 @@ import {
   packageStorageIdentitySchema,
   resultsStorageIdentitySchema
 } from "../../package/packageStorageIdentitySchema.js";
-import { assertCurrentCanvasWorkspace } from "../../package/assertCurrentCanvasWorkspace.js";
+import {
+  assertCurrentCanvasWorkspace,
+  assertCurrentCanvasWorkspaceIdentity
+} from "../../package/assertCurrentCanvasWorkspace.js";
 import { isProjectGraphCommand } from "../projectGraphTransition.js";
 import type { PlanGraphCommand } from "../commands.js";
 import {
@@ -52,12 +55,67 @@ const storageKeys = [
   "projectPromptFile"
 ] as const;
 
+function decodeWorkspaceRef(row: Record<string, unknown>) {
+  const raw = row.workspace_ref_json;
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw !== "string") throw new Error("Workspace reference must be JSON text.");
+  const value: unknown = JSON.parse(raw);
+  return typeof value === "string"
+    ? pathSchema.parse(value)
+    : persistedWorkspaceSchema.parse(value);
+}
+
+function capturedWorkspaceRef(
+  parsed: ReturnType<typeof decodeWorkspaceRef>
+): ProjectWorkspace | undefined {
+  if (!parsed || typeof parsed === "string") return;
+  if (parsed.projectCreatedAt === undefined || parsed.packageStorageIdentity === undefined) return;
+  return {
+    ...parsed,
+    projectCreatedAt: parsed.projectCreatedAt,
+    packageStorageIdentity: parsed.packageStorageIdentity,
+    resultsStorageIdentity: parsed.resultsStorageIdentity ?? null
+  };
+}
+
+export async function operationLogBelongsToPeerCanvas(
+  row: Record<string, unknown>,
+  owner: ProjectWorkspace
+): Promise<boolean> {
+  try {
+    const candidate = capturedWorkspaceRef(decodeWorkspaceRef(row));
+    if (
+      !candidate ||
+      candidate.id !== owner.id ||
+      candidate.kind !== owner.kind ||
+      candidate.rootPath !== owner.rootPath ||
+      candidate.planweaveHome !== owner.planweaveHome ||
+      candidate.projectFile !== owner.projectFile ||
+      candidate.projectCreatedAt === null ||
+      candidate.projectCreatedAt !== owner.projectCreatedAt ||
+      candidate.packageStorageIdentity === null ||
+      owner.packageStorageIdentity === null ||
+      candidate.packageStorageIdentity === owner.packageStorageIdentity ||
+      candidate.packageDir === owner.packageDir ||
+      (await canonicalFileTarget(candidate.packageDir)) ===
+        (await canonicalFileTarget(owner.packageDir))
+    ) {
+      return false;
+    }
+    await assertCurrentCanvasWorkspaceIdentity(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function legacyRootWorkspace(
   row: Record<string, unknown>,
   owner: ProjectWorkspace,
   rootPath: string,
-  command: PlanGraphCommand
-): Promise<ProjectWorkspace> {
+  command: PlanGraphCommand,
+  scope?: "canvas"
+): Promise<ProjectWorkspace | null> {
   await assertCurrentProjectWorkspace(owner);
   const createdAt = z.string().datetime().parse(stringColumn(row, "created_at"));
   if (
@@ -73,6 +131,7 @@ async function legacyRootWorkspace(
       (await canonicalFileTarget(parent.packageDir)) !==
       (await canonicalFileTarget(owner.packageDir))
     ) {
+      if (scope === "canvas") return null;
       throw new Error("Legacy root history has no identity for this non-default canvas.");
     }
     await assertCurrentCanvasWorkspace(owner);
@@ -87,28 +146,30 @@ async function legacyRootWorkspace(
 }
 
 /** Only persisted pre-identity rows can bind to their validated current storage owner. */
-export async function operationLogWorkspaceRef(
+export function operationLogWorkspaceRef(
   row: Record<string, unknown>,
   owner: ProjectWorkspace,
   command: PlanGraphCommand
-): Promise<PackageWorkspaceRef> {
+): Promise<PackageWorkspaceRef>;
+export function operationLogWorkspaceRef(
+  row: Record<string, unknown>,
+  owner: ProjectWorkspace,
+  command: PlanGraphCommand,
+  scope: "canvas"
+): Promise<PackageWorkspaceRef | null>;
+export async function operationLogWorkspaceRef(
+  row: Record<string, unknown>,
+  owner: ProjectWorkspace,
+  command: PlanGraphCommand,
+  scope?: "canvas"
+): Promise<PackageWorkspaceRef | null> {
   try {
-    const raw = row.workspace_ref_json;
+    const parsed = decodeWorkspaceRef(row);
     // Databases predating workspace_ref_json stored the project root in project_root.
-    if (raw === null || raw === undefined || raw === "")
-      return await legacyRootWorkspace(row, owner, owner.rootPath, command);
-    if (typeof raw !== "string") throw new Error("Workspace reference must be JSON text.");
-    const value: unknown = JSON.parse(raw);
-    if (typeof value === "string")
-      return await legacyRootWorkspace(row, owner, pathSchema.parse(value), command);
-    const parsed = persistedWorkspaceSchema.parse(value);
-    if (parsed.projectCreatedAt !== undefined && parsed.packageStorageIdentity !== undefined)
-      return {
-        ...parsed,
-        projectCreatedAt: parsed.projectCreatedAt,
-        resultsStorageIdentity: parsed.resultsStorageIdentity ?? null,
-        packageStorageIdentity: parsed.packageStorageIdentity
-      };
+    if (parsed === null || typeof parsed === "string")
+      return await legacyRootWorkspace(row, owner, parsed ?? owner.rootPath, command, scope);
+    const capturedRef = capturedWorkspaceRef(parsed);
+    if (capturedRef) return capturedRef;
 
     await assertCurrentProjectWorkspace(owner);
     const createdAt = z.string().datetime().parse(stringColumn(row, "created_at"));
