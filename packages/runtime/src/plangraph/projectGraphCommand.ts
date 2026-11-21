@@ -185,7 +185,7 @@ async function executeProjectGraphCommandLocked(
       diagnostics: [
         diagnostic(
           "graph_version_conflict",
-          "Project graph changed after this history entry was recorded; refusing to apply stale undo/redo.",
+          "Project graph does not match the recorded history version; refusing to apply stale undo/redo.",
           "project-graph.json"
         )
       ],
@@ -210,8 +210,15 @@ async function executeProjectGraphCommandLocked(
   const inverse = inverseForProjectGraphCommand(command);
   const next = nextProjectGraphManifest(loaded.manifest, command);
   const recovery = historyReplay?.recovery;
+  const undoTargetVersion = historyReplay?.undoTargetVersion;
   if (!next.changed) {
-    if (recovery || (historyReplay && removedSameCanvasEdge)) return failStaleHistory();
+    if (
+      recovery ||
+      (historyReplay && removedSameCanvasEdge) ||
+      (undoTargetVersion !== undefined && undoTargetVersion !== beforeVersion)
+    ) {
+      return failStaleHistory();
+    }
     if (removedSameCanvasEdge) {
       const store = await dependencies.createIndexStore({
         projectRoot,
@@ -232,10 +239,11 @@ async function executeProjectGraphCommandLocked(
     };
   }
 
-  const manifest = historyReplay?.undoTargetVersion
-    ? (previousProjectGraphManifest(loaded.manifest, command, historyReplay.undoTargetVersion) ??
-      next.manifest)
-    : next.manifest;
+  const manifest =
+    undoTargetVersion === undefined
+      ? next.manifest
+      : previousProjectGraphManifest(loaded.manifest, command, undoTargetVersion);
+  if (!manifest) return failStaleHistory();
   const afterVersion = projectGraphVersion(manifest);
   if (recovery && afterVersion !== recovery.targetVersion) return failStaleHistory();
   const compiled = await compileProjectGraph({
