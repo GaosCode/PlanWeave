@@ -150,6 +150,8 @@ export function useCommentsPanelController(
 
   const operationScope = status?.session.operationScope;
   const sessionConnected = args.enabled !== false && isCollaborationSessionConnected(status);
+  const readScopeBound =
+    operationScope != null && controller != null && controller.captureReadScope(operationScope)();
   const currentMembership = resolveCurrentMembership({
     members: snapshot.members,
     status
@@ -263,14 +265,14 @@ export function useCommentsPanelController(
     setActionError(null);
     setRefreshState(null);
     setPageAccessPhase(null);
-    if (!args.open || !args.workItem || !sessionConnected || !api || !operationScope) return;
+    if (!args.open || !args.workItem || !sessionConnected || !api || !readScopeBound) return;
     const generation = generationRef.current;
     const workItem = args.workItem;
     const isCurrentPagination = (): boolean =>
       isCurrentScope() && generation === generationRef.current && paginationRef.current === session;
     const captureReadScope = () => {
-      const isCurrentRead = controller?.captureReadScope(operationScope);
-      return () => isCurrentPagination() && (isCurrentRead?.() ?? true);
+      const isCurrentRead = controller.captureReadScope(operationScope);
+      return () => isCurrentPagination() && isCurrentRead();
     };
     const session = new CommentPaginationSession({
       initialVersion: invalidationVersion ?? 0,
@@ -305,7 +307,7 @@ export function useCommentsPanelController(
     void (async () => {
       const isCurrentTrackedRead = captureReadScope();
       try {
-        if (controller && isCurrentTrackedRead()) await controller.trackWorkItemComments(workItem);
+        if (isCurrentTrackedRead()) await controller.trackWorkItemComments(workItem);
       } catch (error) {
         if (isCurrentTrackedRead()) {
           const boundary = mapBoundaryError(error);
@@ -322,7 +324,7 @@ export function useCommentsPanelController(
       if (paginationRef.current === session) paginationRef.current = null;
       if (refreshRef.current?.session === session) refreshRef.current = null;
     };
-  }, [scopeToken, sessionConnected]);
+  }, [scopeToken, sessionConnected, readScopeBound]);
 
   useEffect(() => {
     if (

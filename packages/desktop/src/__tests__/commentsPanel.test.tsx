@@ -11,6 +11,14 @@ import { CommentsPanel, type CommentsPanelProps } from "../renderer/team/Comment
 import { ActivityPanel } from "../renderer/team/ActivityPanel";
 import type { CommentRowViewModel } from "../renderer/collaboration/commentViewModels";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
+import { COMMENT_LIST_PAGE_DEFAULT } from "@planweave-ai/collaboration-protocol/core/limits";
+import type { PlanWeaveCollaborationApi } from "../shared/collaboration";
+import {
+  collaborationOperationScopeFixture,
+  scopedProjectFixture
+} from "./helpers/collaborationOperationScopeFixture";
+import { deferred, scopedPanel } from "./helpers/commentsComposerFixture";
+import { commentProjection, taskItem } from "./helpers/commentsPanelFixture";
 
 const t = createTranslator("en");
 const imageDisplayName = "clipboard_2026-08-02_10-02_with-a-very-long-name.png";
@@ -50,6 +58,85 @@ const liveRow: CommentRowViewModel = {
 afterEach(() => {
   cleanupRendererTestEnvironment();
   vi.restoreAllMocks();
+});
+
+describe("comment panel project binding", () => {
+  it.each([
+    ["separate", "success"],
+    ["separate", "error"],
+    ["same", "success"],
+    ["same", "error"]
+  ] as const)("loads the new project in %s batches before the old page returns a %s", async (batch, outcome) => {
+    const panel = await scopedPanel();
+    const oldPage =
+      deferred<Awaited<ReturnType<PlanWeaveCollaborationApi["listCollaborationComments"]>>>();
+    const oldComment = commentProjection("comment-0", "Old project comment");
+    const newComment = {
+      ...commentProjection("comment-2", "New project comment"),
+      projectId: "project-2"
+    };
+    panel.listComments
+      .mockClear()
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValue({
+        items: [newComment],
+        nextCursor: null
+      });
+    try {
+      let pending = Promise.resolve();
+      await act(async () => {
+        pending = panel.result.current.loadMore();
+      });
+      expect(panel.listComments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operationScope: collaborationOperationScopeFixture(),
+          cursor: { commentId: "comment-1", createdAt: "2030-01-01T00:00:01.000Z" }
+        })
+      );
+      panel.listComments.mockClear();
+      if (batch === "same") {
+        await panel.switchProject("project-2");
+      } else {
+        await act(async () => panel.changeStatus("project-2"));
+        expect(panel.listComments).not.toHaveBeenCalled();
+        await act(async () =>
+          panel.shell.controller.setActiveProject(
+            scopedProjectFixture({
+              profileId: "profile-1",
+              projectId: "project-2",
+              canvasId: "canvas-1"
+            })
+          )
+        );
+      }
+      expect(
+        panel.listComments.mock.calls.filter(([query]) => query.limit === COMMENT_LIST_PAGE_DEFAULT)
+      ).toEqual([
+        [
+          expect.objectContaining({
+            operationScope: collaborationOperationScopeFixture("profile-1", "project-2"),
+            workItem: taskItem,
+            cursor: undefined
+          })
+        ]
+      ]);
+      expect(panel.result.current.rows.map((row) => row.body)).toEqual([newComment.body]);
+      await act(async () => {
+        if (outcome === "error") oldPage.reject(new Error("Old project page failed"));
+        else oldPage.resolve({ items: [oldComment], nextCursor: oldComment });
+        await pending;
+      });
+      expect(panel.result.current.rows.map((row) => row.body)).toEqual([newComment.body]);
+      expect(panel.result.current).toMatchObject({
+        hasMore: false,
+        loadingMore: false,
+        actionError: null
+      });
+    } finally {
+      panel.unmount();
+      panel.shell.release();
+    }
+  });
 });
 
 describe("CommentsPanel", () => {
