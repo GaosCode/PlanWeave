@@ -3,6 +3,7 @@ import type {
   CommentListCursor,
   CommentListPage
 } from "@planweave-ai/collaboration-protocol/activity/comments";
+import type { TrackedCommentPage } from "./trackedCommentReads";
 
 export type CommentPaginationSnapshot = {
   items: CommentDisplayProjection[];
@@ -13,6 +14,13 @@ export type CommentPaginationSnapshot = {
 
 export function emptyCommentPaginationSnapshot(): CommentPaginationSnapshot {
   return { items: [], nextCursor: null, loading: false, loadingMore: false };
+}
+
+export function takeCommentPage(page: CommentListPage, limit: number): CommentListPage {
+  if (page.items.length <= limit) return page;
+  const items = page.items.slice(0, limit);
+  const { createdAt, commentId } = items[items.length - 1]!;
+  return { items, nextCursor: { createdAt, commentId } };
 }
 
 function compareOrder(left: CommentDisplayProjection, right: CommentDisplayProjection): number {
@@ -31,6 +39,7 @@ export class CommentPaginationSession {
   private dirtyVersion: number;
   private appliedVersion: number;
   private resetRequested = false;
+  private readRefreshPage: (() => Promise<TrackedCommentPage | null>) | undefined;
   private started = false;
   private retired = false;
   private generation = 0;
@@ -68,10 +77,11 @@ export class CommentPaginationSession {
     return this.drain();
   }
 
-  refresh(): Promise<void> {
+  refresh(readPage?: () => Promise<TrackedCommentPage | null>): Promise<void> {
     if (this.retired) return Promise.resolve();
     this.generation += 1;
     this.resetRequested = true;
+    if (readPage) this.readRefreshPage = readPage;
     this.requestedDepth = 1;
     this.started = true;
     return this.drain();
@@ -88,6 +98,7 @@ export class CommentPaginationSession {
 
   dispose(): void {
     this.retired = true;
+    this.readRefreshPage = undefined;
     this.generation += 1;
   }
 
@@ -119,6 +130,7 @@ export class CommentPaginationSession {
         if (!current()) break;
         const version = this.dirtyVersion;
         const reset = this.resetRequested;
+        const readRefreshPage = reset ? this.readRefreshPage : undefined;
         const replace = reset || this.pageDepth === 0 || version > this.appliedVersion;
         const limit =
           reset || this.pageDepth === 0
@@ -131,7 +143,15 @@ export class CommentPaginationSession {
           let items: CommentDisplayProjection[];
           let cursor: CommentListCursor | null;
           let depth: number;
-          if (replace) {
+          let coveredVersion = version;
+          if (readRefreshPage) {
+            const result = await readRefreshPage();
+            if (!current() || !result || result.coveredVersion < this.dirtyVersion) continue;
+            ({ items, nextCursor: cursor } = result.page);
+            coveredVersion = result.coveredVersion;
+            depth = 1;
+            this.readRefreshPage = undefined;
+          } else if (replace) {
             items = [];
             cursor = null;
             depth = 0;
@@ -152,13 +172,13 @@ export class CommentPaginationSession {
           if (!current()) continue;
           this.resetRequested = false;
           this.pageDepth = depth;
-          this.appliedVersion = version;
+          this.appliedVersion = Math.max(this.appliedVersion, coveredVersion);
           this.requestedDepth = cursor === null ? depth : Math.max(this.requestedDepth, depth);
           this.publish(items, cursor);
           this.options.onPageApplied?.();
         } catch (error) {
           if (!current()) continue;
-          this.resetRequested = false;
+          this.resetRequested = readRefreshPage !== undefined && version < this.dirtyVersion;
           this.options.onError(error);
           if (version === this.dirtyVersion) break;
         }

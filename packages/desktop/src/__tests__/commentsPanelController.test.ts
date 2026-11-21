@@ -744,6 +744,8 @@ describe("comments panel refresh recovery", () => {
     expect(panel.result.current.actionError).toContain("comments_forbidden");
     expect(panel.result.current.canCompose).toBe(false);
     expect(panel.result.current.draft.body).toBe("unsent same-panel draft");
+    await act(async () => expect(await panel.result.current.submitComment()).toBe(false));
+    expect(panel.createComment).not.toHaveBeenCalled();
   });
 
   it("waits for a superseding members read without using an incomplete recovery receipt", async () => {

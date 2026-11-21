@@ -17,10 +17,12 @@ import {
   nextCommentCursor
 } from "../../../server/src/comments/cursor";
 import { acquireCollaborationReadModelController } from "../renderer/collaboration/collaborationReadModelHub";
+import { CollaborationReadModelController } from "../renderer/collaboration/CollaborationReadModelController";
 import { resetCommentDraftStoreForTests } from "../renderer/collaboration/commentDraftStore";
 import { useCommentsPanelController } from "../renderer/hooks/useCommentsPanelController";
 import { createTranslator } from "../renderer/i18n";
 import type { PlanWeaveCollaborationApi } from "../shared/collaboration";
+import { workItemKey } from "../shared/collaborationReadModels";
 import { taskItem, commentProjection, createApi } from "./helpers/commentsPanelFixture";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
@@ -28,6 +30,13 @@ const releases: Array<() => void> = [];
 const pageSize = COMMENT_LIST_PAGE_DEFAULT;
 type Query = Parameters<PlanWeaveCollaborationApi["listCollaborationComments"]>[0];
 const t = createTranslator("en");
+const unavailableMembers = {
+  kind: "offline",
+  code: "members_unavailable",
+  message: "Members temporarily unavailable",
+  httpStatus: 503,
+  retryable: true
+};
 
 afterEach(() => {
   cleanupRendererTestEnvironment();
@@ -54,21 +63,25 @@ function records(count: number, item: WorkItemRef = taskItem): CommentDisplayPro
   }));
 }
 
+function readRecordsPage(
+  currentRecords: CommentDisplayProjection[],
+  query: Pick<Query, "workItem" | "limit" | "includeTombstoned" | "cursor">
+): CommentListPage {
+  const limit = query.limit ?? pageSize;
+  const available = currentRecords
+    .filter((record) => JSON.stringify(record.workItem) === JSON.stringify(query.workItem))
+    .filter((record) => query.includeTombstoned || !record.tombstoned)
+    .sort(compareCommentOrder)
+    .filter((record) => !query.cursor || commentIsAfterCursor(record, query.cursor));
+  const items = available.slice(0, limit);
+  return { items, nextCursor: available.length > limit ? nextCommentCursor(items, limit) : null };
+}
+
 async function panel(count: number) {
   const fixture = createApi();
   let currentRecords = records(count);
-  const readPage = (
-    query: Pick<Query, "workItem" | "limit" | "includeTombstoned" | "cursor">
-  ): CommentListPage => {
-    const limit = query.limit ?? pageSize;
-    const available = currentRecords
-      .filter((record) => JSON.stringify(record.workItem) === JSON.stringify(query.workItem))
-      .filter((record) => query.includeTombstoned || !record.tombstoned)
-      .sort(compareCommentOrder)
-      .filter((record) => !query.cursor || commentIsAfterCursor(record, query.cursor));
-    const items = available.slice(0, limit);
-    return { items, nextCursor: available.length > limit ? nextCommentCursor(items, limit) : null };
-  };
+  const readPage = (query: Pick<Query, "workItem" | "limit" | "includeTombstoned" | "cursor">) =>
+    readRecordsPage(currentRecords, query);
   fixture.listComments.mockImplementation(async (query: Query) => readPage(query));
   const shell = acquireCollaborationReadModelController(fixture.api);
   releases.push(shell.release);
@@ -124,6 +137,232 @@ async function panel(count: number) {
 async function loadPages(f: Awaited<ReturnType<typeof panel>>, depth: number) {
   for (let page = 1; page < depth; page += 1) await act(async () => f.result.current.loadMore());
 }
+
+async function failMembers(f: Awaited<ReturnType<typeof panel>>) {
+  vi.mocked(f.api.listCollaborationMembers).mockRejectedValueOnce(unavailableMembers);
+  await act(async () => {
+    await f.shell.controller.refreshAuthoritative();
+  });
+  expect(f.result.current.canCompose).toBe(false);
+  f.listComments.mockClear();
+}
+
+describe("comments recovery page coverage", () => {
+  it.each([
+    20, 21, 52
+  ])("recovers %i ordered comments with one shared request and a correct next page", async (count) => {
+    const f = await panel(pageSize * 2 + 2);
+    await loadPages(f, 2);
+    await failMembers(f);
+    const next = records(count);
+    f.setRecords([...next].reverse());
+    await act(async () => f.result.current.refresh());
+    expect(f.listComments).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        operationScope: scopedProjectFixture({ profileId: "profile-1", projectId: "project-1" })
+          .operationScope,
+        limit: 50,
+        includeTombstoned: true,
+        workItem: taskItem
+      })
+    );
+    expect(f.shell.controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(
+      next.slice(0, 50)
+    );
+    expect(f.result.current.rows.map((row) => row.commentId)).toEqual(
+      next.slice(0, pageSize).map((row) => row.commentId)
+    );
+    expect(f.result.current.hasMore).toBe(count > pageSize);
+
+    if (count > pageSize) {
+      await act(async () => f.result.current.loadMore());
+      expect(f.listComments).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          limit: pageSize,
+          cursor: nextCommentCursor(next.slice(0, pageSize), pageSize)
+        })
+      );
+      expect(f.result.current.rows.map((row) => row.commentId)).toEqual(
+        next.slice(0, pageSize * 2).map((row) => row.commentId)
+      );
+    }
+  });
+
+  it("respects a configured smaller shared page while loading a full panel page", async () => {
+    const { api, listComments } = createApi();
+    const controller = new CollaborationReadModelController({ api, pageLimit: 5 });
+    releases.push(() => controller.dispose());
+    await controller.setActiveProject(
+      scopedProjectFixture({ profileId: "profile-1", projectId: "project-1", canvasId: "canvas-1" })
+    );
+    const input = records(pageSize + 1);
+    listComments.mockImplementation(async (query: Query) => readRecordsPage(input, query));
+    const page = await controller.trackWorkItemComments(taskItem, pageSize);
+    expect(listComments).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ limit: pageSize })
+    );
+    expect(page?.page.items).toEqual(input.slice(0, pageSize));
+    expect(controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(
+      input.slice(0, 5)
+    );
+
+    const late = deferred<CommentListPage>();
+    listComments.mockClear().mockReturnValueOnce(late.promise);
+    const recovering = controller.trackWorkItemComments(taskItem, pageSize);
+    await controller.trackWorkItemComments(taskItem);
+    late.resolve({ items: [], nextCursor: null });
+    expect(await recovering).toEqual(page);
+    expect(listComments.mock.calls.map(([query]) => query.limit)).toEqual([
+      pageSize,
+      5,
+      pageSize - 5
+    ]);
+    expect(listComments).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cursor: nextCommentCursor(input.slice(0, 5), 5)
+      })
+    );
+  });
+
+  it.each([
+    { newestLimit: 5, additionalQueries: [15] },
+    { newestLimit: pageSize, additionalQueries: [] }
+  ])("adopts a newer $newestLimit-item shared read during recovery tail loading", async ({
+    newestLimit,
+    additionalQueries
+  }) => {
+    const { api, listComments } = createApi();
+    const controller = new CollaborationReadModelController({ api, pageLimit: 5 });
+    releases.push(() => controller.dispose());
+    await controller.setActiveProject(
+      scopedProjectFixture({ profileId: "profile-1", projectId: "project-1", canvasId: "canvas-1" })
+    );
+    const intermediate = records(pageSize + 2);
+    const latest = intermediate
+      .slice(1)
+      .map((item) => ({ ...item, body: `Latest ${item.body}`, revision: 2 }));
+    const initial = deferred<CommentListPage>();
+    const tail = deferred<CommentListPage>();
+    const intermediateCursor = nextCommentCursor(intermediate.slice(0, 5), 5);
+    listComments
+      .mockReturnValueOnce(initial.promise)
+      .mockImplementationOnce(async (query: Query) => readRecordsPage(intermediate, query))
+      .mockReturnValueOnce(tail.promise)
+      .mockImplementation(async (query: Query) => readRecordsPage(latest, query));
+    const recovering = controller.trackWorkItemComments(taskItem, pageSize);
+    await controller.trackWorkItemComments(taskItem);
+    initial.resolve({ items: [], nextCursor: null });
+    await waitFor(() =>
+      expect(listComments).toHaveBeenLastCalledWith(
+        expect.objectContaining({ limit: pageSize - 5, cursor: intermediateCursor })
+      )
+    );
+    await controller.trackWorkItemComments(taskItem, newestLimit);
+    tail.resolve(
+      readRecordsPage(intermediate, {
+        workItem: taskItem,
+        limit: pageSize - 5,
+        cursor: intermediateCursor ?? undefined
+      })
+    );
+    expect(controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(
+      latest.slice(0, 5)
+    );
+    expect((await recovering)?.page).toEqual({
+      items: latest.slice(0, pageSize),
+      nextCursor: nextCommentCursor(latest.slice(0, pageSize), pageSize)
+    });
+    expect(listComments.mock.calls.map(([query]) => query.limit)).toEqual([
+      pageSize,
+      5,
+      pageSize - 5,
+      newestLimit,
+      ...additionalQueries
+    ]);
+    if (additionalQueries.length) {
+      expect(listComments).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: nextCommentCursor(latest.slice(0, 5), 5) })
+      );
+    }
+  });
+
+  it("keeps the recovered shared comments when an existing tracked read completes late", async () => {
+    const f = await panel(1);
+    await failMembers(f);
+    const { controller } = f.shell;
+    const held = deferred<CommentListPage>();
+    f.listComments.mockReturnValueOnce(held.promise);
+    let oldRead: ReturnType<typeof controller.trackWorkItemComments> | undefined;
+    await act(async () => {
+      oldRead = controller.trackWorkItemComments(taskItem);
+    });
+    expect(f.listComments).toHaveBeenCalledTimes(1);
+    const previousPage = f.readPage({ workItem: taskItem, limit: 50 });
+    const latest = [{ ...records(1)[0]!, body: "Recovered" }];
+    f.setRecords(latest);
+    await act(async () => f.result.current.refresh());
+    expect(f.listComments).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      held.resolve(previousPage);
+      await oldRead;
+    });
+    expect(f.listComments).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(latest);
+    expect(f.result.current.rows.map((row) => row.body)).toEqual(["Recovered"]);
+  });
+
+  it.each([
+    "observer",
+    "mutation",
+    "project"
+  ] as const)("retires an in-flight recovery page after a current %s update", async (update) => {
+    const f = await panel(1);
+    await failMembers(f);
+    const { controller } = f.shell;
+    const previousPage = f.readPage({ workItem: taskItem, limit: 50 });
+    const held = deferred<CommentListPage>();
+    f.listComments.mockReturnValueOnce(held.promise);
+    let refreshing: Promise<void> | undefined;
+    await act(async () => {
+      refreshing = f.result.current.refresh();
+    });
+    await waitFor(() => expect(f.listComments).toHaveBeenCalledTimes(1));
+    const projectId = update === "project" ? "project-2" : "project-1";
+    const latest = [
+      {
+        ...records(1)[0]!,
+        projectId,
+        body: "Current project comment",
+        revision: 2
+      }
+    ];
+    f.setRecords(latest);
+    await act(async () => {
+      if (update === "observer") f.invalidate();
+      else if (update === "mutation") {
+        f.editComment.mockResolvedValueOnce(latest[0]);
+        await controller.editComment({
+          commentId: latest[0]!.commentId,
+          body: latest[0]!.body,
+          expectedRevision: 1
+        });
+      } else {
+        f.changeStatus(projectId);
+        await controller.setActiveProject(
+          scopedProjectFixture({ profileId: "profile-1", projectId, canvasId: "canvas-1" })
+        );
+      }
+    });
+    expect(controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(latest);
+    await act(async () => {
+      held.resolve(previousPage);
+      await refreshing;
+    });
+    expect(controller.getSnapshot().commentsByWorkItem[workItemKey(taskItem)]).toEqual(latest);
+    expect(f.result.current.rows.map((row) => row.body)).toEqual(["Current project comment"]);
+    expect(f.result.current.actionError).toBeNull();
+  });
+});
 
 describe("comments panel initial tracking", () => {
   const forbidden = {

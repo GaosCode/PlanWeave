@@ -8,6 +8,11 @@ import type { ProjectWorkspaceShellInput } from "../renderer/projectWorkspaceShe
 import { graph } from "./helpers/graphFixtures";
 import { project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 import type { DesktopUiSettings } from "../renderer/types";
+import { acquireCollaborationReadModelController } from "../renderer/collaboration/collaborationReadModelHub";
+import { toCollaborationReadBridge } from "../renderer/collaboration/collaborationReadBridge";
+import { commentProjection, createApi, taskItem } from "./helpers/commentsPanelFixture";
+import { deferred } from "./helpers/commentsComposerFixture";
+import type { CommentListPage } from "@planweave-ai/collaboration-protocol/activity/comments";
 import {
   bridges,
   endpointCatalogProbe,
@@ -16,10 +21,220 @@ import {
   workspaceSettings,
   cachedProjection,
   connectedWorkspaceStatus,
-  installProviderHarness
+  installProviderHarness,
+  providerCollaborationBridge
 } from "./helpers/projectWorkspaceProviderHarness";
 
 installProviderHarness();
+
+describe("ProjectWorkspaceProvider comment recovery", () => {
+  it.each([
+    { from: 1, to: 0, scenario: "first refresh" },
+    { from: 0, to: 1, scenario: "first refresh" },
+    { from: 1, to: 0, scenario: "comment read retry" },
+    { from: 0, to: 1, scenario: "comment read retry" },
+    { from: 1, to: 1, scenario: "concurrent confirmation" },
+    { from: 1, to: 0, scenario: "observer page covers recovery" },
+    { from: 1, to: 1, scenario: "later invalidation needs recovery" }
+  ])("updates the open panel and graph badge from $from to $to: $scenario", async ({
+    from,
+    to,
+    scenario
+  }) => {
+    const fixture = createApi();
+    const status = connectedWorkspaceStatus();
+    const readPort = toCollaborationReadBridge(providerCollaborationBridge());
+    const scope = status.session.operationScope;
+    if (!readPort || !scope) throw new Error("Missing connected Workspace test bridge");
+    bridges.liveCommentReads = true;
+    bridges.status.current = status;
+    fixture.emitStatus(status);
+    Object.assign(bridges.collaboration.target, fixture.api, {
+      upsertCollaborationProfile: vi.fn(),
+      listWorkspaceConnectionMembers: fixture.api.listCollaborationMembers,
+      listCollaborationAuthorizedProjects: vi
+        .fn()
+        .mockResolvedValue({ items: [], nextCursor: null }),
+      listCollaborationAuthorizedCanvases: vi.fn().mockResolvedValue({
+        items: [
+          {
+            registry: {
+              workspaceId: locator.workspaceId,
+              projectId: locator.projectId,
+              canvasId: locator.canvasId
+            }
+          }
+        ],
+        nextCursor: null
+      })
+    });
+    const replica = cachedProjection();
+    replica.content.tasks = [{ ...graph.tasks[0]!, taskId: taskItem.taskId }];
+    bridges.collaboration.target.openWorkspaceCanvasSession = vi.fn().mockResolvedValue({
+      locator,
+      status: "accepted",
+      authorityMode: "server_authoritative",
+      readOnly: false,
+      cachedAt: "2026-08-22T00:00:00.000Z",
+      conflict: null,
+      rejectCode: null,
+      replica
+    });
+    const shared = acquireCollaborationReadModelController(readPort);
+    fixture.listComments.mockResolvedValue({
+      items: from ? [commentProjection("comment-1", "Before recovery")] : [],
+      nextCursor: null
+    });
+    await shared.controller.setActiveProject({
+      ...locator,
+      profileId: scope.profileId,
+      operationScope: scope
+    });
+    const graphView = render(
+      <ProviderHarness
+        initialSettings={workspaceSettings()}
+        onSettings={vi.fn()}
+        onValue={vi.fn()}
+        showGraph
+      />
+    );
+    try {
+      fireEvent.click(await screen.findByTestId("work-item-comments-trigger"));
+      const panelCount = () => screen.queryAllByTestId("comments-item-body").length;
+      const badgeCount = () =>
+        Number(screen.queryByTestId("work-item-comments-count")?.textContent ?? 0);
+      await waitFor(() => {
+        expect(fixture.listComments).toHaveBeenCalledTimes(2);
+        expect(panelCount()).toBe(from);
+        expect(badgeCount()).toBe(from);
+      });
+      const members = vi.mocked(fixture.api.listCollaborationMembers);
+      const unavailable = {
+        kind: "offline",
+        code: "members_unavailable",
+        message: "Members unavailable",
+        httpStatus: 503,
+        retryable: true
+      };
+      members.mockRejectedValueOnce(unavailable);
+      await act(async () => {
+        await shared.controller.refreshAuthoritative();
+      });
+      expect(shared.controller.getSnapshot().syncPhase).toBe("error");
+      members.mockClear();
+      const currentComment = commentProjection("comment-2", "After recovery");
+      const currentPage = { items: to ? [currentComment] : [], nextCursor: null };
+      fixture.listComments.mockClear().mockResolvedValue(currentPage);
+      if (scenario === "comment read retry") {
+        fixture.listComments.mockRejectedValueOnce({
+          ...unavailable,
+          code: "comments_unavailable"
+        });
+        await act(async () => fireEvent.click(screen.getByTestId("comments-refresh")));
+        expect(shared.controller.getSnapshot().syncPhase).toBe("ready");
+        expect(screen.getByRole("alert").textContent).toContain("comments_unavailable");
+        expect(panelCount()).toBe(from);
+        expect(badgeCount()).toBe(from);
+        expect(fixture.listComments).toHaveBeenCalledTimes(1);
+        fixture.listComments.mockClear();
+      }
+      const observer = scenario === "observer page covers recovery";
+      const laterInvalidation = scenario === "later invalidation needs recovery";
+      const confirmation = scenario === "concurrent confirmation";
+      const oldPage =
+        observer || laterInvalidation || confirmation ? deferred<CommentListPage>() : null;
+      if (oldPage) {
+        fixture.listComments.mockReturnValueOnce(oldPage.promise);
+      }
+      await act(async () => fireEvent.click(screen.getByTestId("comments-refresh")));
+      if (confirmation) {
+        expect(fixture.listComments).toHaveBeenCalledTimes(1);
+        fixture.createComment.mockResolvedValueOnce(currentComment);
+        await act(async () => {
+          await shared.controller.createComment({ workItem: taskItem, body: currentComment.body });
+        });
+        expect(badgeCount()).toBe(2);
+      }
+      if (observer || laterInvalidation) {
+        expect(fixture.listComments).toHaveBeenCalledTimes(1);
+        fixture.listComments.mockResolvedValueOnce({ items: [], nextCursor: null });
+        await act(async () =>
+          fixture.emitObserver({
+            type: "human.observer.event",
+            profileId: scope.profileId,
+            projectId: scope.projectId,
+            event: {
+              type: "human.observer.event",
+              protocolVersion: 1,
+              cursor: 1,
+              previousCursor: 0,
+              kind: "comment",
+              workItem: taskItem,
+              occurredAt: "2030-01-01T00:00:03.000Z"
+            }
+          })
+        );
+        expect(shared.controller.getSnapshot().observerCursor).toBe(1);
+        expect(badgeCount()).toBe(0);
+        expect(panelCount()).toBe(1);
+      }
+      const windowPage = laterInvalidation ? deferred<CommentListPage>() : null;
+      let windowRefresh: Promise<unknown> | undefined;
+      if (windowPage) {
+        fixture.listComments.mockReturnValueOnce(windowPage.promise);
+        await act(async () => {
+          windowRefresh = shared.controller.refreshAuthoritative({
+            reason: "observer_cursor_window"
+          });
+        });
+        expect(fixture.listComments).toHaveBeenCalledTimes(3);
+      }
+      if (observer) {
+        fixture.listComments.mockRejectedValue({ ...unavailable, code: "redundant_comments_read" });
+      }
+      if (oldPage) {
+        await act(async () => {
+          oldPage.resolve({
+            items: [commentProjection("comment-1", "Before recovery")],
+            nextCursor: null
+          });
+        });
+      }
+      if (windowPage) {
+        expect(panelCount()).toBe(1);
+        expect(badgeCount()).toBe(1);
+        await act(async () => {
+          windowPage.resolve({ items: [], nextCursor: null });
+          await windowRefresh;
+        });
+      }
+      expect(shared.controller.getSnapshot().syncPhase).toBe("ready");
+      expect(members).toHaveBeenCalledTimes(laterInvalidation ? 2 : 1);
+      expect(panelCount()).toBe(to);
+      if (to)
+        expect(screen.getByTestId("comments-item-body").textContent).toBe(currentComment.body);
+      expect(badgeCount()).toBe(to);
+      expect(screen.queryByRole("alert")).toBeNull();
+      const expectedReads = laterInvalidation ? 4 : oldPage ? 2 : 1;
+      expect(fixture.listComments.mock.calls).toEqual(
+        Array.from({ length: expectedReads }, () => [
+          expect.objectContaining({ operationScope: scope, workItem: taskItem, limit: 50 })
+        ])
+      );
+      if (scenario === "comment read retry") {
+        fixture.listComments.mockClear();
+        await act(async () => fireEvent.click(screen.getByTestId("comments-refresh")));
+        expect(fixture.listComments).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ operationScope: scope, workItem: taskItem, limit: 20 })
+        );
+        expect(members).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      graphView.unmount();
+      shared.release();
+    }
+  });
+});
 
 describe("ProjectWorkspaceProvider startup authority", () => {
   it.each([

@@ -18,7 +18,6 @@ import {
   type CollaborationBoundaryErrorView,
   type CollaborationCommentCreateInput,
   type CollaborationCommentEditInput,
-  type CollaborationCommentListQueryInput,
   type CollaborationCommentTombstoneInput,
   type CollaborationObserverSignal,
   type CollaborationReadModelSnapshot,
@@ -57,6 +56,7 @@ import {
 } from "./refreshArbitration.js";
 import { WorkAuthorityReadArbitrator } from "./workAuthorityReadArbitration.js";
 import { applyObserverRemoteRun, ingestActivityRemoteRun } from "./remoteRunProjection.js";
+import { TrackedCommentReads, type TrackedCommentPage } from "./trackedCommentReads.js";
 
 export type CollaborationReadBridgePort = Pick<
   PlanWeaveCollaborationApi,
@@ -121,6 +121,7 @@ export class CollaborationReadModelController {
   private disposed = false;
   private generationEpoch = 0;
   private commentInvalidationSeq = 0;
+  private readonly commentReads = new TrackedCommentReads();
   private mutationScopeGeneration = 0;
   private observerAttemptSeq = 0;
   private refreshRequestSeq = 0;
@@ -248,15 +249,18 @@ export class CollaborationReadModelController {
   }
 
   /** Track comments for a work item and load the authoritative page. */
-  async trackWorkItemComments(workItem: WorkItemRef): Promise<void> {
+  async trackWorkItemComments(
+    workItem: WorkItemRef,
+    minimumLimit = 0
+  ): Promise<TrackedCommentPage | null> {
     this.assertOpen();
-    if (!this.state.projectId) return;
+    if (!this.state.projectId) return null;
     const key = workItemKey(workItem);
     this.state.trackedCommentWorkItems.set(key, workItem);
     if (!this.state.commentInvalidationVersions.has(key)) {
       this.state.commentInvalidationVersions.set(key, 0);
     }
-    await this.reloadComments(workItem, this.state.generation);
+    return this.reloadComments(workItem, this.state.generation, minimumLimit);
   }
 
   async refreshAuthoritative(
@@ -294,7 +298,9 @@ export class CollaborationReadModelController {
         this.reloadMembers(generation),
         this.reloadAssignments(generation),
         this.reloadActivity(generation),
-        ...trackedComments.map((workItem) => this.reloadComments(workItem, generation))
+        ...trackedComments.map(async (workItem) => {
+          await this.reloadComments(workItem, generation);
+        })
       ]);
       let authorities = await authorityRefresh.wait();
       // Recheck at the publication boundary: awaiting the batch can admit a successor.
@@ -631,9 +637,6 @@ export class CollaborationReadModelController {
         return;
       }
       entry.eventCursors.markApplied(event.cursor);
-      if ((event.kind === "comment" || event.kind === "attachment") && event.workItem) {
-        this.invalidateComments(event.workItem);
-      }
       this.scheduleObserverCursorRefresh(entry.generation, entry.eventCursors);
       if (event.cursor > this.state.observerCursor) {
         this.state.observerCursor = event.cursor;
@@ -670,6 +673,7 @@ export class CollaborationReadModelController {
     this.refreshQueue.retire();
     this.refreshQueue = new AuthoritativeRefreshQueue();
     this.refreshArbitration.cancelAggregate();
+    this.commentReads.clear();
     this.state.loadingKinds = new Map();
     this.authorityReads.reset();
     this.generationEpoch += 1;
@@ -717,9 +721,16 @@ export class CollaborationReadModelController {
           return (await this.reloadAssignments(generation)).application;
         }
       case "comment":
+      case "attachment":
         if (event.workItem) {
-          this.state.trackedCommentWorkItems.set(workItemKey(event.workItem), event.workItem);
-          await this.reloadComments(event.workItem, generation);
+          const key = workItemKey(event.workItem);
+          this.state.trackedCommentWorkItems.set(key, event.workItem);
+          const version = ++this.commentInvalidationSeq;
+          this.commentReads.reserveObserverVersion(key, version);
+          const result = await this.reloadComments(event.workItem, generation);
+          if (!result || result.coveredVersion < version || generation !== this.state.generation)
+            return "superseded";
+          this.invalidateComments(event.workItem, version);
         }
         return "applied";
       case "activity":
@@ -736,12 +747,6 @@ export class CollaborationReadModelController {
           this.emit();
         } else {
           await this.reloadActivity(generation);
-        }
-        return "applied";
-      case "attachment":
-        if (event.workItem) {
-          this.state.trackedCommentWorkItems.set(workItemKey(event.workItem), event.workItem);
-          await this.reloadComments(event.workItem, generation);
         }
         return "applied";
       case "canvas":
@@ -921,26 +926,16 @@ export class CollaborationReadModelController {
     return this.authorityReads.readForObserver(workItem, generation);
   }
 
-  private async reloadComments(workItem: WorkItemRef, generation: number): Promise<void> {
-    const operationApi = this.captureOperationApi();
-    const key = workItemKey(workItem);
-    const loading = beginLoading(this.state, `comments:${key}`);
-    this.emit();
-    try {
-      const query: Omit<CollaborationCommentListQueryInput, "operationScope"> = {
-        workItem,
-        limit: this.pageLimit,
-        includeTombstoned: true
-      };
-      const page = await operationApi.listComments(query);
-      loading.release();
-      if (generation !== this.state.generation) return;
-      this.state.comments.set(key, page.items);
-      this.emit();
-    } catch (error) {
-      loading.release();
-      throw error;
-    }
+  private reloadComments(workItem: WorkItemRef, generation: number, minimumLimit = 0) {
+    return this.commentReads.read({
+      state: this.state,
+      workItem,
+      sharedLimit: this.pageLimit,
+      minimumLimit,
+      list: this.captureOperationApi().listComments,
+      isCurrent: () => generation === this.state.generation,
+      emit: () => this.emit()
+    });
   }
 
   private async reloadActivity(generation: number): Promise<void> {
@@ -1041,13 +1036,16 @@ export class CollaborationReadModelController {
   }
 
   private upsertComment(projection: CommentDisplayProjection): void {
+    this.commentReads.recordMutation(projection.workItem);
     upsertCommentProjection(this.state.comments, this.state.trackedCommentWorkItems, projection);
     this.invalidateComments(projection.workItem);
   }
 
-  private invalidateComments(workItem: WorkItemRef): void {
-    this.commentInvalidationSeq += 1;
-    this.state.commentInvalidationVersions.set(workItemKey(workItem), this.commentInvalidationSeq);
+  private invalidateComments(workItem: WorkItemRef, version = ++this.commentInvalidationSeq): void {
+    const key = workItemKey(workItem);
+    if (version > (this.state.commentInvalidationVersions.get(key) ?? 0)) {
+      this.state.commentInvalidationVersions.set(key, version);
+    }
   }
 
   private emit(): void {

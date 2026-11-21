@@ -16,7 +16,8 @@ import { type WorkItemRef } from "@planweave-ai/collaboration-protocol/core/prim
 import { collaborationBridge } from "../bridge";
 import {
   CommentPaginationSession,
-  emptyCommentPaginationSnapshot
+  emptyCommentPaginationSnapshot,
+  takeCommentPage
 } from "../collaboration/commentPaginationSession";
 import {
   createStagedAttachmentFromFile,
@@ -391,7 +392,15 @@ export function useCommentsPanelController(
 
   const refresh = useCallback((): Promise<void> => {
     const session = paginationRef.current;
-    if (!sessionConnected || !isCurrentScope() || !session || !workKey || !operationScope)
+    const workItem = args.workItem;
+    if (
+      !sessionConnected ||
+      !isCurrentScope() ||
+      !session ||
+      !workKey ||
+      !workItem ||
+      !operationScope
+    )
       return Promise.resolve();
     if (refreshRef.current?.session === session) return refreshRef.current.completion;
 
@@ -445,7 +454,22 @@ export function useCommentsPanelController(
             return;
           }
         }
-        const page = session.refresh();
+        const page = session.refresh(
+          recoveryController
+            ? async () => {
+                const result = await recoveryController.trackWorkItemComments(
+                  workItem,
+                  COMMENT_LIST_PAGE_DEFAULT
+                );
+                return (
+                  result && {
+                    page: takeCommentPage(result.page, COMMENT_LIST_PAGE_DEFAULT),
+                    coveredVersion: result.coveredVersion
+                  }
+                );
+              }
+            : undefined
+        );
         void releaseInvalidation();
         await page;
       } catch (error) {
@@ -464,7 +488,16 @@ export function useCommentsPanelController(
     const flight = { session, deferInvalidation: pending.recovering, completion };
     refreshRef.current = flight;
     return completion;
-  }, [args.t, controller, isCurrentScope, operationScope, scopeToken, sessionConnected, workKey]);
+  }, [
+    args.t,
+    args.workItem,
+    controller,
+    isCurrentScope,
+    operationScope,
+    scopeToken,
+    sessionConnected,
+    workKey
+  ]);
 
   const loadMore = useCallback(async () => {
     if (sessionConnected && isCurrentScope()) await paginationRef.current?.loadMore();

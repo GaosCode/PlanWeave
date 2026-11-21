@@ -5,6 +5,8 @@ import type { CollaborationStatus } from "../../shared/collaboration";
 import { activeWorkspaceConnectionViewSchema } from "@planweave-ai/collaboration-protocol/connection";
 import { ReactFlowProvider } from "@xyflow/react";
 import { TaskNodeCard } from "../../renderer/graph/TaskNodeCard";
+import { collaborationBridge } from "../../renderer/bridge";
+import { useCollaborationReadModels } from "../../renderer/hooks/useCollaborationReadModels";
 import { cleanup } from "@testing-library/react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -49,6 +51,7 @@ const bridges = vi.hoisted(() => {
   return {
     collaboration: bridgeProxy(),
     desktop: bridgeProxy(),
+    liveCommentReads: false,
     status
   };
 });
@@ -74,18 +77,26 @@ vi.mock("../../renderer/hooks/useCollaborationStatus", () => ({
 }));
 
 vi.mock("../../renderer/hooks/useCollaborationSurface", () => ({
-  useCollaborationSurface: () => ({
-    status: bridges.status.current,
-    snapshot: stableSurface.snapshot,
-    viewModel: null,
-    controller: null,
-    assigneeIndex: stableSurface.index,
-    activeProfileId: bridges.status.current?.activeProfileId ?? null,
-    activeProjectId: bridges.status.current?.profiles[0]?.projectId ?? null,
-    sessionConnected: bridges.status.current?.session.phase === "connected",
-    localOwnerDirectWriteAvailable: false,
-    collaborationNotificationDrafts: []
-  })
+  useCollaborationSurface: () => {
+    const { snapshot, controller } = useCollaborationReadModels({
+      api: bridges.liveCommentReads ? collaborationBridge : null,
+      profileId: null,
+      projectId: null,
+      manageActiveProject: false
+    });
+    return {
+      status: bridges.status.current,
+      snapshot: controller ? snapshot : stableSurface.snapshot,
+      viewModel: null,
+      controller,
+      assigneeIndex: stableSurface.index,
+      activeProfileId: bridges.status.current?.activeProfileId ?? null,
+      activeProjectId: bridges.status.current?.profiles[0]?.projectId ?? null,
+      sessionConnected: bridges.status.current?.session.phase === "connected",
+      localOwnerDirectWriteAvailable: false,
+      collaborationNotificationDrafts: []
+    };
+  }
 }));
 
 vi.mock("../../renderer/hooks/useOwnerControlPlaneAvailability", async (importOriginal) => ({
@@ -520,6 +531,7 @@ export function workspaceSettings(): DesktopUiSettings {
 
 export function installProviderHarness() {
   beforeEach(() => {
+    bridges.liveCommentReads = false;
     bridges.status.current = null;
     endpointCatalogProbe.input = null;
     for (const target of [bridges.desktop.target, bridges.collaboration.target]) {
@@ -548,3 +560,7 @@ export function installProviderHarness() {
 }
 
 export { bridges, endpointCatalogProbe };
+
+export function providerCollaborationBridge() {
+  return collaborationBridge;
+}
