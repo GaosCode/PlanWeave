@@ -58,13 +58,22 @@ function nextProvenHistoryManifest(
   if (direction === "redo") {
     if (currentVersion !== graphVersionBefore) return;
     const next = nextProjectGraphManifest(current, command);
-    if (next.changed && projectGraphVersion(next.manifest) === graphVersionAfter) {
+    if (
+      next.changed &&
+      (step.edgeRestoreIndex === undefined || step.edgeRestoreIndex === next.edgeRestoreIndex) &&
+      projectGraphVersion(next.manifest) === graphVersionAfter
+    ) {
       return next.manifest;
     }
     return;
   }
   if (currentVersion !== graphVersionAfter) return;
-  const previous = previousProjectGraphManifest(current, inverse, graphVersionBefore);
+  const previous = previousProjectGraphManifest(
+    current,
+    inverse,
+    graphVersionBefore,
+    step.edgeRestoreIndex
+  );
   if (!previous) return;
   const verified = nextProjectGraphManifest(previous, command);
   if (verified.changed && projectGraphVersion(verified.manifest) === currentVersion) {

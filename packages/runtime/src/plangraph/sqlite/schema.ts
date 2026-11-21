@@ -93,7 +93,8 @@ export function ensureSchema(db: SqliteDatabase): void {
       inverse_json TEXT NOT NULL,
       affected_json TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      undone_at TEXT
+      undone_at TEXT,
+      project_edge_restore_index INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS retired_project_graph_history (
@@ -130,6 +131,23 @@ export function ensureSchema(db: SqliteDatabase): void {
     !operationLogColumns.some((column) => isRecord(column) && column.name === "workspace_ref_json")
   ) {
     db.exec("ALTER TABLE operation_log ADD COLUMN workspace_ref_json TEXT");
+  }
+  const hasEdgeRestoreIndex = () =>
+    db
+      .prepare("PRAGMA table_info(operation_log)")
+      .all()
+      .some((column) => column.name === "project_edge_restore_index");
+  if (!hasEdgeRestoreIndex()) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasEdgeRestoreIndex()) {
+        db.exec("ALTER TABLE operation_log ADD COLUMN project_edge_restore_index INTEGER");
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   const hasReplayDirection = () =>
     db

@@ -32,16 +32,19 @@ import {
 import { prepareProjectGraphHistoryCleanup } from "./projectGraphHistory.js";
 import type { PlanGraphCommandDependencies, ProjectGraphHistoryChange } from "./ports.js";
 
+export type ProjectGraphHistoryReplay = {
+  expectedVersion: string;
+  undoTargetVersion?: string;
+  edgeRestoreIndex?: number;
+  recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] };
+};
+
 type ExecuteProjectGraphCommandOptions = {
   projectRoot: PackageWorkspaceRef;
   command: ProjectGraphCommand;
   indexPath?: string;
   recordOperation?: boolean;
-  historyReplay?: {
-    expectedVersion: string;
-    undoTargetVersion?: string;
-    recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] };
-  };
+  historyReplay?: ProjectGraphHistoryReplay;
 };
 
 function diagnostic(code: string, message: string, path?: string): PlanGraphCommandDiagnostic {
@@ -211,9 +214,18 @@ async function executeProjectGraphCommandLocked(
   const next = nextProjectGraphManifest(loaded.manifest, command);
   const recovery = historyReplay?.recovery;
   const undoTargetVersion = historyReplay?.undoTargetVersion;
+  const edgeRestoreIndex = historyReplay?.edgeRestoreIndex;
+  if (
+    edgeRestoreIndex !== undefined &&
+    undoTargetVersion === undefined &&
+    edgeRestoreIndex !== next.edgeRestoreIndex
+  ) {
+    return failStaleHistory();
+  }
   if (!next.changed) {
     if (
       recovery ||
+      edgeRestoreIndex !== undefined ||
       (historyReplay && removedSameCanvasEdge) ||
       (undoTargetVersion !== undefined && undoTargetVersion !== beforeVersion)
     ) {
@@ -242,7 +254,7 @@ async function executeProjectGraphCommandLocked(
   const manifest =
     undoTargetVersion === undefined
       ? next.manifest
-      : previousProjectGraphManifest(loaded.manifest, command, undoTargetVersion);
+      : previousProjectGraphManifest(loaded.manifest, command, undoTargetVersion, edgeRestoreIndex);
   if (!manifest) return failStaleHistory();
   const afterVersion = projectGraphVersion(manifest);
   if (recovery && afterVersion !== recovery.targetVersion) return failStaleHistory();
@@ -308,7 +320,8 @@ async function executeProjectGraphCommandLocked(
       graphVersionAfter: afterVersion,
       command: options.command,
       inverse,
-      affected
+      affected,
+      ...(next.edgeRestoreIndex === undefined ? {} : { edgeRestoreIndex: next.edgeRestoreIndex })
     });
   }
   return result;

@@ -99,6 +99,10 @@ export async function settleProjectGraphHistoryCleanup(
            SET graph_version_before = p.replacement_before,
                graph_version_after = p.replacement_after,
                command_json = p.replacement_command,
+               project_edge_restore_index = CASE
+                 WHEN l.graph_version_before <> p.replacement_before
+                   OR l.graph_version_after <> p.replacement_after THEN NULL
+                 ELSE l.project_edge_restore_index END,
                undone_at = CASE p.replay_direction WHEN 'undo' THEN ? WHEN 'redo' THEN NULL ELSE l.undone_at END
            FROM pending_project_graph_history_cleanup AS p
            WHERE l.id = p.operation_id AND l.project_root = p.project_root

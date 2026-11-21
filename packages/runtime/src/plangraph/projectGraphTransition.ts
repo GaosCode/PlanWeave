@@ -61,10 +61,25 @@ export function inverseForProjectGraphCommand(command: ProjectGraphCommand): Pro
   return { type: "addCrossTaskDependency", from: command.from, to: command.to };
 }
 
+function removeProjectEdge<Edge>(edges: Edge[], matches: (edge: Edge) => boolean) {
+  let position: number | undefined;
+  const remaining = edges.filter((edge, index) => {
+    if (!matches(edge)) return true;
+    position ??= index;
+    return false;
+  });
+  const removedCount = edges.length - remaining.length;
+  return {
+    remaining,
+    changed: removedCount !== 0,
+    edgeRestoreIndex: removedCount === 1 ? position : undefined
+  };
+}
+
 export function nextProjectGraphManifest(
   manifest: ProjectGraphManifest,
   command: ProjectGraphCommand
-): { manifest: ProjectGraphManifest; changed: boolean } {
+): { manifest: ProjectGraphManifest; changed: boolean; edgeRestoreIndex?: number } {
   if (command.type === "addCanvasDependency") {
     const edge = canvasEdge(command.fromCanvasId, command.toCanvasId);
     const key = projectCanvasEdgeKey(edge);
@@ -76,8 +91,11 @@ export function nextProjectGraphManifest(
   if (command.type === "removeCanvasDependency") {
     const edge = canvasEdge(command.fromCanvasId, command.toCanvasId);
     const key = projectCanvasEdgeKey(edge);
-    const edges = manifest.edges.filter((candidate) => projectCanvasEdgeKey(candidate) !== key);
-    return { manifest: { ...manifest, edges }, changed: edges.length !== manifest.edges.length };
+    const { remaining, changed, edgeRestoreIndex } = removeProjectEdge(
+      manifest.edges,
+      (candidate) => projectCanvasEdgeKey(candidate) === key
+    );
+    return { manifest: { ...manifest, edges: remaining }, changed, edgeRestoreIndex };
   }
   if (command.type === "addCrossTaskDependency") {
     const edge = crossTaskEdge(command.from, command.to);
@@ -92,13 +110,11 @@ export function nextProjectGraphManifest(
   }
   const edge = crossTaskEdge(command.from, command.to);
   const key = crossTaskEdgeIdentity(edge);
-  const crossTaskEdges = manifest.crossTaskEdges.filter(
-    (candidate) => crossTaskEdgeIdentity(candidate) !== key
+  const { remaining, changed, edgeRestoreIndex } = removeProjectEdge(
+    manifest.crossTaskEdges,
+    (candidate) => crossTaskEdgeIdentity(candidate) === key
   );
-  return {
-    manifest: { ...manifest, crossTaskEdges },
-    changed: crossTaskEdges.length !== manifest.crossTaskEdges.length
-  };
+  return { manifest: { ...manifest, crossTaskEdges: remaining }, changed, edgeRestoreIndex };
 }
 
 function* earlierEdgePositions<Edge>(edges: Edge[]): Generator<Edge[]> {
@@ -109,12 +125,32 @@ function* earlierEdgePositions<Edge>(edges: Edge[]): Generator<Edge[]> {
   }
 }
 
+function restoreLastEdgeAt<Edge>(edges: Edge[], index: number): Edge[] | undefined {
+  const edge = edges.at(-1);
+  if (edge === undefined || !Number.isSafeInteger(index) || index < 0 || index >= edges.length) {
+    return;
+  }
+  if (index === edges.length - 1) return edges;
+  return [...edges.slice(0, index), edge, ...edges.slice(index, -1)];
+}
+
 export function* previousProjectGraphManifests(
   current: ProjectGraphManifest,
-  inverse: ProjectGraphCommand
+  inverse: ProjectGraphCommand,
+  edgeRestoreIndex?: number
 ): Generator<ProjectGraphManifest> {
   const previous = nextProjectGraphManifest(current, inverse);
   if (!previous.changed) return;
+  if (edgeRestoreIndex !== undefined) {
+    if (inverse.type === "addCanvasDependency") {
+      const edges = restoreLastEdgeAt(previous.manifest.edges, edgeRestoreIndex);
+      if (edges) yield { ...current, edges };
+    } else if (inverse.type === "addCrossTaskDependency") {
+      const crossTaskEdges = restoreLastEdgeAt(previous.manifest.crossTaskEdges, edgeRestoreIndex);
+      if (crossTaskEdges) yield { ...current, crossTaskEdges };
+    }
+    return;
+  }
   yield previous.manifest;
   if (inverse.type === "addCanvasDependency") {
     for (const edges of earlierEdgePositions(previous.manifest.edges)) {
@@ -131,9 +167,10 @@ export function* previousProjectGraphManifests(
 export function previousProjectGraphManifest(
   current: ProjectGraphManifest,
   inverse: ProjectGraphCommand,
-  expectedVersion: string
+  expectedVersion: string,
+  edgeRestoreIndex?: number
 ): ProjectGraphManifest | undefined {
-  for (const manifest of previousProjectGraphManifests(current, inverse)) {
+  for (const manifest of previousProjectGraphManifests(current, inverse, edgeRestoreIndex)) {
     if (projectGraphVersion(manifest) === expectedVersion) return manifest;
   }
 }

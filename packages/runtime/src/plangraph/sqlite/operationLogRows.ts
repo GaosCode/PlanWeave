@@ -115,19 +115,43 @@ export async function canvasOperationLogVersions(
   return operationLogReplay(row, workspaceRef, command);
 }
 
+function projectEdgeRestoreIndex(
+  row: Record<string, unknown>,
+  command: PlanGraphCommand,
+  inverse: PlanGraphCommand | PlanGraphCommand[]
+): number | undefined {
+  const value = row.project_edge_restore_index;
+  if (value === null || value === undefined) return;
+  const isEdgeRemoval =
+    !Array.isArray(inverse) &&
+    ((command.type === "removeCanvasDependency" && inverse.type === "addCanvasDependency") ||
+      (command.type === "removeCrossTaskDependency" && inverse.type === "addCrossTaskDependency"));
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || !isEdgeRemoval) {
+    throw new PlanGraphOperationLogParseError({
+      operationId: numberColumn(row, "id"),
+      fieldName: "project_edge_restore_index",
+      issueSummary: "Expected a nonnegative safe integer for the corresponding project edge removal"
+    });
+  }
+  return value;
+}
+
 function operationLogReplay(
   row: Record<string, unknown>,
   workspaceRef: PackageWorkspaceRef,
   command: PlanGraphCommand
 ): ProjectGraphHistoryEntry {
+  const inverse = operationLogInverse(row);
+  const edgeRestoreIndex = projectEdgeRestoreIndex(row, command, inverse);
   return {
     id: numberColumn(row, "id"),
     workspaceRef,
     graphVersionBefore: stringColumn(row, "graph_version_before"),
     graphVersionAfter: stringColumn(row, "graph_version_after"),
     command,
-    inverse: operationLogInverse(row),
-    undoneAt: nullableStringColumn(row, "undone_at")
+    inverse,
+    undoneAt: nullableStringColumn(row, "undone_at"),
+    ...(edgeRestoreIndex === undefined ? {} : { edgeRestoreIndex })
   };
 }
 

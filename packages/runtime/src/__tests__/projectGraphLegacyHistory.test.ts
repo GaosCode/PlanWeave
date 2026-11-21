@@ -348,6 +348,43 @@ async function historyRows(canvas: ProjectWorkspace) {
 }
 
 describe("project dependency history upgrades", () => {
+  it("clears a recorded removal position when proven legacy cleanup changes its index", async () => {
+    const { root, canvas } = await createProject();
+    const additional = { ...legal, from: { ...legal.from, taskId: "T-002" } };
+    await addLegalEdge(root);
+    const legacyId = await appendLegacyEdge(root, a);
+    await appendLegacyEdge(root, additional);
+    expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual([legal, a, additional]);
+    const removalId = await appendLegacyEdge(root, additional, "remove");
+    const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const db = await openDatabase(indexPath);
+    try {
+      db.prepare("UPDATE operation_log SET project_edge_restore_index = 2 WHERE id = ?").run(
+        removalId
+      );
+    } finally {
+      db.close();
+    }
+    await cleanWithoutHistory(root, [a]);
+
+    await expect(undoPlanGraphCommand({ projectRoot: canvas })).resolves.toMatchObject({
+      ok: true,
+      command: { type: "addCrossTaskDependency", from: additional.from, to: additional.to }
+    });
+    expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual([legal, additional]);
+    const reopened = { projectRoot: await resolveProjectCanvasWorkspace(root, "default") };
+    const rows = await historyRows(reopened.projectRoot);
+    expect(rows.find((row) => row.id === legacyId)).toMatchObject({ retired: 1 });
+    expect(rows.find((row) => row.id === removalId)).toMatchObject({
+      project_edge_restore_index: null,
+      undone_at: expect.any(String)
+    });
+    const { log } = await createSqlitePlanGraphStore(reopened);
+    expect((await log.latestRedoable())?.id).toBe(removalId);
+    await expect(redoPlanGraphCommand(reopened)).resolves.toMatchObject({ ok: true });
+    expect((await loadProjectGraph(root)).manifest.crossTaskEdges).toEqual([legal]);
+  });
+
   it.each([
     [true, true],
     [false, false]

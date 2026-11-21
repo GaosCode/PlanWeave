@@ -40,6 +40,13 @@ const activeHistory = `operation_log.project_root = ? AND NOT EXISTS (
 )`;
 const undoOrder = "undone_at IS NULL ORDER BY id DESC";
 const redoOrder = "undone_at IS NOT NULL ORDER BY undone_at DESC, id ASC";
+const historyReplayColumns = `id, workspace_ref_json, created_at, graph_version_before,
+  graph_version_after, command_json, inverse_json, undone_at`;
+const edgeRestoreIndexColumn = `CASE
+  WHEN typeof(project_edge_restore_index) = 'integer'
+    AND project_edge_restore_index NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}
+  THEN CAST(project_edge_restore_index AS TEXT)
+  ELSE project_edge_restore_index END AS project_edge_restore_index`;
 
 export function defaultPlanGraphIndexPath(workspace: ProjectWorkspace): string {
   return join(workspace.workspaceRoot, "cache", "plangraph.sqlite");
@@ -90,7 +97,8 @@ export async function createSqlitePlanGraphStore(options: {
       const excluded = excludedIds ? " AND id NOT IN (SELECT value FROM json_each(?))" : "";
       const row = db
         .prepare(
-          `SELECT * FROM operation_log WHERE ${activeHistory}${excluded} AND ${order} LIMIT 1`
+          `SELECT ${historyReplayColumns}, ${edgeRestoreIndexColumn}, affected_json
+           FROM operation_log WHERE ${activeHistory}${excluded} AND ${order} LIMIT 1`
         )
         .get(historyKey, ...(excludedIds ? [jsonString(excludedIds)] : []));
       return row ? await operationLogEntry(row, workspace) : null;
@@ -104,7 +112,8 @@ export async function createSqlitePlanGraphStore(options: {
   ): Promise<string | undefined> => {
     const rows = db
       .prepare(
-        `SELECT * FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
+        `SELECT ${historyReplayColumns}
+         FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
       )
       .iterate(historyKey);
     for (const row of rows) {
@@ -200,7 +209,8 @@ export async function createSqlitePlanGraphStore(options: {
           if (promptTarget) {
             const latest = db
               .prepare(
-                `SELECT * FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`
+                `SELECT id, workspace_ref_json, created_at, command_json, affected_json
+                 FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`
               )
               .get(historyKey);
             if (latest) {
@@ -228,8 +238,8 @@ export async function createSqlitePlanGraphStore(options: {
           const result = db
             .prepare(
               `INSERT INTO operation_log
-               (project_root, workspace_ref_json, graph_version_before, graph_version_after, command_json, inverse_json, affected_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+               (project_root, workspace_ref_json, graph_version_before, graph_version_after, command_json, inverse_json, affected_json, created_at, project_edge_restore_index)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               historyKey,
@@ -239,7 +249,8 @@ export async function createSqlitePlanGraphStore(options: {
               jsonString(entry.command),
               jsonString(entry.inverse),
               jsonString(entry.affected),
-              new Date().toISOString()
+              new Date().toISOString(),
+              entry.edgeRestoreIndex ?? null
             );
           return Number(result.lastInsertRowid);
         } finally {
@@ -296,7 +307,8 @@ export async function createSqlitePlanGraphStore(options: {
         try {
           const rows = db
             .prepare(
-              `SELECT * FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
+              `SELECT ${historyReplayColumns}, ${edgeRestoreIndexColumn}
+               FROM operation_log WHERE ${activeHistory} AND ${direction === "undo" ? undoOrder : redoOrder}`
             )
             .all(historyKey);
           for (const row of rows) {

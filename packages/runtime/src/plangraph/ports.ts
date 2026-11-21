@@ -56,6 +56,7 @@ export type PlanGraphOperationLogEntry = {
   affected: PlanGraphAffectedRefs;
   createdAt: string;
   undoneAt: string | null;
+  edgeRestoreIndex?: number;
 };
 
 export type ProjectGraphHistoryChange = Pick<

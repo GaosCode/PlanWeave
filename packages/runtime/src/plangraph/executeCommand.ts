@@ -18,7 +18,10 @@ import {
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
 import { stableJson } from "./hash.js";
-import { executeProjectGraphCommand } from "./projectGraphCommand.js";
+import {
+  executeProjectGraphCommand,
+  type ProjectGraphHistoryReplay
+} from "./projectGraphCommand.js";
 import {
   prepareProjectGraphHistoryRecovery,
   sameCanvasHistoryEdge
@@ -511,9 +514,8 @@ async function applyHistoryCommand(
   command: PlanGraphCommand | PlanGraphCommand[],
   expectedGraphVersion: string,
   workspaceRef: PackageWorkspaceRef,
-  inverseOf?: PlanGraphCommand,
-  undoTargetVersion?: string,
-  recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] }
+  inverseOf: PlanGraphCommand | undefined,
+  projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion">
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
@@ -526,7 +528,7 @@ async function applyHistoryCommand(
         command,
         indexPath: options.indexPath,
         recordOperation: false,
-        historyReplay: { expectedVersion: expectedGraphVersion, undoTargetVersion, recovery }
+        historyReplay: { expectedVersion: expectedGraphVersion, ...projectReplay }
       },
       dependencies
     );
@@ -642,10 +644,13 @@ async function replayPlanGraphHistory(
       undo ? entry.graphVersionAfter : entry.graphVersionBefore,
       entry.workspaceRef,
       undo ? entry.command : undefined,
-      undo ? entry.graphVersionBefore : undefined,
-      changes
-        ? { changes, targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter }
-        : undefined
+      {
+        undoTargetVersion: undo ? entry.graphVersionBefore : undefined,
+        edgeRestoreIndex: entry.edgeRestoreIndex,
+        recovery: changes
+          ? { changes, targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter }
+          : undefined
+      }
     );
 
   try {
@@ -659,6 +664,8 @@ async function replayPlanGraphHistory(
     if (
       !isProjectGraphCommand(entry.command) ||
       !result.graphVersion ||
+      (entry.edgeRestoreIndex !== undefined &&
+        result.graphVersion === (undo ? entry.graphVersionAfter : entry.graphVersionBefore)) ||
       !result.diagnostics.every(
         (issue) =>
           issue.code === "graph_version_conflict" ||
@@ -692,7 +699,8 @@ async function replayPlanGraphHistory(
     const next = retired.includes(entry.id) ? await latest(retired) : entry;
     if (next && isProjectGraphCommand(next.command) && !verifiedIds.has(next.id)) return result;
     const replacement = changes.find((change) => change.id === next?.id)?.replacement;
-    const selected = next && replacement ? { ...next, ...replacement } : next;
+    const selected =
+      next && replacement ? { ...next, ...replacement, edgeRestoreIndex: undefined } : next;
     const settledChanges =
       next && selected
         ? [

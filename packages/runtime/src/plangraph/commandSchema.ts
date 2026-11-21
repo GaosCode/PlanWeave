@@ -354,14 +354,20 @@ const planGraphCommandArrayOrSingleSchema = z.union([
   z.array(planGraphCommandSchema).min(1)
 ]);
 
+type PlanGraphOperationLogField =
+  | "command_json"
+  | "inverse_json"
+  | "workspace_ref_json"
+  | "project_edge_restore_index";
+
 export class PlanGraphOperationLogParseError extends Error {
   readonly operationId: number;
-  readonly fieldName: "command_json" | "inverse_json" | "workspace_ref_json";
+  readonly fieldName: PlanGraphOperationLogField;
   readonly issueSummary: string;
 
   constructor(options: {
     operationId: number;
-    fieldName: "command_json" | "inverse_json" | "workspace_ref_json";
+    fieldName: PlanGraphOperationLogField;
     issueSummary: string;
   }) {
     super(
