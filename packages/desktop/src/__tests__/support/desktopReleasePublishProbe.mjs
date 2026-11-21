@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 
 const [command, ...args] = process.argv.slice(2);
 const {
@@ -61,10 +63,156 @@ function listReleases() {
   }
 }
 
-function hasRelease() {
-  return JSON.parse(readFileSync(state))
-    .flat()
-    .some((release) => release.tag_name === tag);
+function readReleases() {
+  return JSON.parse(readFileSync(state));
+}
+
+function findRelease(pages = readReleases()) {
+  return pages.flat().find((release) => release.tag_name === tag);
+}
+
+function addRelease(draft) {
+  const pages = readReleases();
+  pages[pages.length - 1].push({
+    id: 42,
+    tag_name: tag,
+    draft,
+    assets: [],
+    publicationCount: Number(!draft)
+  });
+  writeFileSync(state, JSON.stringify(pages));
+}
+
+function uploadAssets(paths, releaseId) {
+  const pages = readReleases();
+  const release = findRelease(pages);
+  if (!release || (releaseId !== undefined && release.id !== releaseId)) {
+    return fail("Release not found");
+  }
+  for (const path of paths) {
+    const name = basename(path);
+    if (
+      fault === "first-upload-502-with-starter" &&
+      !release.assets.some((asset) => asset.name === name)
+    ) {
+      release.assets.push({ id: 99, name, state: "starter", size: 0, digest: null });
+      writeFileSync(state, JSON.stringify(pages));
+      return fail("HTTP 502: Bad Gateway");
+    }
+    if (
+      fault === "first-upload-503" ||
+      (fault === "partial-upload-503" && release.assets.length > 0)
+    ) {
+      return fail("HTTP 503: Service Unavailable");
+    }
+    if (fault === "missing-after-upload" && name === "fixture.zip") return;
+    const content = readFileSync(path);
+    const existing = release.assets.findIndex((asset) => asset.name === name);
+    if (existing >= 0) {
+      if (!args.includes("--clobber")) return fail("Asset already exists");
+      release.assets.splice(existing, 1);
+    }
+    release.assets.push({
+      id: release.nextAssetId ?? 100,
+      name,
+      state: "uploaded",
+      size: content.length,
+      digest:
+        fault === "omit-digest-after-upload" && name === "fixture.zip"
+          ? null
+          : `sha256:${createHash("sha256").update(content).digest("hex")}`
+    });
+    release.nextAssetId = release.assets[release.assets.length - 1].id + 1;
+    writeFileSync(state, JSON.stringify(pages));
+    if (fault === "move-after-upload" && name === "fixture.zip") moveTag(otherSha);
+    if (fault === "publish-after-first-asset" && release.assets.length === 1) {
+      publishRelease(pages, release);
+    }
+  }
+}
+
+function publishRelease(pages, release) {
+  release.draft = false;
+  release.publicationCount += 1;
+  writeFileSync(state, JSON.stringify(pages));
+}
+
+function releaseApi() {
+  const method = args.includes("--method") ? args[args.indexOf("--method") + 1] : "GET";
+  const endpoint = args.find((arg) => arg.startsWith("https://") || arg.startsWith("repos/"));
+  const upload =
+    /^https:\/\/uploads\.github\.com\/repos\/fixture\/repo\/releases\/(\d+)\/assets\?name=([^&]+)$/.exec(
+      endpoint
+    );
+  if (method === "POST" && upload) {
+    record("upload-release");
+    const path = args[args.indexOf("--input") + 1];
+    if (
+      decodeURIComponent(upload[2]) !== basename(path) ||
+      !args.includes("Content-Type: application/octet-stream")
+    ) {
+      return fail("Invalid upload inputs");
+    }
+    return uploadAssets([path], Number(upload[1]));
+  }
+
+  const pages = readReleases();
+  const release = findRelease(pages);
+  const read = /^repos\/\{owner\}\/\{repo\}\/releases\/(\d+)\/assets\?per_page=100$/.exec(endpoint);
+  if (read) {
+    record("list-assets");
+    if (!args.includes("--paginate") || !args.includes("--slurp")) {
+      return fail("Asset reads must include all pages");
+    }
+    if (!release || release.id !== Number(read[1])) return fail("Release not found");
+    if (fault === "publish-during-asset-list" && release.draft) {
+      publishRelease(pages, release);
+    }
+    if (fault === "replace-after-upload" && release.assets.length === 2) {
+      release.id += 1;
+      writeFileSync(state, JSON.stringify(pages));
+    }
+    const assets = release.assets.map(({ id, name, state, size, digest }) => ({
+      id,
+      name,
+      state,
+      size,
+      digest
+    }));
+    console.log(JSON.stringify([assets.slice(0, 1), assets.slice(1)]));
+    return;
+  }
+
+  const releaseReference = /^repos\/\{owner\}\/\{repo\}\/releases\/(\d+)$/.exec(endpoint);
+  if (method === "GET" && releaseReference) {
+    record("read-release");
+    if (!release || release.id !== Number(releaseReference[1])) return fail("Release not found");
+    console.log(
+      JSON.stringify({ id: release.id, tag_name: release.tag_name, draft: release.draft })
+    );
+    return;
+  }
+  if (method === "PATCH" && releaseReference && args.includes("draft=false")) {
+    record("publish-release");
+    if (!release || release.id !== Number(releaseReference[1])) return fail("Release not found");
+    if (fault === "publish-unconfirmed") return console.log(JSON.stringify(release));
+    publishRelease(pages, release);
+    console.log(JSON.stringify(release));
+    return;
+  }
+
+  const remove = /^repos\/\{owner\}\/\{repo\}\/releases\/assets\/(\d+)$/.exec(endpoint);
+  if (method === "DELETE" && remove) {
+    record("delete-asset");
+    const asset = release?.assets.find(({ id }) => id === Number(remove[1]));
+    if (!asset) return fail("Asset not found");
+    release.assets = release.assets.filter(({ id }) => id !== asset.id);
+    writeFileSync(state, JSON.stringify(pages));
+    return;
+  }
+
+  record("unexpected-gh-command");
+  fail(`Unexpected gh API command: ${args.join(" ")}`);
 }
 
 function callGh() {
@@ -93,6 +241,7 @@ function callGh() {
     }
     return;
   }
+  if (args[0] === "api") return releaseApi();
   if (args[0] === "release" && args[2] === tag) {
     record(`${args[1]}-release`);
     switch (args[1]) {
@@ -100,7 +249,7 @@ function callGh() {
         if (!args.includes("--verify-tag") || args[args.indexOf("--target") + 1] !== candidateSha) {
           return fail("Release creation must require an existing tag and use the candidate SHA");
         }
-        writeFileSync(state, JSON.stringify([[{ id: 1, tag_name: tag }]]));
+        addRelease(args.includes("--draft") || fault === "release-conflict");
         if (fault === "release-create-denied") {
           return fail("HTTP 403: Forbidden");
         }
@@ -112,13 +261,9 @@ function callGh() {
         }
         return;
       case "upload":
-        if (!args.includes("desktop-artifacts/fixture.zip") || !args.includes("--clobber")) {
-          return fail("Upload must include the fixture asset and allow replacing an asset");
-        }
-        if (!hasRelease()) return fail("release not found");
-        return;
+        return uploadAssets(args.slice(3).filter((arg) => arg !== "--clobber"));
       case "view":
-        if (!hasRelease()) return fail("release not found");
+        if (!findRelease()) return fail("release not found");
         console.log(JSON.stringify({ tagName: tag }));
         return;
     }

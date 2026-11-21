@@ -219,6 +219,8 @@ jobs:
     name: Verify release artifacts
     runs-on: ubuntu-latest
     needs: build
+    outputs:
+      assets-digest: ${{ steps.asset-digest.outputs.digest }}
 
     steps:
       - name: Checkout
@@ -253,6 +255,10 @@ jobs:
           find desktop-artifacts -maxdepth 1 -type f -printf '%f\n' | sort
           node packages/desktop/scripts/verify-release-assets.mjs --dir desktop-artifacts --version "${VERSION}"
 
+      - name: Record verified artifact digest
+        id: asset-digest
+        run: node packages/desktop/scripts/preflight-release-publish.mjs --asset-digest >> "$GITHUB_OUTPUT"
+
   publish:
     name: Publish GitHub Release assets
     runs-on: ubuntu-latest
@@ -283,44 +289,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          tag="v${VERSION}"
-
-          preflight() {
-            node packages/desktop/scripts/preflight-release-publish.mjs
-          }
-
-          action="$(preflight)"
-          if [[ "${action}" == create-tag ]]; then
-            if ! result="$(gh api --method POST 'repos/{owner}/{repo}/git/refs' --silent \
-              --raw-field "ref=refs/tags/${tag}" --raw-field "sha=${GITHUB_SHA}" 2>&1)"; then
-              printf '%s\n' "${result}" >&2
-              case "${result}" in
-                'gh: Reference already exists (HTTP 409)'|'gh: Reference already exists (HTTP 422)') ;;
-                *) exit 1 ;;
-              esac
-            fi
-            action="$(preflight)"
-          fi
-
-          if [[ "${action}" == create-release ]]; then
-            if result="$(gh release create "${tag}" --verify-tag --target "${GITHUB_SHA}" \
-              --title "${VERSION}" --generate-notes 2>&1)"; then
-              printf '%s\n' "${result}"
-            else
-              printf '%s\n' "${result}" >&2
-              if [[ "${result}" != 'HTTP 422: Validation Failed ('*')'$'\n''Release.tag_name already exists' ]]; then
-                exit 1
-              fi
-            fi
-          fi
-
-          action="$(preflight)"
-          if [[ "${action}" != upload ]]; then
-            echo "Expected a release with a verified tag for ${tag}; preflight returned ${action}." >&2
-            exit 1
-          fi
-
-          gh release upload "${tag}" desktop-artifacts/* --clobber
-          gh release view "${tag}" --json tagName,name,isDraft,isPrerelease,url,assets
+          VERIFIED_ASSET_DIGEST: ${{ needs.verify-assets.outputs.assets-digest }}
+        run: node packages/desktop/scripts/preflight-release-publish.mjs

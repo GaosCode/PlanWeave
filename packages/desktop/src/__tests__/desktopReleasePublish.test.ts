@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -8,6 +9,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 type WorkflowStep = {
+  id?: string;
   run?: string;
   env?: Record<string, string>;
   uses?: string;
@@ -15,6 +17,7 @@ type WorkflowStep = {
 };
 type WorkflowJob = {
   if?: string;
+  outputs?: Record<string, string>;
   needs?: string | string[];
   permissions?: { contents: string };
   concurrency?: { group: string; "cancel-in-progress": boolean };
@@ -40,6 +43,23 @@ const workflow = load(
 const version = "1.2.3";
 const tag = `v${version}`;
 const tagRef = `refs/tags/${tag}`;
+const fixtureAssets = { "fixture.exe": "first test asset", "fixture.zip": "second test asset" };
+
+type ProbeAsset = {
+  id: number;
+  name: string;
+  state: string;
+  size: number;
+  digest: string | null;
+  storedBytes?: string;
+};
+type ProbeRelease = {
+  id: number;
+  tag_name: string;
+  draft: boolean;
+  publicationCount: number;
+  assets: ProbeAsset[];
+};
 
 it("gates publish writes on verified artifacts and serializes matching versions without cancelling uploads", () => {
   const { build, publish, "verify-assets": verify } = workflow.jobs;
@@ -64,10 +84,14 @@ it("gates publish writes on verified artifacts and serializes matching versions 
   expect(publish.steps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
     "${{ github.sha }}"
   );
+  const digestStep = verify.steps.find((step) => step.id === "asset-digest");
+  expect(digestStep?.run).toBeTruthy();
+  expect(verify.outputs?.["assets-digest"]).toBe("${{ steps.asset-digest.outputs.digest }}");
   expect(publish.steps.find((step) => step.run)?.env).toMatchObject({
     VERSION: "${{ inputs.version }}",
     GH_REPO: "${{ github.repository }}",
-    GH_TOKEN: "${{ github.token }}"
+    GH_TOKEN: "${{ github.token }}",
+    VERIFIED_ASSET_DIGEST: "${{ needs.verify-assets.outputs.assets-digest }}"
   });
 });
 
@@ -86,25 +110,33 @@ type PublishCase = {
 
 const lookup = ["list-releases", "read-tag-ref"];
 const readTag = [...lookup, "fetch-tag"];
-const upload = ["upload-release", "view-release"];
+const completeDraft = ["upload-release", "upload-release", "publish-release"];
+const upload = [
+  "list-assets",
+  "upload-release",
+  "upload-release",
+  "list-assets",
+  ...readTag,
+  "publish-release"
+];
 const cases: PublishCase[] = [
   {
-    name: "creates a missing tag, verifies it, creates a Release and verifies again before upload",
+    name: "creates and verifies a missing tag before creating and publishing the draft",
     finalTarget: "candidate",
-    writes: ["create-tag", "create-release", "upload-release"],
+    writes: ["create-tag", "create-release", ...completeDraft],
     order: [...lookup, "create-tag", ...readTag, "create-release", ...readTag, ...upload]
   },
   ...(["candidate", "annotated", "nested"] as const).map((target) => ({
-    name: `uploads once for an existing Release with a matching ${target} tag target`,
+    name: `publishes an existing draft with a matching ${target} tag target`,
     target,
     hasRelease: true,
-    writes: ["upload-release"],
+    writes: completeDraft,
     order: [...readTag, ...upload]
   })),
   {
     name: "creates only the Release when its matching tag already exists",
     target: "candidate",
-    writes: ["create-release", "upload-release"],
+    writes: ["create-release", ...completeDraft],
     order: [...readTag, "create-release", ...readTag, ...upload]
   },
   ...[true, false].map((hasRelease) => ({
@@ -161,7 +193,7 @@ const cases: PublishCase[] = [
     name: "continues after a first tag creation conflict only when the winning tag matches",
     fault: "tag-conflict-same",
     finalTarget: "candidate",
-    writes: ["create-tag", "create-release", "upload-release"],
+    writes: ["create-tag", "create-release", ...completeDraft],
     order: [...lookup, "create-tag", ...readTag, "create-release", ...readTag, ...upload]
   },
   {
@@ -184,7 +216,7 @@ const cases: PublishCase[] = [
     name: "rechecks after a concurrent Release creator wins before uploading",
     target: "candidate",
     fault: "release-conflict",
-    writes: ["create-release", "upload-release"],
+    writes: ["create-release", ...completeDraft],
     order: [...readTag, "create-release", ...readTag, ...upload]
   },
   {
@@ -259,7 +291,9 @@ describe.skipIf(process.platform === "win32")(
           join(scripts, "preflight-release-publish.mjs")
         ),
         writeFile(join(checkout, "packages/desktop/package.json"), JSON.stringify({ version })),
-        writeFile(join(assets, "fixture.zip"), "test asset"),
+        ...Object.entries(fixtureAssets).map(([name, contents]) =>
+          writeFile(join(assets, name), contents)
+        ),
         ...["git", "gh"].map((command) =>
           writeFile(
             join(bin, command),
@@ -268,6 +302,19 @@ describe.skipIf(process.platform === "win32")(
           )
         )
       ]);
+      const digestCommand = workflow.jobs["verify-assets"].steps.find(
+        (step) => step.id === "asset-digest"
+      )?.run;
+      if (!digestCommand) throw new Error("Expected a verification job asset digest step");
+      const outputs = join(directory, "verified-outputs");
+      await exec("bash", ["--noprofile", "--norc", "-e", "-c", digestCommand], {
+        cwd: checkout,
+        env: { ...env, GITHUB_OUTPUT: outputs }
+      });
+      const digestOutput = (await readFile(outputs, "utf8")).trim();
+      expect(digestOutput).toMatch(/^digest=[0-9a-f]{64}$/);
+      env.VERIFIED_ASSET_DIGEST = digestOutput.slice("digest=".length);
+
       await git("init", "-q", "--initial-branch=main");
       await git("add", "packages");
       await git("commit", "-qm", "Desktop release candidate");
@@ -290,6 +337,247 @@ describe.skipIf(process.platform === "win32")(
       if (directory) await rm(directory, { recursive: true, force: true });
     });
 
+    async function runPublish(fault?: string, verifiedDigest = env.VERIFIED_ASSET_DIGEST) {
+      const scripts = workflow.jobs.publish.steps.flatMap((step) => (step.run ? [step.run] : []));
+      expect(scripts.length).toBeGreaterThan(0);
+      return exec(
+        "bash",
+        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", scripts.join("\n")],
+        {
+          cwd: checkout,
+          env: { ...env, VERIFIED_ASSET_DIGEST: verifiedDigest, RELEASE_PROBE_FAULT: fault },
+          timeout: 15_000
+        }
+      ).then(
+        ({ stderr }) => ({ code: 0, stderr }),
+        (error: { code: number; stderr: string }) => error
+      );
+    }
+
+    async function resetReleases(release?: ProbeRelease) {
+      await writeFile(join(directory, "actions.jsonl"), "");
+      await writeFile(
+        join(directory, "releases.json"),
+        JSON.stringify([[{ id: 41, tag_name: "v1.2.2", draft: false }], release ? [release] : []])
+      );
+    }
+
+    async function currentRelease() {
+      const pages = JSON.parse(
+        await readFile(join(directory, "releases.json"), "utf8")
+      ) as ProbeRelease[][];
+      const matches = pages.flat().filter((release) => release.tag_name === tag);
+      expect(matches).toHaveLength(1);
+      return matches[0];
+    }
+
+    async function readCalls() {
+      return (await readFile(join(directory, "actions.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { action: string; args: string[] });
+    }
+
+    function writeActions(calls: Awaited<ReturnType<typeof readCalls>>) {
+      return calls
+        .map(({ action }) => action)
+        .filter((action) => /^(create|upload|publish|delete)-/.test(action));
+    }
+
+    async function setupExistingTag(release?: ProbeRelease) {
+      await git("remote", "set-url", "origin", remote);
+      await git("--git-dir", remote, "update-ref", tagRef, targets.candidate);
+      await resetReleases(release);
+    }
+
+    it.each([
+      { fault: "first-upload-503", uploadedBeforeFailure: 0, status: 503, starter: false },
+      { fault: "partial-upload-503", uploadedBeforeFailure: 1, status: 503, starter: false },
+      {
+        fault: "first-upload-502-with-starter",
+        uploadedBeforeFailure: 0,
+        status: 502,
+        starter: true
+      }
+    ])("keeps the same private Release through $fault and publishes once after retry", async ({
+      fault,
+      uploadedBeforeFailure,
+      status,
+      starter
+    }) => {
+      await setupExistingTag();
+
+      const first = await runPublish(fault);
+      expect(first.code).toBe(1);
+      expect(first.stderr).toContain(`HTTP ${status}`);
+      const draft = await currentRelease();
+      expect(draft.draft, JSON.stringify(draft)).toBe(true);
+      expect(draft.publicationCount).toBe(0);
+      const completed = draft.assets.filter(({ state }) => state === "uploaded");
+      expect(completed).toHaveLength(uploadedBeforeFailure);
+      expect(draft.assets).toHaveLength(uploadedBeforeFailure + Number(starter));
+      const failureCalls = (await readCalls()).length;
+
+      const retry = await runPublish();
+      expect(retry.code, retry.stderr).toBe(0);
+      const published = await currentRelease();
+      expect(published.id).toBe(draft.id);
+      expect(published.draft).toBe(false);
+      expect(published.publicationCount).toBe(1);
+      expect(published.assets.map(({ name }) => name).sort()).toEqual(Object.keys(fixtureAssets));
+      for (const asset of completed) {
+        expect(published.assets.find(({ name }) => name === asset.name)).toEqual(asset);
+      }
+      const writes = writeActions((await readCalls()).slice(failureCalls));
+      expect(writes).toEqual([
+        ...(starter ? ["delete-asset"] : []),
+        ...Array(Object.keys(fixtureAssets).length - uploadedBeforeFailure).fill("upload-release"),
+        "publish-release"
+      ]);
+
+      const retryCalls = (await readCalls()).length;
+      const publicRerun = await runPublish();
+      expect(publicRerun.code, publicRerun.stderr).toBe(0);
+      expect(writeActions((await readCalls()).slice(retryCalls))).toEqual([]);
+      expect(await currentRelease()).toEqual(published);
+    }, 30_000);
+
+    it.each([
+      { fault: "missing-after-upload", error: "is missing assets: fixture.zip" },
+      { fault: "omit-digest-after-upload", error: "fixture.zip does not match" },
+      { fault: "move-after-upload", error: "resolves to" },
+      { fault: "replace-after-upload", error: "changed before publication" }
+    ])("keeps the draft private when $fault", async ({ fault, error }) => {
+      await setupExistingTag();
+
+      const result = await runPublish(fault);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(error);
+      expect(await currentRelease()).toMatchObject({ draft: true, publicationCount: 0 });
+      expect(writeActions(await readCalls())).not.toContain("publish-release");
+    });
+
+    it.each([
+      "missing digest",
+      "missing verified artifact"
+    ])("refuses to write with a %s", async (fault) => {
+      await setupExistingTag();
+      const assetPath = join(checkout, "desktop-artifacts/fixture.zip");
+      const temporarilyMissingPath = join(directory, "fixture.zip");
+      if (fault === "missing verified artifact") {
+        await rename(assetPath, temporarilyMissingPath);
+      }
+
+      try {
+        const result = await runPublish(undefined, fault === "missing digest" ? "" : undefined);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain("do not match the verified asset digest");
+        expect(writeActions(await readCalls())).toEqual([]);
+      } finally {
+        if (fault === "missing verified artifact") {
+          await rename(temporarilyMissingPath, assetPath);
+        }
+      }
+    });
+
+    it("requires GitHub to confirm that the same Release is public", async () => {
+      await setupExistingTag();
+
+      const result = await runPublish("publish-unconfirmed");
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("GitHub did not confirm publication");
+      expect(await currentRelease()).toMatchObject({ draft: true, publicationCount: 0 });
+    });
+
+    it("fails without writes for an incomplete pre-existing public Release", async () => {
+      const release = { id: 42, tag_name: tag, draft: false, publicationCount: 1, assets: [] };
+      await setupExistingTag(release);
+
+      const result = await runPublish();
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("Published release");
+      expect(result.stderr).toContain("is missing assets");
+      expect(writeActions(await readCalls())).toEqual([]);
+      expect(await currentRelease()).toEqual(release);
+    });
+
+    it.each([
+      { name: "a wrong digest", remoteDigest: true, draft: true },
+      { name: "a missing digest", remoteDigest: false, draft: true },
+      { name: "a missing digest on a complete public Release", remoteDigest: false, draft: false }
+    ])("rejects same-size asset bytes with $name without writes", async ({
+      remoteDigest,
+      draft
+    }) => {
+      const [badAsset, matchingAsset] = Object.entries(fixtureAssets).map(
+        ([name, content], index) => {
+          const bytes = Buffer.from(content);
+          if (index === 0) bytes[0] ^= 1;
+          return {
+            id: 77 + index,
+            name,
+            state: "uploaded",
+            size: bytes.length,
+            digest:
+              index === 0 && !remoteDigest
+                ? null
+                : `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+            storedBytes: bytes.toString("hex")
+          };
+        }
+      );
+      expect(badAsset.size).toBe(Buffer.byteLength(fixtureAssets["fixture.exe"]));
+      expect(badAsset.storedBytes).not.toBe(
+        Buffer.from(fixtureAssets["fixture.exe"]).toString("hex")
+      );
+      const release = {
+        id: 42,
+        tag_name: tag,
+        draft,
+        publicationCount: Number(!draft),
+        assets: draft ? [badAsset] : [badAsset, matchingAsset]
+      };
+      await setupExistingTag(release);
+
+      const result = await runPublish();
+      expect({
+        code: result.code,
+        release: await currentRelease(),
+        writes: writeActions(await readCalls())
+      }).toEqual({ code: 1, release, writes: [] });
+      expect(result.stderr).toContain("fixture.exe does not match the verified local file");
+    });
+
+    it.each([
+      { phase: "the asset list", fault: "publish-during-asset-list", starter: false, writes: [] },
+      { phase: "the starter list", fault: "publish-during-asset-list", starter: true, writes: [] },
+      {
+        phase: "the first upload",
+        fault: "publish-after-first-asset",
+        starter: false,
+        writes: ["upload-release"]
+      }
+    ])("stops asset writes when the same Release turns public during $phase", async ({
+      fault,
+      starter,
+      writes
+    }) => {
+      const assets = starter
+        ? [{ id: 99, name: "fixture.exe", state: "starter", size: 0, digest: null }]
+        : [];
+      await setupExistingTag({ id: 42, tag_name: tag, draft: true, publicationCount: 0, assets });
+
+      const result = await runPublish(fault);
+      expect({
+        code: result.code,
+        release: await currentRelease(),
+        writes: writeActions(await readCalls())
+      }).toMatchObject({ code: 1, release: { id: 42, draft: false, publicationCount: 1 }, writes });
+      if (starter) expect((await currentRelease()).assets).toEqual(assets);
+      expect(result.stderr).toContain("changed before writing assets");
+    });
+
     it.each(cases)("$name", async (scenario) => {
       await git(
         "remote",
@@ -302,43 +590,19 @@ describe.skipIf(process.platform === "win32")(
       } else {
         await git("--git-dir", remote, "update-ref", "-d", tagRef);
       }
-      const logPath = join(directory, "actions.jsonl");
-      await writeFile(logPath, "");
-      await writeFile(
-        join(directory, "releases.json"),
-        JSON.stringify([
-          [{ id: 41, tag_name: "v1.2.2" }],
-          scenario.hasRelease ? [{ id: 42, tag_name: tag }] : []
-        ])
+      await resetReleases(
+        scenario.hasRelease
+          ? { id: 42, tag_name: tag, draft: true, publicationCount: 0, assets: [] }
+          : undefined
       );
 
-      const scripts = workflow.jobs.publish.steps.flatMap((step) => (step.run ? [step.run] : []));
-      expect(scripts.length).toBeGreaterThan(0);
-      const result = await exec(
-        "bash",
-        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", scripts.join("\n")],
-        {
-          cwd: checkout,
-          env: { ...env, RELEASE_PROBE_FAULT: scenario.fault },
-          timeout: 10_000
-        }
-      ).then(
-        ({ stderr }) => ({ code: 0, stderr }),
-        (error: { code: number; stderr: string }) => error
-      );
-      const calls = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { action: string; args: string[] });
+      const result = await runPublish(scenario.fault);
+      const calls = await readCalls();
       const actions = calls.map(({ action }) => action);
       const diagnostic = JSON.stringify({ result, calls, targets });
 
       expect(actions, diagnostic).not.toContain("unexpected-gh-command");
-      expect(
-        actions.filter((action) => /^(create|upload)-/.test(action)),
-        diagnostic
-      ).toEqual(scenario.writes);
+      expect(writeActions(calls), diagnostic).toEqual(scenario.writes);
       let position = -1;
       for (const action of scenario.order) {
         position = actions.indexOf(action, position + 1);
