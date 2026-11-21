@@ -143,6 +143,61 @@ describe("PlanGraph dependency deletion history", () => {
   });
 });
 
+async function projectWithFourCrossTaskEdges(recordOperation: boolean) {
+  const manifest = basicManifest({ includeSecondTask: true });
+  const { root, init } = await createTestWorkspace(manifest);
+  const project = await loadProjectGraph(root);
+  await writeProjectGraph(init.workspace, {
+    ...project.manifest,
+    canvases: [
+      ...project.manifest.canvases,
+      canonicalProjectCanvasNode({ id: "other", title: "Other canvas" })
+    ]
+  });
+  const other = await resolveProjectCanvasWorkspace(root, "other");
+  await writeJsonFile(other.manifestFile, manifest);
+  await writePromptFiles(other.packageDir, manifest);
+
+  const taskIds = ["T-001", "T-002"];
+  const original: ProjectCrossTaskEdge[] = taskIds.flatMap((from) =>
+    taskIds.map((to) => ({
+      from: { canvasId: "default", taskId: from },
+      to: { canvasId: "other", taskId: to },
+      type: "depends_on"
+    }))
+  );
+  const canvas = await resolveProjectCanvasWorkspace(root, "default");
+  let lastAdditionId: number | undefined;
+  for (const { from, to } of original) {
+    const added = await executePlanGraphCommand({
+      projectRoot: canvas,
+      command: { type: "addCrossTaskDependency", from, to },
+      recordOperation
+    });
+    if (!added.ok) throw new Error("Expected a valid cross-task dependency");
+    if (recordOperation) expect(added.operationId).toEqual(expect.any(Number));
+    lastAdditionId = added.operationId;
+  }
+  return { root, canvas, original, lastAdditionId, graphPath: projectGraphPath(project.workspace) };
+}
+
+async function inspectProjectDependencyHistory(workspace: ProjectWorkspace, operationId: number) {
+  const { log, indexPath } = await createSqlitePlanGraphStore({ projectRoot: workspace });
+  const project = await loadProjectGraph(workspace.rootPath);
+  const db = await openDatabase(indexPath);
+  try {
+    return {
+      edges: project.manifest.crossTaskEdges,
+      bytes: await readFile(projectGraphPath(project.workspace)),
+      undo: await log.latestUndoable(),
+      redo: await log.latestRedoable(),
+      row: db.prepare("SELECT * FROM operation_log WHERE id = ?").get(operationId)
+    };
+  } finally {
+    db.close();
+  }
+}
+
 describe("project cross-task dependency deletion history", () => {
   it.each([
     "verified target",
@@ -150,39 +205,7 @@ describe("project cross-task dependency deletion history", () => {
     "explicit empty target",
     "mismatched target for an unchanged graph"
   ])("requires the recorded undo target for %s", async (scenario) => {
-    const manifest = basicManifest({ includeSecondTask: true });
-    const { root, init } = await createTestWorkspace(manifest);
-    const project = await loadProjectGraph(root);
-    await writeProjectGraph(init.workspace, {
-      ...project.manifest,
-      canvases: [
-        ...project.manifest.canvases,
-        canonicalProjectCanvasNode({ id: "other", title: "Other canvas" })
-      ]
-    });
-    const other = await resolveProjectCanvasWorkspace(root, "other");
-    await writeJsonFile(other.manifestFile, manifest);
-    await writePromptFiles(other.packageDir, manifest);
-
-    const taskIds = ["T-001", "T-002"];
-    const original: ProjectCrossTaskEdge[] = taskIds.flatMap((from) =>
-      taskIds.map((to) => ({
-        from: { canvasId: "default", taskId: from },
-        to: { canvasId: "other", taskId: to },
-        type: "depends_on"
-      }))
-    );
-    const canvas = await resolveProjectCanvasWorkspace(root, "default");
-    for (const { from, to } of original) {
-      await expect(
-        executePlanGraphCommand({
-          projectRoot: canvas,
-          command: { type: "addCrossTaskDependency", from, to }
-        })
-      ).resolves.toMatchObject({ ok: true, operationId: expect.any(Number) });
-    }
-
-    const graphPath = projectGraphPath(project.workspace);
+    const { root, canvas, original, graphPath } = await projectWithFourCrossTaskEdges(true);
     const originalBytes = await readFile(graphPath);
     const { from, to } = original[0];
     const removal = await executePlanGraphCommand({
@@ -194,21 +217,8 @@ describe("project cross-task dependency deletion history", () => {
     const removalId = removal.operationId;
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
 
-    const inspect = async (workspace: ProjectWorkspace) => {
-      const { log } = await createSqlitePlanGraphStore({ projectRoot: workspace });
-      const db = await openDatabase(indexPath);
-      try {
-        return {
-          edges: (await loadProjectGraph(root)).manifest.crossTaskEdges,
-          bytes: await readFile(graphPath),
-          undo: await log.latestUndoable(),
-          redo: await log.latestRedoable(),
-          row: db.prepare("SELECT * FROM operation_log WHERE id = ?").get(removalId)
-        };
-      } finally {
-        db.close();
-      }
-    };
+    const inspect = (workspace: ProjectWorkspace) =>
+      inspectProjectDependencyHistory(workspace, removalId);
     const deleted = await inspect(canvas);
     expect(deleted.edges).toEqual(original.slice(1));
     expect(deleted.undo).toMatchObject({ id: removalId, graphVersionAfter: removal.graphVersion });
@@ -274,6 +284,132 @@ describe("project cross-task dependency deletion history", () => {
     };
     await assertRefused(canvas);
     await assertRefused(await resolveProjectCanvasWorkspace(root, "default"));
+  });
+
+  it.each([
+    { cursors: "only a redo cursor", recordAdditions: false },
+    { cursors: "both undo and redo cursors", recordAdditions: true }
+  ])("requires the recorded redo target with $cursors", async ({ recordAdditions }) => {
+    const { root, canvas, original, lastAdditionId, graphPath } =
+      await projectWithFourCrossTaskEdges(recordAdditions);
+    const originalBytes = await readFile(graphPath);
+    const { from, to } = original[0];
+    const removal = await executePlanGraphCommand({
+      projectRoot: canvas,
+      command: { type: "removeCrossTaskDependency", from, to }
+    });
+    if (!removal.ok || removal.operationId === undefined)
+      throw new Error("Expected deletion history");
+    const removalId = removal.operationId;
+    const deleted = await inspectProjectDependencyHistory(canvas, removalId);
+    expect(deleted.edges).toEqual(original.slice(1));
+    expect(deleted.undo?.id).toBe(removalId);
+    expect(deleted.redo).toBeNull();
+    expect(deleted.row?.undone_at).toBeNull();
+    await expect(undoPlanGraphCommand({ projectRoot: canvas })).resolves.toMatchObject({
+      ok: true
+    });
+
+    const restored = await inspectProjectDependencyHistory(canvas, removalId);
+    expect(restored.bytes).toEqual(originalBytes);
+    expect(restored.edges).toEqual(original);
+    expect(restored.undo?.id).toBe(lastAdditionId);
+    expect(restored.redo).toMatchObject({ id: removalId, graphVersionAfter: removal.graphVersion });
+    expect(restored.row?.undone_at).toEqual(expect.any(String));
+    const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const setRedoTarget = async (version: string) => {
+      const db = await openDatabase(indexPath);
+      try {
+        db.prepare("UPDATE operation_log SET graph_version_after = ? WHERE id = ?").run(
+          version,
+          removalId
+        );
+      } finally {
+        db.close();
+      }
+    };
+    const wrongTarget = `pgg-${"9".repeat(64)}`;
+    expect(wrongTarget).not.toBe(removal.graphVersion);
+    await setRedoTarget(wrongTarget);
+    const before = await inspectProjectDependencyHistory(canvas, removalId);
+    expect(before).toEqual({
+      ...restored,
+      redo: { ...restored.redo, graphVersionAfter: wrongTarget },
+      row: { ...restored.row, graph_version_after: wrongTarget }
+    });
+
+    const assertRefused = async (workspace: ProjectWorkspace) => {
+      await expect(redoPlanGraphCommand({ projectRoot: workspace })).resolves.toMatchObject({
+        ok: false,
+        graphVersion: restored.redo?.graphVersionBefore,
+        changedPaths: [],
+        diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+      });
+      expect(await inspectProjectDependencyHistory(workspace, removalId)).toEqual(before);
+    };
+    await assertRefused(canvas);
+    const reopened = await resolveProjectCanvasWorkspace(root, "default");
+    await assertRefused(reopened);
+
+    await setRedoTarget(removal.graphVersion);
+    await expect(redoPlanGraphCommand({ projectRoot: reopened })).resolves.toMatchObject({
+      ok: true,
+      graphVersion: removal.graphVersion
+    });
+    expect(await inspectProjectDependencyHistory(reopened, removalId)).toEqual(deleted);
+  });
+
+  it.each([
+    true,
+    false
+  ])("requires a matching redo target for an unchanged graph (match: %s)", async (matches) => {
+    const { canvas, original } = await projectWithFourCrossTaskEdges(false);
+    const { from, to } = original[0];
+    const unchanged = await executePlanGraphCommand({
+      projectRoot: canvas,
+      command: { type: "addCrossTaskDependency", from, to }
+    });
+    if (!unchanged.ok) throw new Error("Expected an unchanged graph");
+    expect(unchanged.changedPaths).toEqual([]);
+    const { log } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const id = await log.append({
+      workspaceRef: unchanged.workspaceRef,
+      graphVersionBefore: unchanged.graphVersion,
+      graphVersionAfter: matches ? unchanged.graphVersion : `pgg-${"9".repeat(64)}`,
+      command: unchanged.command,
+      inverse: unchanged.inverse,
+      affected: unchanged.affected
+    });
+    await log.markUndone(id);
+    const before = await inspectProjectDependencyHistory(canvas, id);
+    expect(before.edges).toEqual(original);
+    expect(before.undo).toBeNull();
+    expect(before.redo?.id).toBe(id);
+    expect(before.row?.undone_at).toEqual(expect.any(String));
+
+    const result = await redoPlanGraphCommand({ projectRoot: canvas });
+    const after = await inspectProjectDependencyHistory(canvas, id);
+    if (!matches) {
+      expect(result).toMatchObject({
+        ok: false,
+        graphVersion: unchanged.graphVersion,
+        changedPaths: [],
+        diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+      });
+      expect(after).toEqual(before);
+      return;
+    }
+    expect(result).toMatchObject({
+      ok: true,
+      graphVersion: unchanged.graphVersion,
+      changedPaths: []
+    });
+    expect(after).toEqual({
+      ...before,
+      undo: { ...before.redo, undoneAt: null },
+      redo: null,
+      row: { ...before.row, undone_at: null }
+    });
   });
 });
 

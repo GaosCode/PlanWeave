@@ -33,10 +33,11 @@ import { prepareProjectGraphHistoryCleanup } from "./projectGraphHistory.js";
 import type { PlanGraphCommandDependencies, ProjectGraphHistoryChange } from "./ports.js";
 
 export type ProjectGraphHistoryReplay = {
+  direction: "undo" | "redo";
   expectedVersion: string;
-  undoTargetVersion?: string;
+  targetVersion: string;
   edgeRestoreIndex?: number;
-  recovery?: { targetVersion: string; changes: ProjectGraphHistoryChange[] };
+  recoveryChanges?: ProjectGraphHistoryChange[];
 };
 
 type ExecuteProjectGraphCommandOptions = {
@@ -212,22 +213,33 @@ async function executeProjectGraphCommandLocked(
       : undefined;
   const inverse = inverseForProjectGraphCommand(command);
   const next = nextProjectGraphManifest(loaded.manifest, command);
-  const recovery = historyReplay?.recovery;
-  const undoTargetVersion = historyReplay?.undoTargetVersion;
+  const recoveryChanges = historyReplay?.recoveryChanges;
   const edgeRestoreIndex = historyReplay?.edgeRestoreIndex;
   if (
+    historyReplay?.direction === "redo" &&
     edgeRestoreIndex !== undefined &&
-    undoTargetVersion === undefined &&
     edgeRestoreIndex !== next.edgeRestoreIndex
   ) {
     return failStaleHistory();
   }
+  const manifest =
+    next.changed && historyReplay?.direction === "undo"
+      ? previousProjectGraphManifest(
+          loaded.manifest,
+          command,
+          historyReplay.targetVersion,
+          edgeRestoreIndex
+        )
+      : next.manifest;
+  if (!manifest) return failStaleHistory();
+  const afterVersion = next.changed ? projectGraphVersion(manifest) : beforeVersion;
+  if (historyReplay && afterVersion !== historyReplay.targetVersion) return failStaleHistory();
+
   if (!next.changed) {
     if (
-      recovery ||
+      recoveryChanges ||
       edgeRestoreIndex !== undefined ||
-      (historyReplay && removedSameCanvasEdge) ||
-      (undoTargetVersion !== undefined && undoTargetVersion !== beforeVersion)
+      (historyReplay && removedSameCanvasEdge)
     ) {
       return failStaleHistory();
     }
@@ -251,13 +263,6 @@ async function executeProjectGraphCommandLocked(
     };
   }
 
-  const manifest =
-    undoTargetVersion === undefined
-      ? next.manifest
-      : previousProjectGraphManifest(loaded.manifest, command, undoTargetVersion, edgeRestoreIndex);
-  if (!manifest) return failStaleHistory();
-  const afterVersion = projectGraphVersion(manifest);
-  if (recovery && afterVersion !== recovery.targetVersion) return failStaleHistory();
   const compiled = await compileProjectGraph({
     workspace: loaded.workspace,
     manifest,
@@ -279,10 +284,10 @@ async function executeProjectGraphCommandLocked(
 
   const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
   await store.log.settleProjectGraphCleanup();
-  if (recovery) {
+  if (recoveryChanges) {
     await store.log.stageProjectGraphCleanup({
       graphVersionAfter: afterVersion,
-      changes: recovery.changes
+      changes: recoveryChanges
     });
   } else if (removedSameCanvasEdge) {
     const changes = await prepareProjectGraphHistoryCleanup(
@@ -299,7 +304,7 @@ async function executeProjectGraphCommandLocked(
     }
   }
   await writeProjectGraph(loaded.workspace, manifest);
-  if (recovery || removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
+  if (recoveryChanges || removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
   const affected = commandAffectedRefs(options.command);
   const result: AppliedPlanGraphCommand = {
     ok: true,

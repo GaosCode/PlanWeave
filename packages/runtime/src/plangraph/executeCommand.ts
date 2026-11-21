@@ -645,11 +645,10 @@ async function replayPlanGraphHistory(
       entry.workspaceRef,
       undo ? entry.command : undefined,
       {
-        undoTargetVersion: undo ? entry.graphVersionBefore : undefined,
+        direction,
+        targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter,
         edgeRestoreIndex: entry.edgeRestoreIndex,
-        recovery: changes
-          ? { changes, targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter }
-          : undefined
+        recoveryChanges: changes
       }
     );
 
