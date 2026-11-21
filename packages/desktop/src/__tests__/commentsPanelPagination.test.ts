@@ -149,14 +149,24 @@ async function failMembers(f: Awaited<ReturnType<typeof panel>>) {
 
 describe("comments recovery page coverage", () => {
   it.each([
-    20, 21, 52
-  ])("recovers %i ordered comments with one shared request and a correct next page", async (count) => {
+    { count: 20, membersFailed: true },
+    { count: 21, membersFailed: true },
+    { count: 52, membersFailed: true },
+    { count: 52, membersFailed: false }
+  ])("refreshes $count ordered comments with one shared request and a correct next page (members failed=$membersFailed)", async ({
+    count,
+    membersFailed
+  }) => {
     const f = await panel(pageSize * 2 + 2);
     await loadPages(f, 2);
-    await failMembers(f);
+    if (membersFailed) await failMembers(f);
+    f.listComments.mockClear();
+    const members = vi.mocked(f.api.listCollaborationMembers);
+    members.mockClear();
     const next = records(count);
     f.setRecords([...next].reverse());
     await act(async () => f.result.current.refresh());
+    expect(members).toHaveBeenCalledTimes(membersFailed ? 1 : 0);
     expect(f.listComments).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         operationScope: scopedProjectFixture({ profileId: "profile-1", projectId: "project-1" })
@@ -727,15 +737,22 @@ describe("comments panel paginated revalidation", () => {
     act(() => {
       reading = f.result.current[operation]();
     });
-    await waitFor(() => expect(f.reads()).toHaveLength(1));
+    const pendingLimit = operation === "refresh" ? 50 : pageSize;
+    await waitFor(() =>
+      expect(f.listComments).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ limit: pendingLimit })
+      )
+    );
 
     const next = records(pageSize * 2 + 2);
     next[0] = { ...next[0]!, body: "caught-up comment", revision: 2 };
     f.setRecords(next);
     const current = deferred<CommentListPage>();
-    f.listComments.mockImplementation(async (query: Query) =>
-      query.limit === pageSize && !query.cursor ? current.promise : f.readPage(query)
-    );
+    f.listComments
+      .mockImplementationOnce(async (query: Query) => f.readPage(query))
+      .mockImplementation(async (query: Query) =>
+        query.limit === pendingLimit && !query.cursor ? current.promise : f.readPage(query)
+      );
     await act(async () => {
       f.emitObserver({
         ...exampleObserverCatchupRequired,
@@ -760,12 +777,14 @@ describe("comments panel paginated revalidation", () => {
         });
       }
     });
-    await waitFor(() => expect(f.reads()).toHaveLength(2));
+    await waitFor(() => expect(f.listComments).toHaveBeenCalledTimes(3));
     expect(f.result.current.loading).toBe(true);
     expect(f.result.current.rows[0]?.body).toBe("body-1");
     expect(f.result.current.actionError).toBeNull();
     await act(async () => {
-      current.resolve(f.readPage({ workItem: taskItem, limit: pageSize, includeTombstoned: true }));
+      current.resolve(
+        f.readPage({ workItem: taskItem, limit: pendingLimit, includeTombstoned: true })
+      );
       await reading;
     });
     expect(f.result.current.rows).toHaveLength(pageSize * expectedDepth);

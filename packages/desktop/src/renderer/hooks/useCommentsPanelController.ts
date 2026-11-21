@@ -397,6 +397,7 @@ export function useCommentsPanelController(
       !sessionConnected ||
       !isCurrentScope() ||
       !session ||
+      !controller ||
       !workKey ||
       !workItem ||
       !operationScope
@@ -404,31 +405,28 @@ export function useCommentsPanelController(
       return Promise.resolve();
     if (refreshRef.current?.session === session) return refreshRef.current.completion;
 
-    const current = controller?.getSnapshot();
-    if (current?.syncPhase === "auth_expired" || current?.syncPhase === "forbidden")
+    const current = controller.getSnapshot();
+    if (current.syncPhase === "auth_expired" || current.syncPhase === "forbidden")
       return Promise.resolve();
 
-    const recoveryController =
-      current?.lastError?.retryable &&
+    const needsRecovery =
+      current.lastError?.retryable === true &&
       (current.syncPhase === "error" ||
         current.syncPhase === "disconnected" ||
         current.syncPhase === "reconnecting" ||
-        current.syncPhase === "loading")
-        ? controller
-        : null;
+        current.syncPhase === "loading");
     const generation = generationRef.current;
     const isCurrentPanel = () =>
       isCurrentScope() && generation === generationRef.current && paginationRef.current === session;
-    const isCurrentRead = controller?.captureReadScope(operationScope);
-    const isCurrent = () => isCurrentPanel() && (isCurrentRead?.() ?? true);
+    const isCurrentRead = controller.captureReadScope(operationScope);
+    const isCurrent = () => isCurrentPanel() && isCurrentRead();
     if (!isCurrent()) return Promise.resolve();
-    const pending = { scope: scopeToken, recovering: recoveryController !== null };
+    const pending = { scope: scopeToken, recovering: needsRecovery };
     setRefreshState(pending);
     setActionError(null);
     const releaseInvalidation = () => {
       flight.deferInvalidation = false;
-      if (!controller || !isCurrentPanel() || !controller.captureReadScope(operationScope)())
-        return;
+      if (!isCurrentPanel() || !controller.captureReadScope(operationScope)()) return;
       const version = controller.getSnapshot().commentInvalidationVersionByWorkItem[workKey];
       if (version !== undefined) return session.invalidate(version);
     };
@@ -436,8 +434,8 @@ export function useCommentsPanelController(
       let refreshError: string | null = null;
       try {
         if (!isCurrent()) return;
-        if (recoveryController) {
-          const result = await recoveryController.refreshAuthoritative({
+        if (needsRecovery) {
+          const result = await controller.refreshAuthoritative({
             reason: "comments_panel_recovery",
             deferTrackedCommentKey: workKey
           });
@@ -446,7 +444,7 @@ export function useCommentsPanelController(
             refreshError = collaborationErrorMessage(result.error);
             return;
           }
-          const refreshed = recoveryController.getSnapshot();
+          const refreshed = controller.getSnapshot();
           if (result.status !== "applied" || refreshed.syncPhase !== "ready") {
             refreshError = refreshed.lastError
               ? collaborationErrorMessage(refreshed.lastError)
@@ -454,22 +452,18 @@ export function useCommentsPanelController(
             return;
           }
         }
-        const page = session.refresh(
-          recoveryController
-            ? async () => {
-                const result = await recoveryController.trackWorkItemComments(
-                  workItem,
-                  COMMENT_LIST_PAGE_DEFAULT
-                );
-                return (
-                  result && {
-                    page: takeCommentPage(result.page, COMMENT_LIST_PAGE_DEFAULT),
-                    coveredVersion: result.coveredVersion
-                  }
-                );
-              }
-            : undefined
-        );
+        const page = session.refresh(async () => {
+          const result = await controller.trackWorkItemComments(
+            workItem,
+            COMMENT_LIST_PAGE_DEFAULT
+          );
+          return (
+            result && {
+              page: takeCommentPage(result.page, COMMENT_LIST_PAGE_DEFAULT),
+              coveredVersion: result.coveredVersion
+            }
+          );
+        });
         void releaseInvalidation();
         await page;
       } catch (error) {

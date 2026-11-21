@@ -33,6 +33,10 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
     { from: 0, to: 1, scenario: "first refresh" },
     { from: 1, to: 0, scenario: "comment read retry" },
     { from: 0, to: 1, scenario: "comment read retry" },
+    { from: 1, to: 0, scenario: "list-only 503" },
+    { from: 0, to: 1, scenario: "list-only 503" },
+    { from: 1, to: 0, scenario: "healthy manual refresh" },
+    { from: 0, to: 1, scenario: "healthy manual refresh" },
     { from: 1, to: 1, scenario: "concurrent confirmation" },
     { from: 1, to: 0, scenario: "observer page covers recovery" },
     { from: 1, to: 1, scenario: "later invalidation needs recovery" }
@@ -116,12 +120,39 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
         httpStatus: 503,
         retryable: true
       };
-      members.mockRejectedValueOnce(unavailable);
-      await act(async () => {
-        await shared.controller.refreshAuthoritative();
-      });
-      expect(shared.controller.getSnapshot().syncPhase).toBe("error");
+      const listOnlyFailure = scenario === "list-only 503";
+      const readySession = listOnlyFailure || scenario === "healthy manual refresh";
+      const composer = screen.getByTestId("comments-body-input");
+      const draft = "Draft during comment refresh";
+      if (readySession) {
+        fireEvent.change(composer, { target: { value: draft } });
+      } else {
+        members.mockRejectedValueOnce(unavailable);
+        await act(async () => {
+          await shared.controller.refreshAuthoritative();
+        });
+        expect(shared.controller.getSnapshot().syncPhase).toBe("error");
+      }
       members.mockClear();
+      vi.mocked(fixture.api.listCollaborationAssignments).mockClear();
+      vi.mocked(fixture.api.listCollaborationActivity).mockClear();
+      if (listOnlyFailure) {
+        fixture.listComments.mockClear().mockRejectedValueOnce({
+          ...unavailable,
+          code: "comments_unavailable",
+          message: "Comments unavailable"
+        });
+        await act(async () => fireEvent.click(screen.getByTestId("comments-refresh")));
+        expect(fixture.listComments).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("comments-error").textContent).toContain("comments_unavailable");
+        expect(panelCount()).toBe(from);
+        expect(badgeCount()).toBe(from);
+      }
+      if (readySession) {
+        expect(shared.controller.getSnapshot().syncPhase).toBe("ready");
+        expect((await fixture.api.getCollaborationStatus()).session.phase).toBe("connected");
+        expect(screen.getByDisplayValue(draft)).toBe(composer);
+      }
       const currentComment = commentProjection("comment-2", "After recovery");
       const currentPage = { items: to ? [currentComment] : [], nextCursor: null };
       fixture.listComments.mockClear().mockResolvedValue(currentPage);
@@ -209,12 +240,19 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
         });
       }
       expect(shared.controller.getSnapshot().syncPhase).toBe("ready");
-      expect(members).toHaveBeenCalledTimes(laterInvalidation ? 2 : 1);
+      expect(members).toHaveBeenCalledTimes(readySession ? 0 : laterInvalidation ? 2 : 1);
       expect(panelCount()).toBe(to);
       if (to)
         expect(screen.getByTestId("comments-item-body").textContent).toBe(currentComment.body);
       expect(badgeCount()).toBe(to);
       expect(screen.queryByRole("alert")).toBeNull();
+      if (readySession) {
+        expect((await fixture.api.getCollaborationStatus()).session.phase).toBe("connected");
+        expect(screen.getByDisplayValue(draft)).toBe(composer);
+        expect(fixture.api.listCollaborationAssignments).not.toHaveBeenCalled();
+        expect(fixture.api.listCollaborationActivity).not.toHaveBeenCalled();
+        expect(shared.controller.getSnapshot().observerCursor).toBe(0);
+      }
       const expectedReads = laterInvalidation ? 4 : oldPage ? 2 : 1;
       expect(fixture.listComments.mock.calls).toEqual(
         Array.from({ length: expectedReads }, () => [
@@ -225,7 +263,7 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
         fixture.listComments.mockClear();
         await act(async () => fireEvent.click(screen.getByTestId("comments-refresh")));
         expect(fixture.listComments).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ operationScope: scope, workItem: taskItem, limit: 20 })
+          expect.objectContaining({ operationScope: scope, workItem: taskItem, limit: 50 })
         );
         expect(members).toHaveBeenCalledTimes(1);
       }
