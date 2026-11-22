@@ -221,7 +221,7 @@ describe("comments recovery page coverage", () => {
     const recovering = controller.trackWorkItemComments(taskItem, pageSize);
     await controller.trackWorkItemComments(taskItem);
     late.resolve({ items: [], nextCursor: null });
-    expect(await recovering).toEqual(page);
+    expect((await recovering)?.page).toEqual(page?.page);
     expect(listComments.mock.calls.map(([query]) => query.limit)).toEqual([
       pageSize,
       5,

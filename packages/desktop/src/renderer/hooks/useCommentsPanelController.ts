@@ -278,6 +278,9 @@ export function useCommentsPanelController(
     const session = new CommentPaginationSession({
       initialVersion: invalidationVersion ?? 0,
       captureReadScope,
+      captureCommentCountRead: () => controller.captureCommentCountRead(workItem, operationScope),
+      captureCommentMembershipRead: () =>
+        controller.captureCommentMembershipRead(workItem, operationScope),
       listPage: (cursor) =>
         api.listCollaborationComments({
           operationScope,
@@ -459,8 +462,8 @@ export function useCommentsPanelController(
           );
           return (
             result && {
-              page: takeCommentPage(result.page, COMMENT_LIST_PAGE_DEFAULT),
-              coveredVersion: result.coveredVersion
+              ...result,
+              page: takeCommentPage(result.page, COMMENT_LIST_PAGE_DEFAULT)
             }
           );
         });

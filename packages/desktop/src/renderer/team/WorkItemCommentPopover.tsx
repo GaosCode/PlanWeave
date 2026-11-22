@@ -3,13 +3,14 @@ import { MessageSquareIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { commentActionLabel } from "../collaboration/commentViewModels";
 import { useCommentPopoverDismissal } from "../hooks/useCommentPopoverDismissal";
 import type { createTranslator } from "../i18n";
 import { WorkItemCollaborationPanel } from "./WorkItemCollaborationPanel";
 
 type WorkItemCommentPopoverProps = {
   workItem: WorkItemRef;
-  commentCount: number;
+  commentCount: number | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   t: ReturnType<typeof createTranslator>;
@@ -25,10 +26,8 @@ export function WorkItemCommentPopover({
   className
 }: WorkItemCommentPopoverProps) {
   const { triggerRef, contentRef } = useCommentPopoverDismissal(open, onOpenChange);
-  const label =
-    commentCount > 0
-      ? t("commentsViewCount").replace("{count}", String(commentCount))
-      : t("commentsAdd");
+  const label = commentActionLabel(commentCount, t);
+  const showCount = commentCount !== null && commentCount > 0;
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -40,7 +39,7 @@ export function WorkItemCommentPopover({
           variant="ghost"
           className={cn(
             "nodrag nowheel relative text-muted-foreground hover:text-foreground",
-            commentCount > 0 && "text-blue-600 dark:text-blue-400",
+            showCount && "text-blue-600 dark:text-blue-400",
             className
           )}
           aria-label={label}
@@ -51,12 +50,12 @@ export function WorkItemCommentPopover({
           onDoubleClick={(event) => event.stopPropagation()}
         >
           <MessageSquareIcon data-icon="inline-start" />
-          {commentCount > 0 ? (
+          {showCount ? (
             <span
               className="absolute -right-1 -top-1 min-w-4 rounded-full bg-blue-600 px-1 text-center text-[9px] font-semibold leading-4 text-white"
               data-testid="work-item-comments-count"
             >
-              {commentCount > 99 ? "99+" : commentCount}
+              {commentCount}
             </span>
           ) : null}
         </Button>

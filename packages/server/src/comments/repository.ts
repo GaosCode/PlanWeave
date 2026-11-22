@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { commentVisibleTotalSchema } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { workspaceIdSchema } from "@planweave-ai/collaboration-protocol/core/primitives";
 import {
   actorRefSchema,
@@ -296,6 +297,31 @@ export class CommentRepository {
         limit
       ) as CommentRow[];
     return rows.map(toRecord);
+  }
+
+  listByWorkItemWithVisibleTotal(input: Parameters<CommentRepository["listByWorkItem"]>[0]): {
+    rows: CommentRecord[];
+    visibleTotal: number;
+  } {
+    const projectId = humanProjectIdSchema.parse(input.projectId);
+    const parts = workItemKeyParts(input.workItem);
+    this.database.exec("SAVEPOINT comment_list_snapshot");
+    try {
+      const rows = this.listByWorkItem(input);
+      const count = this.database
+        .prepare(
+          `SELECT COUNT(*) AS total FROM comments
+           WHERE workspace_id=? AND project_id=? AND canvas_id=? AND work_item_kind=? AND work_item_key=?
+             AND tombstoned_at IS NULL`
+        )
+        .get(this.workspaceId, projectId, parts.canvasId, parts.workItemKind, parts.workItemKey);
+      const visibleTotal = commentVisibleTotalSchema.parse(count?.total);
+      this.database.exec("RELEASE comment_list_snapshot");
+      return { rows, visibleTotal };
+    } catch (error) {
+      this.database.exec("ROLLBACK TO comment_list_snapshot; RELEASE comment_list_snapshot");
+      throw error;
+    }
   }
 
   /** Allocate a new branded comment id. */

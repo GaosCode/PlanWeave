@@ -11,6 +11,13 @@ import {
 } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { type WorkItemRef } from "@planweave-ai/collaboration-protocol/core/primitives";
 import type { CollaborationSyncPhase } from "../../shared/collaborationReadModels.js";
+import type { createTranslator } from "../i18n";
+
+export function commentActionLabel(count: number | null, t: ReturnType<typeof createTranslator>) {
+  if (count === null) return t("commentsView");
+  if (count === 0) return t("commentsAdd");
+  return t("commentsViewCount").replace("{count}", String(count));
+}
 
 export type CommentsPanelMode =
   | "disconnected"

@@ -33,6 +33,7 @@ import {
   PopoverTitle,
   PopoverTrigger
 } from "@/components/ui/popover";
+import { commentActionLabel } from "../collaboration/commentViewModels";
 import { AgentEndpointSelect } from "../collaboration/AgentEndpointSelect";
 import { isUnassignedAgentEndpointSelectionId } from "../collaboration/agentEndpointPreferences";
 import { Textarea } from "@/components/ui/textarea";
@@ -347,7 +348,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
                       commentUi
                         ? {
                             canvasId: commentUi.canvasId,
-                            commentCount: commentUi.blockCommentCounts[block.ref] ?? 0,
+                            commentCount: commentUi.blockCommentCounts[block.ref] ?? null,
                             t: commentUi.t
                           }
                         : null
@@ -375,11 +376,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
         {commentUi ? (
           <ContextMenuItem onSelect={() => setTaskCommentsOpen(true)}>
             <MessageSquareIcon data-icon="inline-start" />
-            {commentUi.taskCommentCount > 0
-              ? commentUi
-                  .t("commentsViewCount")
-                  .replace("{count}", String(commentUi.taskCommentCount))
-              : commentUi.t("commentsAdd")}
+            {commentActionLabel(commentUi.taskCommentCount, commentUi.t)}
           </ContextMenuItem>
         ) : null}
         <ContextMenuItem onSelect={() => onAgentPromptCopy(task.taskId)}>

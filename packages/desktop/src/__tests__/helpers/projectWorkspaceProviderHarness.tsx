@@ -25,7 +25,12 @@ import type { WorkspaceCanvasLocator } from "../../shared/canvasLocator";
 import { collaborationRemoteCanvasReplicaProjectionSchema } from "../../shared/canvasReplicaIpc";
 
 const stableSurface = vi.hoisted(() => ({
-  snapshot: { commentsByWorkItem: {}, commentInvalidationVersionByWorkItem: {}, mutationsById: {} },
+  snapshot: {
+    commentsByWorkItem: {},
+    visibleCommentCounts: {},
+    commentInvalidationVersionByWorkItem: {},
+    mutationsById: {}
+  },
   index: { byWorkItemKey: {}, syncPhase: "idle", surfaceActive: false },
   emptyMap: {},
   selectedEndpointId: () => "__custom",

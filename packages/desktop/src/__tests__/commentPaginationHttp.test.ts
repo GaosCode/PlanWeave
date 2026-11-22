@@ -3,11 +3,14 @@ import type { Server } from "node:http";
 import { z } from "zod";
 import { afterEach, expect, it } from "vitest";
 import {
+  COMMENT_VISIBLE_TOTAL_HEADER,
   commentDisplayProjectionSchema,
   commentListPageSchema,
   type CommentListCursor,
+  type CommentListWireQuery,
   type CommentDisplayProjection
 } from "@planweave-ai/collaboration-protocol/activity/comments";
+import { CollaborationClient } from "../main/collaboration/CollaborationClient";
 import type { DistributedServerComposition } from "../../../server/src/serverComposition";
 import { setupServerCompositionFixture } from "../../../server/src/__tests__/support/serverCompositionFixture";
 import {
@@ -41,7 +44,29 @@ it("revalidates raw pages using real Server ASC keysets and bounds exhausted tai
   expect(bootstrap.status).toBe(201);
   const { deviceToken } = z.object({ deviceToken: z.string() }).parse(await bootstrap.json());
   const headers = { Authorization: `Bearer ${deviceToken}`, "content-type": "application/json" };
-  const workItem = { kind: "task", canvasId: "default", taskId: "T-001" };
+  const workItem = { kind: "task", canvasId: "default", taskId: "T-001" } as const;
+  const client = new CollaborationClient({
+    profile: {
+      profileId: "comment-pagination",
+      displayName: "Comment pagination",
+      serverBaseUrl: fixture.origin,
+      projectId: fixture.projectId,
+      allowInsecureTransport: true,
+      endpoint: {
+        topology: "loopback_http",
+        serverOrigin: fixture.origin,
+        allowedClientOrigins: [fixture.origin],
+        tlsTrust: "not_applicable"
+      }
+    },
+    credential: { getDeviceToken: () => deviceToken }
+  });
+  const pageQuery: CommentListWireQuery = { workItem, limit: 2, includeTombstoned: true };
+  const firstUrl = `${base}/comments?${new URLSearchParams({
+    workItem: JSON.stringify(workItem),
+    limit: String(pageQuery.limit),
+    includeTombstoned: "true"
+  })}`;
   const create = async (body: string): Promise<CommentDisplayProjection> => {
     const response = await fetch(`${base}/comments`, {
       method: "POST",
@@ -57,17 +82,9 @@ it("revalidates raw pages using real Server ASC keysets and bounds exhausted tai
   const cursors: Array<CommentListCursor | undefined> = [];
   const session = new CommentPaginationSession({
     initialVersion: 0,
-    listPage: async (cursor) => {
+    listPage: (cursor) => {
       cursors.push(cursor);
-      const query = new URLSearchParams({
-        workItem: JSON.stringify(workItem),
-        limit: "2",
-        includeTombstoned: "true"
-      });
-      if (cursor) query.set("cursor", JSON.stringify(cursor));
-      const response = await fetch(`${base}/comments?${query}`, { headers });
-      expect(response.status).toBe(200);
-      return commentListPageSchema.parse(await response.json());
+      return client.listComments({ ...pageQuery, cursor });
     },
     onChange: (next) => {
       snapshot = next;
@@ -97,6 +114,25 @@ it("revalidates raw pages using real Server ASC keysets and bounds exhausted tai
       body: JSON.stringify({ expectedRevision: 1 })
     });
     expect(deleted.status).toBe(200);
+    const first = await client.listComments(pageQuery);
+    expect(first.items[0]).toMatchObject({ commentId: head.commentId, tombstoned: true });
+    expect(first.visibleTotal).toBe(6);
+    expect(
+      (await client.listComments({ ...pageQuery, includeTombstoned: false })).visibleTotal
+    ).toBe(6);
+    const cursor = first.nextCursor;
+    if (!cursor) throw new Error("Expected a continuation cursor");
+    const continuationUrl = `${firstUrl}&${new URLSearchParams({ cursor: JSON.stringify(cursor) })}`;
+    const optIn = await fetch(continuationUrl, {
+      headers: { ...headers, [COMMENT_VISIBLE_TOTAL_HEADER]: "1" }
+    });
+    expect(optIn.status).toBe(200);
+    expect(commentListPageSchema.parse(await optIn.json()).visibleTotal).toBe(6);
+    const next = await client.listComments({ ...pageQuery, cursor });
+    expect(next).not.toHaveProperty("visibleTotal");
+    const oldClient = await fetch(firstUrl, { headers });
+    expect(oldClient.status).toBe(200);
+    expect(await oldClient.json()).toEqual({ items: first.items, nextCursor: cursor });
     cursors.length = 0;
     await session.invalidate(1);
     expect(cursors).toHaveLength(4);
@@ -116,5 +152,6 @@ it("revalidates raw pages using real Server ASC keysets and bounds exhausted tai
     expect(snapshot.items).toHaveLength(12);
   } finally {
     session.dispose();
+    client.dispose();
   }
 });

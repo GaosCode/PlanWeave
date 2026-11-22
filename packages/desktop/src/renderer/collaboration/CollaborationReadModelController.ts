@@ -56,7 +56,11 @@ import {
 } from "./refreshArbitration.js";
 import { WorkAuthorityReadArbitrator } from "./workAuthorityReadArbitration.js";
 import { applyObserverRemoteRun, ingestActivityRemoteRun } from "./remoteRunProjection.js";
-import { TrackedCommentReads, type TrackedCommentPage } from "./trackedCommentReads.js";
+import {
+  TrackedCommentReads,
+  type CommentMutationKind,
+  type TrackedCommentPage
+} from "./trackedCommentReads.js";
 
 export type CollaborationReadBridgePort = Pick<
   PlanWeaveCollaborationApi,
@@ -219,6 +223,7 @@ export class CollaborationReadModelController {
       this.state.generation = this.nextGeneration(true);
       this.state.loadingKinds = new Map();
       this.state.comments = new Map();
+      this.state.visibleCommentCounts = new Map();
       this.state.trackedCommentWorkItems = new Map();
       this.state.commentInvalidationVersions = new Map();
       this.state.syncPhase = "loading";
@@ -246,6 +251,24 @@ export class CollaborationReadModelController {
     this.clear();
     this.disposed = true;
     this.listeners.clear();
+  }
+
+  captureCommentCountRead(workItem: WorkItemRef, scope: CollaborationOperationScope) {
+    return this.commentReads.captureCountRead({
+      state: this.state,
+      workItem,
+      sharedLimit: this.pageLimit,
+      isCurrent: this.captureReadScope(scope),
+      emit: () => this.emit()
+    });
+  }
+
+  captureCommentMembershipRead(workItem: WorkItemRef, scope: CollaborationOperationScope) {
+    return this.commentReads.captureMembershipRead(
+      this.state,
+      workItem,
+      this.captureReadScope(scope)
+    );
   }
 
   /** Track comments for a work item and load the authoritative page. */
@@ -424,12 +447,13 @@ export class CollaborationReadModelController {
     command: Omit<CollaborationCommentCreateInput, "operationScope">
   ): Promise<CommentDisplayProjection | null> {
     const operationApi = this.captureOperationApi();
+    const mutationStartedAt = this.commentReads.sequence;
     return this.runMutation({
       kind: "comment_create",
       workItem: command.workItem,
       execute: () => operationApi.createComment(command),
       onConfirmed: (projection) => {
-        this.upsertComment(projection);
+        this.upsertComment(projection, "comment_create", mutationStartedAt);
       }
     });
   }
@@ -438,12 +462,13 @@ export class CollaborationReadModelController {
     command: Omit<CollaborationCommentEditInput, "operationScope">
   ): Promise<CommentDisplayProjection | null> {
     const operationApi = this.captureOperationApi();
+    const mutationStartedAt = this.commentReads.sequence;
     return this.runMutation({
       kind: "comment_edit",
       expectedRevision: command.expectedRevision,
       execute: () => operationApi.editComment(command),
       onConfirmed: (projection) => {
-        this.upsertComment(projection);
+        this.upsertComment(projection, "comment_edit", mutationStartedAt);
       }
     });
   }
@@ -452,12 +477,13 @@ export class CollaborationReadModelController {
     command: Omit<CollaborationCommentTombstoneInput, "operationScope">
   ): Promise<CommentDisplayProjection | null> {
     const operationApi = this.captureOperationApi();
+    const mutationStartedAt = this.commentReads.sequence;
     return this.runMutation({
       kind: "comment_tombstone",
       expectedRevision: command.expectedRevision,
       execute: () => operationApi.tombstoneComment(command),
       onConfirmed: (projection) => {
-        this.upsertComment(projection);
+        this.upsertComment(projection, "comment_tombstone", mutationStartedAt);
       }
     });
   }
@@ -1035,10 +1061,15 @@ export class CollaborationReadModelController {
     this.state.syncPhase = syncPhaseAfterCollaborationBoundaryError(this.state.syncPhase, error);
   }
 
-  private upsertComment(projection: CommentDisplayProjection): void {
-    this.commentReads.recordMutation(projection.workItem);
+  private upsertComment(
+    projection: CommentDisplayProjection,
+    kind: CommentMutationKind,
+    mutationStartedAt: number
+  ): void {
+    const version = ++this.commentInvalidationSeq;
+    this.commentReads.recordMutation(this.state, projection, kind, mutationStartedAt, version);
     upsertCommentProjection(this.state.comments, this.state.trackedCommentWorkItems, projection);
-    this.invalidateComments(projection.workItem);
+    this.invalidateComments(projection.workItem, version);
   }
 
   private invalidateComments(workItem: WorkItemRef, version = ++this.commentInvalidationSeq): void {

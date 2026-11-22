@@ -829,20 +829,26 @@ export function ProjectWorkspaceProvider({
         : null,
     [collaborationSurface.assigneeIndex, activeCanvasId]
   );
+  const commentScope = collaborationSurface.status?.session.operationScope;
+  const hasCurrentCommentScope =
+    commentScope &&
+    catalogLocator?.projectId === commentScope.projectId &&
+    (canvasLocator?.kind !== "workspace" ||
+      catalogLocator.workspaceId ===
+        collaborationSurface.status?.workspaceConnection.workspaceId) &&
+    collaborationSurface.controller?.captureReadScope(commentScope)();
   const commentUi = useMemo(
     () =>
       activeCanvasId
         ? {
             canvasId: activeCanvasId,
-            countsByWorkItem: Object.fromEntries(
-              Object.entries(collaborationSurface.snapshot.commentsByWorkItem).map(
-                ([key, comments]) => [key, comments.filter((comment) => !comment.tombstoned).length]
-              )
-            ),
+            countsByWorkItem: hasCurrentCommentScope
+              ? collaborationSurface.snapshot.visibleCommentCounts
+              : {},
             t
           }
         : null,
-    [collaborationSurface.snapshot.commentsByWorkItem, activeCanvasId, t]
+    [collaborationSurface.snapshot.visibleCommentCounts, hasCurrentCommentScope, activeCanvasId, t]
   );
 
   useGraphFlowModel({

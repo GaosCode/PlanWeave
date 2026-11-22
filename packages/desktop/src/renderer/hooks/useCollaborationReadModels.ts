@@ -157,6 +157,7 @@ const IDLE_SNAPSHOT: CollaborationReadModelSnapshot = {
   assignmentsByWorkItem: {},
   workAuthorityByWorkItem: {},
   commentsByWorkItem: {},
+  visibleCommentCounts: {},
   commentInvalidationVersionByWorkItem: {},
   activity: [],
   remoteRunsByDispatchId: {},

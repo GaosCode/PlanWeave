@@ -3,7 +3,11 @@ import type {
   CommentListCursor,
   CommentListPage
 } from "@planweave-ai/collaboration-protocol/activity/comments";
-import type { TrackedCommentPage } from "./trackedCommentReads";
+import type {
+  ObserveCommentMembership,
+  PublishCommentCount,
+  TrackedCommentPage
+} from "./trackedCommentReads";
 
 export type CommentPaginationSnapshot = {
   items: CommentDisplayProjection[];
@@ -20,7 +24,7 @@ export function takeCommentPage(page: CommentListPage, limit: number): CommentLi
   if (page.items.length <= limit) return page;
   const items = page.items.slice(0, limit);
   const { createdAt, commentId } = items[items.length - 1]!;
-  return { items, nextCursor: { createdAt, commentId } };
+  return { ...page, items, nextCursor: { createdAt, commentId } };
 }
 
 function compareOrder(left: CommentDisplayProjection, right: CommentDisplayProjection): number {
@@ -33,6 +37,8 @@ function compareOrder(left: CommentDisplayProjection, right: CommentDisplayProje
 export class CommentPaginationSession {
   private snapshot = emptyCommentPaginationSnapshot();
   private rawItems: CommentDisplayProjection[] = [];
+  private publishCount: PublishCommentCount | undefined;
+  private visibleTotal: number | undefined;
   private readonly confirmed = new Map<string, CommentDisplayProjection>();
   private pageDepth = 0;
   private requestedDepth = 1;
@@ -50,6 +56,8 @@ export class CommentPaginationSession {
       initialVersion: number;
       listPage(cursor?: CommentListCursor): Promise<CommentListPage>;
       captureReadScope?(): () => boolean;
+      captureCommentCountRead?(): PublishCommentCount;
+      captureCommentMembershipRead?(): ObserveCommentMembership;
       onChange(snapshot: CommentPaginationSnapshot): void;
       onError(error: unknown): void;
       onRequestStart(): void;
@@ -99,6 +107,7 @@ export class CommentPaginationSession {
   dispose(): void {
     this.retired = true;
     this.readRefreshPage = undefined;
+    this.publishCount = undefined;
     this.generation += 1;
   }
 
@@ -144,27 +153,33 @@ export class CommentPaginationSession {
           let cursor: CommentListCursor | null;
           let depth: number;
           let coveredVersion = version;
+          let publishCount = this.publishCount;
+          let visibleTotal = this.visibleTotal;
           if (readRefreshPage) {
             const result = await readRefreshPage();
             if (!current() || !result || result.coveredVersion < this.dirtyVersion) continue;
-            ({ items, nextCursor: cursor } = result.page);
+            ({ items, nextCursor: cursor, visibleTotal } = result.page);
+            publishCount = result.publishCount;
             coveredVersion = result.coveredVersion;
             depth = 1;
             this.readRefreshPage = undefined;
           } else if (replace) {
+            publishCount = this.options.captureCommentCountRead?.();
+            visibleTotal = undefined;
             items = [];
             cursor = null;
             depth = 0;
             for (let pageIndex = 0; pageIndex < limit; pageIndex += 1) {
-              const page = await this.options.listPage(cursor ?? undefined);
+              const page = await this.readPage(cursor, version, current);
               if (!current()) break;
+              if (pageIndex === 0) visibleTotal = page.visibleTotal;
               items.push(...page.items);
               cursor = page.nextCursor;
               depth += 1;
               if (cursor === null) break;
             }
           } else {
-            const page = await this.options.listPage(this.snapshot.nextCursor ?? undefined);
+            const page = await this.readPage(this.snapshot.nextCursor, version, current);
             items = [...this.rawItems, ...page.items];
             cursor = page.nextCursor;
             depth = this.pageDepth + 1;
@@ -174,7 +189,15 @@ export class CommentPaginationSession {
           this.pageDepth = depth;
           this.appliedVersion = Math.max(this.appliedVersion, coveredVersion);
           this.requestedDepth = cursor === null ? depth : Math.max(this.requestedDepth, depth);
+          this.publishCount = publishCount;
+          this.visibleTotal = visibleTotal;
           this.publish(items, cursor);
+          if ((replace && visibleTotal !== undefined) || cursor === null) {
+            publishCount?.(
+              { items: this.rawItems, nextCursor: cursor, visibleTotal },
+              coveredVersion
+            );
+          }
           this.options.onPageApplied?.();
         } catch (error) {
           if (!current()) continue;
@@ -190,6 +213,17 @@ export class CommentPaginationSession {
         this.options.onChange(this.snapshot);
       }
     }
+  }
+
+  private async readPage(
+    cursor: CommentListCursor | null,
+    version: number,
+    isCurrent: () => boolean
+  ) {
+    const observe = this.options.captureCommentMembershipRead?.();
+    const page = await this.options.listPage(cursor ?? undefined);
+    if (isCurrent()) observe?.(page.items, version);
+    return page;
   }
 
   private publish(items: CommentDisplayProjection[], cursor: CommentListCursor | null): void {

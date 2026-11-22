@@ -106,11 +106,13 @@ export class CollaborationHttpTransport {
       /** HTTP statuses that still carry a contract body (e.g. canvas CAS 409). */
       acceptedStatus?: number | number[];
       responseMaxBytes?: number;
+      headers?: Readonly<Record<string, string>>;
     } = {}
   ): Promise<T> {
     this.ensureOpen();
     const headers: Record<string, string> = {
-      accept: "application/json"
+      accept: "application/json",
+      ...options.headers
     };
     if (options.body !== undefined) {
       headers["content-type"] = "application/json; charset=utf-8";

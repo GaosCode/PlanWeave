@@ -22,6 +22,7 @@ function snapshotWithConflictingRuns(): CollaborationReadModelSnapshot {
     assignmentsByWorkItem: {},
     workAuthorityByWorkItem: {},
     commentsByWorkItem: {},
+    visibleCommentCounts: {},
     commentInvalidationVersionByWorkItem: {},
     activity: [],
     remoteRunsByDispatchId: {

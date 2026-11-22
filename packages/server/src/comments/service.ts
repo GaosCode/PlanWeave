@@ -355,7 +355,7 @@ export class CommentService {
     }
   }
 
-  listComments(queryInput: unknown): CommentListPage {
+  listComments(queryInput: unknown, includeVisibleTotal = false): CommentListPage {
     try {
       const query = commentListQuerySchema.parse({
         limit: COMMENT_LIST_PAGE_DEFAULT,
@@ -366,20 +366,22 @@ export class CommentService {
       if (query.actor.projectId !== query.projectId) deny("comment_auth_project_mismatch");
       if (!this.canRead(query.actor, query.workItem.canvasId)) deny("comment_auth_forbidden");
 
-      const fetchLimit = query.limit + 1;
-      const rows = this.comments.listByWorkItem({
+      const pageQuery = {
         projectId: query.projectId,
         workItem: query.workItem,
-        limit: fetchLimit,
+        limit: query.limit + 1,
         cursor: query.cursor,
         includeTombstoned: query.includeTombstoned
-      });
+      };
+      const { rows, visibleTotal } = includeVisibleTotal
+        ? this.comments.listByWorkItemWithVisibleTotal(pageQuery)
+        : { rows: this.comments.listByWorkItem(pageQuery), visibleTotal: undefined };
       const pageRows = rows.slice(0, query.limit);
       const packageFacts = this.packagePort.resolveWorkItem(query.workItem);
       const items = pageRows.map((record) => this.projectDisplay(record, packageFacts));
       const nextCursor =
         rows.length > query.limit ? nextCommentCursor(pageRows, query.limit) : null;
-      return { items, nextCursor };
+      return { items, nextCursor, ...(visibleTotal === undefined ? {} : { visibleTotal }) };
     } catch (error) {
       mapUnknown(error);
     }

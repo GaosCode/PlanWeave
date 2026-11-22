@@ -1,3 +1,4 @@
+import { COMMENT_VISIBLE_TOTAL_HEADER } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { setupCommentReadComposition } from "./support/commentReadAccessCompositionFixture.js";
 import { hashHumanToken } from "../identity/index.js";
 import { ActivityRepository, buildCommentActivity } from "../comments/index.js";
@@ -860,6 +861,7 @@ describe("composed live comment read grants", () => {
       .prepare("SELECT human_principal_id FROM workspace_device_sessions WHERE credential_sha256=?")
       .get(hashHumanToken(member)) as { human_principal_id: string };
     const comment = await fixture.createComment(owner!.token, "default", "private-comment-secret");
+    await fixture.createComment(otherOwner!.token, "default", "other-workspace-extra");
     const otherComment = await fixture.createComment(
       otherOwner!.token,
       "default",
@@ -867,7 +869,9 @@ describe("composed live comment read grants", () => {
     );
     const query = `workItem=${encodeURIComponent(JSON.stringify({ kind: "task", canvasId: "default", taskId: "T-001" }))}`;
     const read = (path: string, token = member) =>
-      fetch(`${fixture.base}/${path}`, { headers: jsonHeaders(token) });
+      fetch(`${fixture.base}/${path}`, {
+        headers: { ...jsonHeaders(token), [COMMENT_VISIBLE_TOTAL_HEADER]: "1" }
+      });
     for (const path of [`comments?${query}`, `activity?${query}`, "activity"]) {
       const denied = await read(path);
       expect(denied.status).toBe(403);
@@ -883,7 +887,8 @@ describe("composed live comment read grants", () => {
     expect(allowed.status).toBe(200);
     const allowedBody = await allowed.json();
     expect(allowedBody).toMatchObject({
-      items: [{ commentId: comment.commentId, body: "private-comment-secret" }]
+      items: [{ commentId: comment.commentId, body: "private-comment-secret" }],
+      visibleTotal: 1
     });
     expect(JSON.stringify(allowedBody)).not.toContain(otherComment.commentId);
     const activity = await read("activity");
@@ -923,7 +928,13 @@ describe("composed live comment read grants", () => {
     const otherList = await read(`comments?${query}`, otherOwner!.token);
     expect(otherList.status).toBe(200);
     expect(await otherList.json()).toMatchObject({
-      items: [{ commentId: otherComment.commentId, body: "other-workspace-secret" }]
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          commentId: otherComment.commentId,
+          body: "other-workspace-secret"
+        })
+      ]),
+      visibleTotal: 2
     });
     await fixture.mutateAccess(owner!.token, owner!.workspaceId, null, {
       operation: "visibility",

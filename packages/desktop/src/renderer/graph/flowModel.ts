@@ -184,7 +184,7 @@ export function graphNodes(
                     canvasId: commentUi.canvasId,
                     taskId: task.taskId
                   })
-                ] ?? 0,
+                ] ?? null,
               blockCommentCounts: Object.fromEntries(
                 task.blocks.map((block) => [
                   block.ref,
@@ -194,7 +194,7 @@ export function graphNodes(
                       canvasId: commentUi.canvasId,
                       blockRef: block.ref
                     })
-                  ] ?? 0
+                  ] ?? null
                 ])
               ),
               t: commentUi.t

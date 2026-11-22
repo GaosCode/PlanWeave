@@ -3,7 +3,8 @@ import {
   commentCreateWireCommandSchema,
   commentEditWireCommandSchema,
   commentListWireQuerySchema,
-  commentTombstoneWireCommandSchema
+  commentTombstoneWireCommandSchema,
+  COMMENT_VISIBLE_TOTAL_HEADER
 } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { opaqueIdentifierSchema } from "@planweave-ai/agent-host-protocol";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -349,7 +350,10 @@ export async function handleCommentActivityHttpRequest(
         respond(
           response,
           200,
-          service.listComments({ ...wire, actor, projectId: matched.projectId })
+          service.listComments(
+            { ...wire, actor, projectId: matched.projectId },
+            request.headers[COMMENT_VISIBLE_TOTAL_HEADER] === "1"
+          )
         );
         return true;
       }

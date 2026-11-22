@@ -1,6 +1,7 @@
 import { scopedProjectFixture } from "./helpers/collaborationOperationScopeFixture";
 /* @vitest-environment jsdom */
 
+import type { CommentListPage } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -193,6 +194,41 @@ describe("comment read model invalidation", () => {
     );
   });
 
+  it("waits for a new count when mutation confirmation overlaps a truncated observer read", async () => {
+    const completion = deferred<typeof exampleCommentProjection>();
+    const mock = createMockApi();
+    mock.api.createCollaborationComment = vi.fn(() => completion.promise);
+    const { controller } = await activeController(mock);
+    const partial = {
+      items: exampleCommentListPage.items,
+      nextCursor: {
+        createdAt: exampleCommentProjection.createdAt,
+        commentId: exampleCommentProjection.commentId
+      },
+      visibleTotal: 52
+    };
+    mock.listComments.mockResolvedValue(partial);
+    await controller.trackWorkItemComments(workItem);
+    expect(controller.getSnapshot().visibleCommentCounts[key]).toBe(52);
+
+    const mutation = controller.createComment({ workItem, body: "newly confirmed" });
+    mock.listComments.mockResolvedValue({ ...partial, visibleTotal: 53 });
+    mock.signalListeners[0]!(eventSignal(21, workItem));
+    await waitFor(() => expect(controller.getSnapshot().observerCursor).toBe(21));
+    expect(controller.getSnapshot().visibleCommentCounts[key]).toBe(53);
+    completion.resolve({
+      ...exampleCommentProjection,
+      commentId: "newly-confirmed",
+      body: "newly confirmed"
+    });
+    await mutation;
+    expect(controller.getSnapshot().visibleCommentCounts[key]).toBeUndefined();
+
+    mock.signalListeners[0]!(eventSignal(22, workItem));
+    await waitFor(() => expect(controller.getSnapshot().observerCursor).toBe(22));
+    expect(controller.getSnapshot().visibleCommentCounts[key]).toBe(53);
+  });
+
   it("rebuilds catchup versions while retaining the last same-scope projection on failure", async () => {
     const { controller, mock } = await activeController();
     await controller.trackWorkItemComments(workItem);
@@ -246,7 +282,7 @@ describe("comment read model invalidation", () => {
     const { controller, mock } = await activeController();
     await controller.trackWorkItemComments(workItem);
     const retiredListener = mock.signalListeners[0]!;
-    const completion = deferred<typeof exampleCommentListPage>();
+    const completion = deferred<CommentListPage>();
     mock.listComments.mockImplementationOnce(() => completion.promise);
     retiredListener(eventSignal(21, workItem));
     await controller.setActiveProject(
@@ -256,7 +292,8 @@ describe("comment read model invalidation", () => {
     await controller.trackWorkItemComments(workItem);
     completion.resolve({
       items: [{ ...exampleCommentProjection, revision: 99, body: "retired scope" }],
-      nextCursor: null
+      nextCursor: null,
+      visibleTotal: 100
     });
     await Promise.resolve();
     await Promise.resolve();
@@ -267,6 +304,7 @@ describe("comment read model invalidation", () => {
     await Promise.resolve();
     expect(controller.getSnapshot().observerCursor).toBe(0);
     expect(controller.getSnapshot().commentsByWorkItem[key]).toEqual(exampleCommentListPage.items);
+    expect(controller.getSnapshot().visibleCommentCounts[key]).toBe(1);
     expect(controller.getSnapshot().commentInvalidationVersionByWorkItem[key]).toBe(0);
   });
 

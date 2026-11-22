@@ -1827,6 +1827,7 @@ export const enCatalog = {
   commentsSubtitle: "Human discussion scoped to this Task or Block.",
   commentsAdd: "Add comment",
   commentsViewCount: "View {count} comments",
+  commentsView: "View comments",
   commentsCompose: "Write a comment",
   commentsComposeAria: "Comment body (Markdown)",
   commentsEditAria: "Edit comment body",

@@ -8,9 +8,7 @@ import type { ProjectWorkspaceShellInput } from "../renderer/projectWorkspaceShe
 import { graph } from "./helpers/graphFixtures";
 import { project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 import type { DesktopUiSettings } from "../renderer/types";
-import { acquireCollaborationReadModelController } from "../renderer/collaboration/collaborationReadModelHub";
-import { toCollaborationReadBridge } from "../renderer/collaboration/collaborationReadBridge";
-import { commentProjection, createApi, taskItem } from "./helpers/commentsPanelFixture";
+import { commentProjection, taskItem } from "./helpers/commentsPanelFixture";
 import { deferred } from "./helpers/commentsComposerFixture";
 import type { CommentListPage } from "@planweave-ai/collaboration-protocol/activity/comments";
 import {
@@ -21,11 +19,17 @@ import {
   workspaceSettings,
   cachedProjection,
   connectedWorkspaceStatus,
-  installProviderHarness,
-  providerCollaborationBridge
+  installProviderHarness
 } from "./helpers/projectWorkspaceProviderHarness";
 
+import {
+  registerProjectWorkspaceCommentCountTests,
+  renderWorkspaceComments
+} from "./helpers/projectWorkspaceProviderCommentCounts";
+
 installProviderHarness();
+
+registerProjectWorkspaceCommentCountTests();
 
 describe("ProjectWorkspaceProvider comment recovery", () => {
   it.each([
@@ -45,63 +49,12 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
     to,
     scenario
   }) => {
-    const fixture = createApi();
-    const status = connectedWorkspaceStatus();
-    const readPort = toCollaborationReadBridge(providerCollaborationBridge());
-    const scope = status.session.operationScope;
-    if (!readPort || !scope) throw new Error("Missing connected Workspace test bridge");
-    bridges.liveCommentReads = true;
-    bridges.status.current = status;
-    fixture.emitStatus(status);
-    Object.assign(bridges.collaboration.target, fixture.api, {
-      upsertCollaborationProfile: vi.fn(),
-      listWorkspaceConnectionMembers: fixture.api.listCollaborationMembers,
-      listCollaborationAuthorizedProjects: vi
-        .fn()
-        .mockResolvedValue({ items: [], nextCursor: null }),
-      listCollaborationAuthorizedCanvases: vi.fn().mockResolvedValue({
-        items: [
-          {
-            registry: {
-              workspaceId: locator.workspaceId,
-              projectId: locator.projectId,
-              canvasId: locator.canvasId
-            }
-          }
-        ],
+    const { fixture, shared, graphView, scope } = await renderWorkspaceComments((fixture) => {
+      fixture.listComments.mockResolvedValue({
+        items: from ? [commentProjection("comment-1", "Before recovery")] : [],
         nextCursor: null
-      })
+      });
     });
-    const replica = cachedProjection();
-    replica.content.tasks = [{ ...graph.tasks[0]!, taskId: taskItem.taskId }];
-    bridges.collaboration.target.openWorkspaceCanvasSession = vi.fn().mockResolvedValue({
-      locator,
-      status: "accepted",
-      authorityMode: "server_authoritative",
-      readOnly: false,
-      cachedAt: "2026-08-22T00:00:00.000Z",
-      conflict: null,
-      rejectCode: null,
-      replica
-    });
-    const shared = acquireCollaborationReadModelController(readPort);
-    fixture.listComments.mockResolvedValue({
-      items: from ? [commentProjection("comment-1", "Before recovery")] : [],
-      nextCursor: null
-    });
-    await shared.controller.setActiveProject({
-      ...locator,
-      profileId: scope.profileId,
-      operationScope: scope
-    });
-    const graphView = render(
-      <ProviderHarness
-        initialSettings={workspaceSettings()}
-        onSettings={vi.fn()}
-        onValue={vi.fn()}
-        showGraph
-      />
-    );
     try {
       fireEvent.click(await screen.findByTestId("work-item-comments-trigger"));
       const panelCount = () => screen.queryAllByTestId("comments-item-body").length;
@@ -245,6 +198,9 @@ describe("ProjectWorkspaceProvider comment recovery", () => {
       if (to)
         expect(screen.getByTestId("comments-item-body").textContent).toBe(currentComment.body);
       expect(badgeCount()).toBe(to);
+      expect(screen.getByTestId("work-item-comments-trigger").getAttribute("aria-label")).toBe(
+        to ? `View ${to} comments` : "Add comment"
+      );
       expect(screen.queryByRole("alert")).toBeNull();
       if (readySession) {
         expect((await fixture.api.getCollaborationStatus()).session.phase).toBe("connected");

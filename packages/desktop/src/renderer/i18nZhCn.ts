@@ -1707,6 +1707,7 @@ export const zhCnCatalog = {
   commentsSubtitle: "限定于当前 Task 或 Block 的人工讨论。",
   commentsAdd: "添加评论",
   commentsViewCount: "查看 {count} 条评论",
+  commentsView: "查看评论",
   commentsCompose: "撰写评论",
   commentsComposeAria: "评论正文（Markdown）",
   commentsEditAria: "编辑评论正文",

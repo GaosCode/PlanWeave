@@ -102,8 +102,8 @@ export type TaskNodeData = {
   /** On-demand human comment affordances. Counts only reflect work items already observed. */
   commentUi: {
     canvasId: string;
-    taskCommentCount: number;
-    blockCommentCounts: Record<string, number>;
+    taskCommentCount: number | null;
+    blockCommentCounts: Record<string, number | null>;
     t: ReturnType<typeof createTranslator>;
   } | null;
   runtimeOperationsAllowed: boolean;

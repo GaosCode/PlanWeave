@@ -28,6 +28,7 @@ export type InternalState = {
   assignments: Map<string, AssignmentDisplayProjection>;
   workAuthorities: Map<string, WorkAuthorityProjection>;
   comments: Map<string, CommentDisplayProjection[]>;
+  visibleCommentCounts: Map<string, number>;
   commentInvalidationVersions: Map<string, number>;
   activity: CollaborationReadModelSnapshot["activity"];
   remoteRuns: Map<string, CollaborationRemoteRunProjection>;
@@ -53,6 +54,7 @@ export function emptyState(now: string): InternalState {
     assignments: new Map(),
     workAuthorities: new Map(),
     comments: new Map(),
+    visibleCommentCounts: new Map(),
     commentInvalidationVersions: new Map(),
     activity: [],
     remoteRuns: new Map(),

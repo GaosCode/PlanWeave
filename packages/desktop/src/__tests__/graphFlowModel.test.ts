@@ -162,7 +162,7 @@ describe("desktop graph flow model", () => {
     expect(nodeB?.data.resourceHighlighted).toBe(true);
     expect(nodeA?.data.commentUi?.taskCommentCount).toBe(2);
     expect(nodeA?.data.commentUi?.blockCommentCounts["T-A#B-001"]).toBe(1);
-    expect(nodeB?.data.commentUi?.taskCommentCount).toBe(0);
+    expect(nodeB?.data.commentUi?.taskCommentCount).toBeNull();
   });
 });
 

@@ -8,6 +8,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger
 } from "@/components/ui/context-menu";
+import { commentActionLabel } from "../collaboration/commentViewModels";
 import type { CompactAssigneeChip } from "../collaboration/assigneeSurfaceViewModels";
 import { CompactAssigneeChipView } from "../team/CompactAssigneeChip";
 import { WorkItemCommentPopover } from "../team/WorkItemCommentPopover";
@@ -32,7 +33,7 @@ export function BlockPreviewButton({
   block: DesktopBlockPreview;
   commentUi?: {
     canvasId: string;
-    commentCount: number;
+    commentCount: number | null;
     t: ReturnType<typeof createTranslator>;
   } | null;
   labels: TaskNodeData["labels"];
@@ -106,9 +107,7 @@ export function BlockPreviewButton({
         {commentUi ? (
           <ContextMenuItem onSelect={() => setCommentsOpen(true)}>
             <MessageSquareIcon data-icon="inline-start" />
-            {commentUi.commentCount > 0
-              ? commentUi.t("commentsViewCount").replace("{count}", String(commentUi.commentCount))
-              : commentUi.t("commentsAdd")}
+            {commentActionLabel(commentUi.commentCount, commentUi.t)}
           </ContextMenuItem>
         ) : null}
         <ContextMenuItem disabled={!runtimeOperationsAllowed} onSelect={() => onRun(block.ref)}>

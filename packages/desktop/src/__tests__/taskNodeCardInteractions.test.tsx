@@ -699,22 +699,22 @@ describe("TaskNodeCard context menu", () => {
       nodeData({
         commentUi: {
           canvasId: "default",
-          taskCommentCount: 2,
+          taskCommentCount: 101,
           blockCommentCounts: {},
           t
         }
       })
     );
 
-    const trigger = screen.getByRole("button", { name: "View 2 comments" });
-    expect(screen.getByTestId("work-item-comments-count")).toHaveTextContent("2");
+    const trigger = screen.getByRole("button", { name: "View 101 comments" });
+    expect(screen.getByTestId("work-item-comments-count")).toHaveTextContent("101");
 
     await userEvent.click(trigger);
     expect(await screen.findByTestId("mock-comments-panel")).toHaveTextContent("T-001");
 
     await userEvent.click(trigger);
     fireEvent.contextMenu(screen.getByTestId("task-node-card"));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "View 2 comments" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "View 101 comments" }));
     expect(await screen.findByTestId("mock-comments-panel")).toHaveTextContent("T-001");
   });
 
