@@ -15,7 +15,9 @@ export async function assertProjectGraphReplayAcknowledged(
       EXISTS (SELECT 1 FROM pragma_table_info('pending_project_graph_history_cleanup')
         WHERE name = 'replay_before') AS has_replay,
       EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table'
-        AND name = 'completed_project_graph_history_replay') AS has_acknowledgement`)
+        AND name = 'completed_project_graph_history_replay') AS has_acknowledgement,
+      EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table'
+        AND name = 'pending_project_graph_edit') AS has_edit`)
       .get();
     const pending =
       schema?.has_replay === 1 &&
@@ -30,6 +32,19 @@ export async function assertProjectGraphReplayAcknowledged(
       db
         .prepare("SELECT 1 FROM completed_project_graph_history_replay WHERE project_root = ?")
         .get(workspace.rootPath);
+    const edit =
+      schema?.has_edit === 1 &&
+      db
+        .prepare("SELECT 1 FROM pending_project_graph_edit WHERE project_root = ?")
+        .get(workspace.rootPath);
+    if (edit) {
+      throw Object.assign(
+        new Error(
+          "Project graph history has an interrupted edit. Recover it before changing the project graph or canvas storage."
+        ),
+        { code: "graph_version_conflict" }
+      );
+    }
     if (pending || acknowledgement) {
       throw Object.assign(
         new Error(

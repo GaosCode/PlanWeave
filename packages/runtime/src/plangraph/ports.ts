@@ -7,6 +7,7 @@ import type {
 import type { PlanGraph } from "./domain/types.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
+import type { ProjectGraphSource } from "../projectGraph/types.js";
 import type { LoadedPlanGraphPackage, PlanGraphPackageSnapshot } from "./packageRepository.js";
 import type { UpdateLayoutCommand } from "./commands.js";
 
@@ -94,8 +95,24 @@ export type ProjectGraphHistorySettlementMode =
 
 export type ProjectGraphHistoryEntry = Omit<PlanGraphOperationLogEntry, "affected" | "createdAt">;
 
+export type PlanGraphOperationLogAppend = Omit<
+  PlanGraphOperationLogEntry,
+  "id" | "createdAt" | "undoneAt"
+>;
+
+export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> & {
+  command: ProjectGraphCommand;
+  sourceBefore: ProjectGraphSource;
+};
+
+export type ProjectGraphEditRecovery = { command: ProjectGraphCommand } | { history: true };
+
+export type ProjectGraphEditSettlement =
+  | { kind: "conflict"; graphVersion: string }
+  | { kind: "recorded"; graphVersion: string; operationId: number };
+
 export type PlanGraphOperationLog = {
-  append(entry: Omit<PlanGraphOperationLogEntry, "id" | "createdAt" | "undoneAt">): Promise<number>;
+  append(entry: PlanGraphOperationLogAppend): Promise<number>;
   latestUndoable(excludedIds?: readonly number[]): Promise<PlanGraphOperationLogEntry | null>;
   latestRedoable(excludedIds?: readonly number[]): Promise<PlanGraphOperationLogEntry | null>;
   markUndone(id: number): Promise<void>;
@@ -106,6 +123,10 @@ export type PlanGraphOperationLog = {
   settleProjectGraphCleanup(
     mode?: ProjectGraphHistorySettlementMode
   ): Promise<ProjectGraphHistorySettlement | undefined>;
+  stageProjectGraphEdit(edit: ProjectGraphEdit): Promise<boolean>;
+  settleProjectGraphEdit(
+    recovery?: ProjectGraphEditRecovery
+  ): Promise<ProjectGraphEditSettlement | undefined>;
 };
 
 export type PlanGraphIndexStoreFactory = (options: {

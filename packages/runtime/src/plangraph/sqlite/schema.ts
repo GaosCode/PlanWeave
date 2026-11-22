@@ -131,6 +131,21 @@ export function ensureSchema(db: SqliteDatabase): void {
       redo_cursor INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS pending_project_graph_edit (
+      project_root TEXT PRIMARY KEY,
+      project_identity TEXT NOT NULL,
+      source_before TEXT NOT NULL,
+      cursor_state TEXT NOT NULL,
+      command_key TEXT NOT NULL,
+      workspace_ref_json TEXT NOT NULL,
+      graph_version_before TEXT NOT NULL,
+      graph_version_after TEXT NOT NULL,
+      command_json TEXT NOT NULL,
+      inverse_json TEXT NOT NULL,
+      affected_json TEXT NOT NULL,
+      project_edge_restore_index INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS projection_versions (
       project_root TEXT NOT NULL,
       projection_name TEXT NOT NULL,

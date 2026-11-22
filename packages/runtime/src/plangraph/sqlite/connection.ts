@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { isRecord } from "./columns.js";
 
 export type SqliteRunResult = {
+  changes: number | bigint;
   lastInsertRowid: number | bigint;
 };
 

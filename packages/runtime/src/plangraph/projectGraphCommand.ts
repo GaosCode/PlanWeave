@@ -10,6 +10,7 @@ import {
   type ProjectGraphManifest
 } from "../projectGraph/index.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
+import { optionalStat } from "../fs/optionalFile.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { assertCurrentProjectWorkspace, requireInitializedProjectWorkspace } from "../project.js";
 import type {
@@ -35,6 +36,7 @@ import type {
   ProjectGraphHistoryChange,
   ProjectGraphHistoryEntry
 } from "./ports.js";
+import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 
 export type ProjectGraphHistoryReplay = {
   direction: "undo" | "redo";
@@ -63,14 +65,15 @@ function projectGraphFingerprint(graphVersion: string): string {
 
 export function pendingProjectGraphReplayConflict(
   command: PlanGraphCommand,
-  graphVersion: string
+  graphVersion: string,
+  operation: "replay" | "edit" = "replay"
 ): PlanGraphCommandResult {
   return fail({
     command,
     diagnostics: [
       diagnostic(
         "graph_version_conflict",
-        "Project graph or operation history diverged from an interrupted project graph replay.",
+        `Project graph or operation history diverged from an interrupted project graph ${operation}, or it must be recovered first.`,
         "project-graph.json"
       )
     ],
@@ -224,6 +227,22 @@ async function executeProjectGraphCommandLocked(
   const { command, historyReplay } = options;
   const beforeVersion = projectGraphVersion(loaded.manifest);
   const beforeFingerprint = projectGraphFingerprint(beforeVersion);
+  const indexPath = options.indexPath ?? defaultPlanGraphIndexPath(projectRoot);
+  const existingStore =
+    !historyReplay && (await optionalStat(indexPath))?.isFile()
+      ? await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath })
+      : undefined;
+  const edit = await existingStore?.log.settleProjectGraphEdit(
+    recordOperation ? { command } : undefined
+  );
+  if (edit?.kind === "conflict")
+    return pendingProjectGraphReplayConflict(command, edit.graphVersion, "edit");
+  if (edit?.kind === "recorded") {
+    return {
+      ...appliedProjectGraphCommand(projectRoot, command, edit.graphVersion),
+      operationId: edit.operationId
+    };
+  }
   const failStaleHistory = () =>
     fail({
       command,
@@ -284,10 +303,12 @@ async function executeProjectGraphCommandLocked(
       return failStaleHistory();
     }
     if (removedSameCanvasEdge) {
-      const store = await dependencies.createIndexStore({
-        projectRoot,
-        indexPath: options.indexPath
-      });
+      const store =
+        existingStore ??
+        (await dependencies.createIndexStore({
+          projectRoot,
+          indexPath: options.indexPath
+        }));
       await store.log.settleProjectGraphCleanup({ mode: "legacy-only" });
     }
     return {
@@ -322,7 +343,9 @@ async function executeProjectGraphCommandLocked(
     });
   }
 
-  const store = await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath });
+  const store =
+    existingStore ??
+    (await dependencies.createIndexStore({ projectRoot, indexPath: options.indexPath }));
   if (historyReplay) {
     const { entry, direction, cursorId } = historyReplay;
     const staged = await store.log.stageProjectGraphCleanup({
@@ -364,8 +387,22 @@ async function executeProjectGraphCommandLocked(
       if (!staged) return pendingProjectGraphReplayConflict(command, beforeVersion);
     }
   }
-  await writeProjectGraph(loaded.workspace, manifest);
   const result = appliedProjectGraphCommand(projectRoot, command, afterVersion);
+  const newEdit = recordOperation && !historyReplay && !removedSameCanvasEdge;
+  if (newEdit) {
+    const staged = await store.log.stageProjectGraphEdit({
+      sourceBefore: loaded.source,
+      workspaceRef: projectRoot,
+      graphVersionBefore: beforeVersion,
+      graphVersionAfter: afterVersion,
+      command,
+      inverse: result.inverse,
+      affected: result.affected,
+      edgeRestoreIndex: next.edgeRestoreIndex
+    });
+    if (!staged) return pendingProjectGraphReplayConflict(command, beforeVersion, "edit");
+  }
+  await writeProjectGraph(loaded.workspace, manifest);
   if (historyReplay) {
     const settled = await store.log.settleProjectGraphCleanup({
       mode: "acknowledge",
@@ -377,18 +414,19 @@ async function executeProjectGraphCommandLocked(
     result.operationId = settled.operationId;
     return result;
   }
+  if (newEdit) {
+    const recorded = await store.log.settleProjectGraphEdit({ command });
+    if (recorded?.kind !== "recorded") {
+      return pendingProjectGraphReplayConflict(
+        command,
+        recorded?.graphVersion ?? afterVersion,
+        "edit"
+      );
+    }
+    result.operationId = recorded.operationId;
+    return result;
+  }
   if (removedSameCanvasEdge) await store.log.settleProjectGraphCleanup();
   await store.clearProjectionVersions();
-  if (recordOperation && !removedSameCanvasEdge) {
-    result.operationId = await store.log.append({
-      workspaceRef: projectRoot,
-      graphVersionBefore: beforeVersion,
-      graphVersionAfter: afterVersion,
-      command: options.command,
-      inverse: result.inverse,
-      affected: result.affected,
-      ...(next.edgeRestoreIndex === undefined ? {} : { edgeRestoreIndex: next.edgeRestoreIndex })
-    });
-  }
   return result;
 }

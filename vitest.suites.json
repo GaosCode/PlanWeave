@@ -834,6 +834,7 @@
         "plangraphWorkspaceHistory.test.ts",
         "plangraphDependencyHistory.test.ts",
         "plangraphProjectReplayRecovery.test.ts",
+        "plangraphProjectEditRecovery.test.ts",
         "plangraphProjection.test.ts",
         "canvasSelectionProjectIdentity.test.ts",
         "projectCanvasLifecycleMutation.test.ts",

@@ -15,6 +15,12 @@ import {
 } from "./graphRows.js";
 import { defaultPlanGraphIndexPath } from "./indexPath.js";
 import {
+  encodeOperationLogEntry,
+  insertOperationLogEntry,
+  requireOperationHistoryChanges,
+  truncateRedoBranch
+} from "./operationHistoryWrite.js";
+import {
   activeHistory,
   canvasOperationLogVersions,
   mergeAffectedRefs,
@@ -33,6 +39,11 @@ import {
   settleProjectGraphHistoryCleanup,
   stageProjectGraphHistoryCleanup
 } from "./projectGraphHistoryCleanup.js";
+import {
+  pendingProjectGraphEditConflict,
+  settleProjectGraphEdit,
+  stageProjectGraphEdit
+} from "./projectGraphEditIntent.js";
 import {
   clearProjectionVersions,
   readProjectionVersion,
@@ -88,6 +99,8 @@ export async function createSqlitePlanGraphStore(options: {
   const graphKey = workspace.workspaceRoot;
   const historyKey = workspace.rootPath;
   const settleBeforeHistoryMutation = async (db: SqliteDatabase) => {
+    const edit = await settleProjectGraphEdit(db, workspace);
+    if (edit?.kind === "conflict") throw new Error(pendingProjectGraphEditConflict);
     const result = await settleProjectGraphHistoryCleanup(db, workspace);
     if (result?.kind === "conflict") throw new Error(pendingProjectGraphHistoryConflict);
   };
@@ -217,45 +230,33 @@ export async function createSqlitePlanGraphStore(options: {
             ? await tryOperationLogCoalescingEntry(latest, workspace)
             : null;
           return commitOperationHistoryChange(db, historyKey, () => {
-            db.prepare(
-              "DELETE FROM operation_log WHERE project_root = ? AND undone_at IS NOT NULL"
-            ).run(historyKey);
+            truncateRedoBranch(db, historyKey);
             if (
               latestEntry &&
               promptHistoryTarget(latestEntry.command) === promptTarget &&
               sameWorkspaceRef(latestEntry.workspaceRef, entry.workspaceRef)
             ) {
-              db.prepare(
-                `UPDATE operation_log
+              const updated = db
+                .prepare(
+                  `UPDATE operation_log
                    SET graph_version_after = ?, command_json = ?, affected_json = ?
                    WHERE id = ? AND project_root = ?`
-              ).run(
-                entry.graphVersionAfter,
-                jsonString(entry.command),
-                jsonString(mergeAffectedRefs(latestEntry.affected, entry.affected)),
-                latestEntry.id,
-                historyKey
+                )
+                .run(
+                  entry.graphVersionAfter,
+                  jsonString(entry.command),
+                  jsonString(mergeAffectedRefs(latestEntry.affected, entry.affected)),
+                  latestEntry.id,
+                  historyKey
+                );
+              requireOperationHistoryChanges(
+                updated,
+                1,
+                "coalesce the PlanGraph operation history row"
               );
               return latestEntry.id;
             }
-            const result = db
-              .prepare(
-                `INSERT INTO operation_log
-               (project_root, workspace_ref_json, graph_version_before, graph_version_after, command_json, inverse_json, affected_json, created_at, project_edge_restore_index)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              )
-              .run(
-                historyKey,
-                jsonString(entry.workspaceRef),
-                entry.graphVersionBefore,
-                entry.graphVersionAfter,
-                jsonString(entry.command),
-                jsonString(entry.inverse),
-                jsonString(entry.affected),
-                new Date().toISOString(),
-                entry.edgeRestoreIndex ?? null
-              );
-            return Number(result.lastInsertRowid);
+            return insertOperationLogEntry(db, historyKey, encodeOperationLogEntry(entry));
           });
         } finally {
           db.close();
@@ -283,9 +284,10 @@ export async function createSqlitePlanGraphStore(options: {
         try {
           await settleBeforeHistoryMutation(db);
           commitOperationHistoryChange(db, historyKey, () => {
-            db.prepare(
-              "UPDATE operation_log SET undone_at = ? WHERE id = ? AND project_root = ?"
-            ).run(new Date().toISOString(), id, historyKey);
+            const updated = db
+              .prepare("UPDATE operation_log SET undone_at = ? WHERE id = ? AND project_root = ?")
+              .run(new Date().toISOString(), id, historyKey);
+            requireOperationHistoryChanges(updated, 1, "mark the PlanGraph operation as undone");
           });
         } finally {
           db.close();
@@ -296,9 +298,12 @@ export async function createSqlitePlanGraphStore(options: {
         try {
           await settleBeforeHistoryMutation(db);
           commitOperationHistoryChange(db, historyKey, () => {
-            db.prepare(
-              "UPDATE operation_log SET undone_at = NULL WHERE id = ? AND project_root = ?"
-            ).run(id, historyKey);
+            const updated = db
+              .prepare(
+                "UPDATE operation_log SET undone_at = NULL WHERE id = ? AND project_root = ?"
+              )
+              .run(id, historyKey);
+            requireOperationHistoryChanges(updated, 1, "mark the PlanGraph operation as redone");
           });
         } finally {
           db.close();
@@ -344,6 +349,22 @@ export async function createSqlitePlanGraphStore(options: {
         const db = await openPlanGraphDatabase(indexPath);
         try {
           return await settleProjectGraphHistoryCleanup(db, workspace, mode);
+        } finally {
+          db.close();
+        }
+      },
+      async stageProjectGraphEdit(edit) {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          return stageProjectGraphEdit(db, workspace, edit);
+        } finally {
+          db.close();
+        }
+      },
+      async settleProjectGraphEdit(recovery) {
+        const db = await openPlanGraphDatabase(indexPath);
+        try {
+          return await settleProjectGraphEdit(db, workspace, recovery);
         } finally {
           db.close();
         }

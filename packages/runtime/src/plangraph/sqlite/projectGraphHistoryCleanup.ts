@@ -9,6 +9,12 @@ import type {
 import { isProjectGraphCommand, projectGraphVersion } from "../projectGraphTransition.js";
 import { jsonString, nullableStringColumn, numberColumn, stringColumn } from "./columns.js";
 import type { SqliteDatabase } from "./connection.js";
+import {
+  discardReplayAcknowledgement,
+  operationHistoryTransaction,
+  pendingProjectGraphEdit,
+  requireOperationHistoryChanges
+} from "./operationHistoryWrite.js";
 import { activeHistory, redoOrder, undoOrder } from "./operationLogRows.js";
 import { clearProjectionVersions } from "./projectionRows.js";
 
@@ -49,12 +55,6 @@ function replayOperation(db: SqliteDatabase, workspace: ProjectWorkspace, id: nu
 
 function discardProjectGraphHistoryCleanup(db: SqliteDatabase, historyKey: string): void {
   db.prepare("DELETE FROM pending_project_graph_history_cleanup WHERE project_root = ?").run(
-    historyKey
-  );
-}
-
-function discardReplayAcknowledgement(db: SqliteDatabase, historyKey: string): void {
-  db.prepare("DELETE FROM completed_project_graph_history_replay WHERE project_root = ?").run(
     historyKey
   );
 }
@@ -122,25 +122,16 @@ function takeReplayAcknowledgement(
   return { kind: "replayed", workspace, operationId, direction, graphVersion, command };
 }
 
-function transaction<T>(db: SqliteDatabase, write: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = write();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
-
 export function commitOperationHistoryChange<T>(
   db: SqliteDatabase,
   historyKey: string,
   write: () => T
 ): T {
-  return transaction(db, () => {
-    if (pendingCleanup(db, historyKey)?.replay_before != null) {
+  return operationHistoryTransaction(db, () => {
+    if (
+      pendingCleanup(db, historyKey)?.replay_before != null ||
+      pendingProjectGraphEdit(db, historyKey)
+    ) {
       throw new Error(pendingProjectGraphHistoryConflict);
     }
     const result = write();
@@ -162,8 +153,9 @@ export function stageProjectGraphHistoryCleanup(
   cleanup: ProjectGraphHistoryCleanup
 ): boolean {
   const replay = cleanup.replay;
-  return transaction(db, () => {
-    if (pendingCleanup(db, workspace.rootPath)) return false;
+  return operationHistoryTransaction(db, () => {
+    if (pendingCleanup(db, workspace.rootPath) || pendingProjectGraphEdit(db, workspace.rootPath))
+      return false;
     const replayState = replay && replayOperation(db, workspace, replay.operationId);
     if (replay) {
       const direction = cleanup.changes.find(({ id }) => id === replay.operationId)?.replacement
@@ -185,7 +177,7 @@ export function stageProjectGraphHistoryCleanup(
     );
     for (const change of cleanup.changes) {
       const selected = replay?.operationId === change.id ? replay : undefined;
-      insert.run(
+      const inserted = insert.run(
         workspace.rootPath,
         change.id,
         workspace.projectCreatedAt,
@@ -201,6 +193,7 @@ export function stageProjectGraphHistoryCleanup(
         selected?.cursorId ?? null,
         selected && replayState ? stringColumn(replayState, "replay_state") : null
       );
+      requireOperationHistoryChanges(inserted, 1, "stage the PlanGraph history cleanup");
     }
     if (replay && invalidCleanupEntry(db, workspace.rootPath)) {
       discardProjectGraphHistoryCleanup(db, workspace.rootPath);
@@ -239,7 +232,7 @@ export async function settleProjectGraphHistoryCleanup(
 
   const loaded = await loadProjectGraphForWorkspace(workspace);
   const graphVersion = projectGraphVersion(loaded.manifest);
-  return transaction(db, () => {
+  return operationHistoryTransaction(db, () => {
     const pending = pendingCleanup(db, historyKey);
     const acknowledgeCompleted = () =>
       directionToAcknowledge &&
@@ -289,13 +282,28 @@ export async function settleProjectGraphHistoryCleanup(
       }
     }
     if (committed && !invalidEntry) {
-      db.prepare(
-        `INSERT INTO retired_project_graph_history (operation_id)
+      const [counts] = db
+        .prepare(
+          `SELECT COUNT(*) - COUNT(replacement_command) AS retired,
+                COUNT(replacement_command) AS updated
+         FROM pending_project_graph_history_cleanup WHERE project_root = ?`
+        )
+        .all(historyKey);
+      const retired = db
+        .prepare(
+          `INSERT INTO retired_project_graph_history (operation_id)
            SELECT operation_id FROM pending_project_graph_history_cleanup
            WHERE project_root = ? AND replacement_command IS NULL`
-      ).run(historyKey);
-      db.prepare(
-        `UPDATE operation_log AS l
+        )
+        .run(historyKey);
+      requireOperationHistoryChanges(
+        retired,
+        numberColumn(counts, "retired"),
+        "retire the PlanGraph operation history rows"
+      );
+      const updated = db
+        .prepare(
+          `UPDATE operation_log AS l
            SET graph_version_before = p.replacement_before,
                graph_version_after = p.replacement_after,
                command_json = CASE
@@ -310,7 +318,13 @@ export async function settleProjectGraphHistoryCleanup(
            FROM pending_project_graph_history_cleanup AS p
            WHERE l.id = p.operation_id AND l.project_root = p.project_root
              AND p.project_root = ? AND p.replacement_command IS NOT NULL`
-      ).run(new Date().toISOString(), historyKey);
+        )
+        .run(new Date().toISOString(), historyKey);
+      requireOperationHistoryChanges(
+        updated,
+        numberColumn(counts, "updated"),
+        "update the PlanGraph operation history"
+      );
       clearProjectionVersions(db, loaded.workspace.workspaceRoot);
       if (settlement && settlement.direction !== directionToAcknowledge) {
         saveReplayAcknowledgement(db, settlement);

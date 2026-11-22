@@ -38,6 +38,8 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
   it.each([
     ["undo", "direct retry"],
     ["redo", "direct retry"],
+    ["undo", "zero-row cursor write"],
+    ["redo", "zero-row cursor write"],
     ["undo", "legacy no-op"],
     ["redo", "legacy no-op"],
     ["undo", "failed edit"],
@@ -90,10 +92,12 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
     const fault = await openDatabase(indexPath);
     try {
+      const zeroRows = intermediate === "zero-row cursor write";
+      const faultMode = zeroRows ? "IGNORE" : "ABORT, 'interrupted project history cursor'";
       fault.exec(`CREATE TRIGGER interrupted_project_history BEFORE UPDATE OF undone_at ON operation_log
-        BEGIN SELECT RAISE(ABORT, 'interrupted project history cursor'); END`);
+        BEGIN SELECT RAISE(${faultMode}); END`);
       await expect(apply({ projectRoot: canvas })).rejects.toThrow(
-        "interrupted project history cursor"
+        zeroRows ? "update the PlanGraph operation history" : "interrupted project history cursor"
       );
       expect(await inspectProjectDependencyHistory(canvas, id)).toEqual({
         ...before,

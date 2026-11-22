@@ -308,6 +308,9 @@ async function executeLayoutCommand(
     };
   }
   const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const edit = await existingStore?.log.settleProjectGraphEdit();
+  if (edit?.kind === "conflict")
+    return pendingProjectGraphReplayConflict(command, edit.graphVersion, "edit");
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
     return pendingProjectGraphReplayConflict(command, settled.graphVersion);
@@ -495,6 +498,9 @@ async function executePlanGraphCommandLocked(
   }
 
   const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const edit = await existingStore?.log.settleProjectGraphEdit();
+  if (edit?.kind === "conflict")
+    return pendingProjectGraphReplayConflict(options.command, edit.graphVersion, "edit");
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
     return pendingProjectGraphReplayConflict(options.command, settled.graphVersion);
@@ -691,6 +697,13 @@ async function replayPlanGraphHistory(
     );
 
   try {
+    const edit = await log.settleProjectGraphEdit({ history: true });
+    if (edit?.kind === "conflict")
+      return pendingProjectGraphReplayConflict(
+        emptyHistory(direction).command,
+        edit.graphVersion,
+        "edit"
+      );
     const settled = await log.settleProjectGraphCleanup({ mode: "acknowledge", direction });
     if (settled?.kind === "conflict") {
       return pendingProjectGraphReplayConflict(
