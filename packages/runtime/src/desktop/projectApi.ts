@@ -30,6 +30,8 @@ import {
 } from "../project.js";
 import { readProjectMetadataFile } from "../projectMetadata.js";
 import { createManagedProjectId } from "../projectId.js";
+import { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "../plangraph/sqliteIndex.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import {
   detectDefaultCanvasWorkspaceMigration,
   loadProjectGraphForWorkspace,
@@ -459,6 +461,15 @@ async function renameManagedProject(
           nextProject.sourceRoot = previousProject.sourceRoot ?? null;
           previousWorkspace.sourceRoot = nextProject.sourceRoot;
           nextWorkspace.sourceRoot = nextProject.sourceRoot;
+          await assertProjectGraphReplayAcknowledged(previousWorkspace);
+          const indexPath = defaultPlanGraphIndexPath(previousWorkspace);
+          if ((await optionalStat(indexPath))?.isFile()) {
+            const { log } = await createSqlitePlanGraphStore({
+              projectRoot: previousWorkspace,
+              indexPath
+            });
+            await log.settleProjectGraphCleanup({ mode: "legacy-only" });
+          }
           const graph = await loadProjectGraphForWorkspace(previousWorkspace);
           const relocation = await prepareManagedProjectRelocation(
             previousWorkspace,

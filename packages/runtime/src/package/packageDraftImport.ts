@@ -7,6 +7,7 @@ import { compilePackageGraph } from "../graph/compileTaskGraph.js";
 import { validateGraphQuality } from "../graph/validateGraphQuality.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
 import { resolvePlanweaveHome } from "../paths.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { assertCurrentProjectWorkspace, requireInitializedProjectWorkspace } from "../project.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import {
@@ -712,6 +713,7 @@ async function applyPackageDraftImportLocked(options: {
   if (!preview.ok || plan === null) {
     return { ...preview, applied: false };
   }
+  await assertProjectGraphReplayAcknowledged(plan.projectWorkspace);
   if (plan.mode === "single-canvas") {
     await applySingleCanvasDraft({ draftRoot: options.draftRoot, plan });
   } else {

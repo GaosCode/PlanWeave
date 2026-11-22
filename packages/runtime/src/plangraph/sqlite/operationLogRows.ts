@@ -12,6 +12,12 @@ import type { PackageWorkspaceRef, ProjectWorkspace } from "../../types.js";
 import { operationLogBelongsToPeerCanvas, operationLogWorkspaceRef } from "./workspaceRef.js";
 import { nullableStringColumn, numberColumn, parseJsonRecord, stringColumn } from "./columns.js";
 
+export const activeHistory = `operation_log.project_root = ? AND NOT EXISTS (
+  SELECT 1 FROM retired_project_graph_history WHERE operation_id = operation_log.id
+)`;
+export const undoOrder = "undone_at IS NULL ORDER BY id DESC";
+export const redoOrder = "undone_at IS NOT NULL ORDER BY undone_at DESC, id ASC";
+
 export type OperationLogCoalescingEntry = {
   id: number;
   workspaceRef: PackageWorkspaceRef;

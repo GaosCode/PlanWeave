@@ -1,11 +1,11 @@
-import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
-import { assertPackageStorageIdentity } from "../package/packageStorageIdentity.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { loadProjectGraphForWorkspace } from "./loadProjectGraph.js";
 import { projectGraphPath, writeProjectGraph } from "./loadProjectGraph.js";
 import { PlanWeaveWorkspaceNotInitializedError } from "../errors.js";
-import { assertCurrentProjectWorkspace, requireInitializedProjectWorkspace } from "../project.js";
+import { requireInitializedProjectWorkspace } from "../project.js";
 import { detectDefaultCanvasWorkspaceMigration } from "./defaultCanvasWorkspaceMigration.js";
-import type { PackageWorkspaceRef } from "../types.js";
+import { withProjectGraphMutationOwner } from "./projectGraphMutationOwner.js";
+import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import type { ProjectGraphSource } from "./types.js";
 
 export type MaterializeProjectGraphResult = {
@@ -35,11 +35,8 @@ async function requireMaterializeProjectWorkspace(projectRoot: PackageWorkspaceR
  * ownership so this primitive can reenter from create/duplicate.
  */
 export async function materializeProjectGraphUnlocked(
-  projectRoot: PackageWorkspaceRef
+  workspace: ProjectWorkspace
 ): Promise<MaterializeProjectGraphResult> {
-  const workspace = await requireMaterializeProjectWorkspace(projectRoot);
-  await assertCurrentProjectWorkspace(workspace);
-  if (workspace.packageStorageIdentity !== null) await assertPackageStorageIdentity(workspace);
   const loaded = await loadProjectGraphForWorkspace(workspace);
   const path = projectGraphPath(loaded.workspace);
   if (loaded.source === "project_graph") {
@@ -56,6 +53,7 @@ export async function materializeProjectGraphUnlocked(
       `Default canvas root workspace must be migrated before materializing project-graph.json. Run 'planweave project-graph migrate --json'. ${migrationPlan.reason}`
     );
   }
+  await assertProjectGraphReplayAcknowledged(loaded.workspace);
   await writeProjectGraph(loaded.workspace, loaded.manifest);
   return {
     path,
@@ -76,10 +74,11 @@ export async function materializeProjectGraphUnlocked(
 export async function materializeProjectGraph(
   projectRoot: PackageWorkspaceRef
 ): Promise<MaterializeProjectGraphResult> {
-  const workspace = await requireMaterializeProjectWorkspace(projectRoot);
-  return withProjectMutationLock(
-    workspace.workspaceRoot,
-    () => materializeProjectGraphUnlocked(workspace),
-    { operation: "materialize-project-graph" }
+  const captured = await requireMaterializeProjectWorkspace(projectRoot);
+  return withProjectGraphMutationOwner(
+    captured,
+    "materialize-project-graph",
+    materializeProjectGraphUnlocked,
+    { validateDefaultCanvas: true }
   );
 }

@@ -21,7 +21,7 @@ export type SqliteDatabase = {
 };
 
 type SqliteModule = {
-  DatabaseSync: new (location: string) => SqliteDatabase;
+  DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => SqliteDatabase;
 };
 
 const nodeRequire = createRequire(import.meta.url);
@@ -38,10 +38,13 @@ function loadSqliteModule(): SqliteModule {
   return moduleValue;
 }
 
-export async function openDatabase(indexPath: string): Promise<SqliteDatabase> {
-  await mkdir(dirname(indexPath), { recursive: true });
+export async function openDatabase(
+  indexPath: string,
+  options: { readOnly?: boolean } = {}
+): Promise<SqliteDatabase> {
+  if (!options.readOnly) await mkdir(dirname(indexPath), { recursive: true });
   const sqlite = loadSqliteModule();
-  const db = new sqlite.DatabaseSync(indexPath);
+  const db = new sqlite.DatabaseSync(indexPath, options);
   db.exec("PRAGMA foreign_keys = ON");
   return db;
 }

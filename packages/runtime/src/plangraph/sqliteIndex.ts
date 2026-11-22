@@ -1,1 +1,2 @@
-export { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "./sqlite/storeFactory.js";
+export { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
+export { createSqlitePlanGraphStore } from "./sqlite/storeFactory.js";

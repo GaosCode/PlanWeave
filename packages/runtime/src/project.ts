@@ -274,6 +274,12 @@ export async function requireInitializedProjectWorkspace(
 
 /** Revalidate a captured workspace while its mutation or storage admission is held. */
 export async function assertCurrentProjectWorkspace(workspace: ProjectWorkspace): Promise<void> {
+  await resolveCurrentProjectWorkspace(workspace);
+}
+
+export async function resolveCurrentProjectWorkspace(
+  workspace: ProjectWorkspace
+): Promise<ProjectWorkspace> {
   const current = await resolveProjectWorkspaceInHome(workspace.rootPath, workspace.planweaveHome);
   const project = await readProjectMetadataFile(current.projectFile);
   if (
@@ -286,6 +292,7 @@ export async function assertCurrentProjectWorkspace(workspace: ProjectWorkspace)
   ) {
     throw new Error(`PlanWeave project workspace identity changed at '${workspace.rootPath}'.`);
   }
+  return current;
 }
 
 /** Project identity and its storage admission share the relocation lock. */

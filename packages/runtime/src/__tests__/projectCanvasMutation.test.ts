@@ -11,7 +11,11 @@ import {
 } from "../projectGraph/projectCanvasMutation.js";
 import { loadProjectGraph, projectGraphPath, writeProjectGraph } from "../projectGraph/index.js";
 import { listCanvasWorkspaceAnomalies } from "../projectGraph/canvasWorkspaceRecovery.js";
-import { projectCanvasWorkspace } from "../projectGraph/projectGraphWorkspace.js";
+import { removeProjectCanvas } from "../projectGraph/projectCanvasLifecycleMutation.js";
+import {
+  projectCanvasWorkspace,
+  resolveProjectCanvasWorkspace
+} from "../projectGraph/projectGraphWorkspace.js";
 import { projectGraphManifestSchema } from "../projectGraph/schema.js";
 import type { ProjectGraphManifest } from "../projectGraph/types.js";
 import { createTestWorkspace } from "./promptTestHelpers.js";
@@ -302,7 +306,10 @@ describe("project canvas mutation coordinator", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("records create lock operation names that include the requested base id", async () => {
+  it.each([
+    "project path",
+    "captured canvas"
+  ])("uses the project lock and requested create id from a %s", async (scope) => {
     const { root, init } = await createTestWorkspace();
     const operations: string[] = [];
     const ports: ProjectCanvasMutationPorts = {
@@ -316,13 +323,31 @@ describe("project canvas mutation coordinator", () => {
     };
 
     await createProjectCanvas({
-      projectRoot: root,
+      projectRoot:
+        scope === "project path" ? root : await resolveProjectCanvasWorkspace(root, "default"),
       title: "Lock Label",
       requestedId: "lock-label-canvas",
       ports
     });
 
     expect(operations).toEqual(["create-canvas:lock-label-canvas"]);
+  });
+
+  it("rejects a captured canvas whose registered storage was replaced", async () => {
+    const { root, init } = await createTestWorkspace();
+    const created = await createProjectCanvas({ projectRoot: root, title: "Replaceable" });
+    const projectRoot = await resolveProjectCanvasWorkspace(root, created.canvas.id);
+    await removeProjectCanvas({ projectRoot: root, canvasId: created.canvas.id });
+    await createProjectCanvas({ projectRoot: root, title: "Replaceable" });
+    const graphPath = projectGraphPath(init.workspace);
+    const before = await readFile(graphPath);
+    await expect(createProjectCanvas({ projectRoot, title: "Blocked" })).rejects.toThrow(
+      "canvas storage identity changed"
+    );
+    await expect(
+      duplicateProjectCanvas({ projectRoot, sourceCanvasId: "default" })
+    ).rejects.toThrow("canvas storage identity changed");
+    expect(await readFile(graphPath)).toEqual(before);
   });
 
   it("leaves graph and final untouched when stage creation fails", async () => {

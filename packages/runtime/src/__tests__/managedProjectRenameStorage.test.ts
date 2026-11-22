@@ -463,13 +463,12 @@ it.each([
             if (kind === "command" || kind === "layout") await pause();
             return store.log.append(entry);
           },
-          markUndone: async (id: number) => {
-            if (kind === "undo") await pause();
-            return store.log.markUndone(id);
-          },
-          markRedone: async (id: number) => {
-            if (kind === "redo") await pause();
-            return store.log.markRedone(id);
+          settleProjectGraphCleanup: async (mode) => {
+            if (kind === "undo" || kind === "redo") {
+              const { manifest } = await projectGraph.loadProjectGraph(workspace.rootPath);
+              if (manifest.edges.length === (kind === "undo" ? 0 : 1)) await pause();
+            }
+            return store.log.settleProjectGraphCleanup(mode);
           }
         }
       };

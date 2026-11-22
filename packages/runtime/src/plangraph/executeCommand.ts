@@ -5,6 +5,7 @@ import { resolvePackageWorkspace } from "../package/loadPackage.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
 import { preparePromptReferenceSideEffects } from "../graph/promptRemoval.js";
 import { assertCurrentProjectWorkspace } from "../project.js";
+import { optionalStat } from "../fs/optionalFile.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { dirname } from "node:path";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
@@ -18,8 +19,11 @@ import {
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
 import { stableJson } from "./hash.js";
+import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 import {
+  appliedProjectGraphCommand,
   executeProjectGraphCommand,
+  pendingProjectGraphReplayConflict,
   type ProjectGraphHistoryReplay
 } from "./projectGraphCommand.js";
 import {
@@ -240,6 +244,24 @@ function isDiagnostic(
   return isPlanGraphCommandDiagnostic(value);
 }
 
+async function existingHistoryStoreForWrite(
+  options: ExecutePlanGraphCommandOptions,
+  workspace: ProjectWorkspace,
+  dependencies: ResolvedPlanGraphCommandDependencies
+) {
+  if (options.recordOperation === false) return;
+  const indexPath =
+    options.indexPath ??
+    defaultPlanGraphIndexPath({
+      workspaceRoot: dirname(workspace.projectFile)
+    });
+  if (!(await optionalStat(indexPath))?.isFile()) return;
+  return dependencies.createIndexStore({
+    projectRoot: options.projectRoot,
+    indexPath: options.indexPath
+  });
+}
+
 async function executeLayoutCommand(
   options: ExecutePlanGraphCommandOptions,
   dependencies: ResolvedPlanGraphCommandDependencies
@@ -285,6 +307,10 @@ async function executeLayoutCommand(
       diagnostics: []
     };
   }
+  const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const settled = await existingStore?.log.settleProjectGraphCleanup();
+  if (settled?.kind === "conflict")
+    return pendingProjectGraphReplayConflict(command, settled.graphVersion);
   try {
     await dependencies.layoutStore.write(options.projectRoot, command.layoutScope, command.layout);
   } catch (caught) {
@@ -301,10 +327,12 @@ async function executeLayoutCommand(
       packageFingerprint: loaded.graph.packageFingerprint
     });
   }
-  const store = await dependencies.createIndexStore({
-    projectRoot: options.projectRoot,
-    indexPath: options.indexPath
-  });
+  const store =
+    existingStore ??
+    (await dependencies.createIndexStore({
+      projectRoot: options.projectRoot,
+      indexPath: options.indexPath
+    }));
   const affected: PlanGraphAffectedRefs = {
     ...emptyAffectedRefs(),
     packageFiles:
@@ -466,6 +494,10 @@ async function executePlanGraphCommandLocked(
     };
   }
 
+  const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const settled = await existingStore?.log.settleProjectGraphCleanup();
+  if (settled?.kind === "conflict")
+    return pendingProjectGraphReplayConflict(options.command, settled.graphVersion);
   const commitDiagnostics = await dependencies.repository.commit({
     projectRoot: options.projectRoot,
     mutation
@@ -480,10 +512,12 @@ async function executePlanGraphCommandLocked(
   }
 
   const affected = affectedRefs(options.command, mutation, loaded, handler);
-  const store = await dependencies.createIndexStore({
-    projectRoot: options.projectRoot,
-    indexPath: options.indexPath
-  });
+  const store =
+    existingStore ??
+    (await dependencies.createIndexStore({
+      projectRoot: options.projectRoot,
+      indexPath: options.indexPath
+    }));
   const graph = await indexAppliedMutation(store, affected);
   const result: AppliedPlanGraphCommand = {
     ok: true,
@@ -632,12 +666,15 @@ async function replayPlanGraphHistory(
     ...options.dependencies
   };
   const { log } = await dependencies.createIndexStore(options);
-  await log.settleProjectGraphCleanup();
   const undo = direction === "undo";
   const latest = (excludedIds?: readonly number[]) =>
     undo ? log.latestUndoable(excludedIds) : log.latestRedoable(excludedIds);
   const mark = (id: number) => (undo ? log.markUndone(id) : log.markRedone(id));
-  const replay = (entry: PlanGraphOperationLogEntry, changes?: ProjectGraphHistoryChange[]) =>
+  const replay = (
+    entry: PlanGraphOperationLogEntry,
+    changes?: ProjectGraphHistoryChange[],
+    cursorId = entry.id
+  ) =>
     applyHistoryCommand(
       options,
       undo ? entry.inverse : entry.command,
@@ -647,17 +684,31 @@ async function replayPlanGraphHistory(
       {
         direction,
         targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter,
-        edgeRestoreIndex: entry.edgeRestoreIndex,
+        entry,
+        cursorId,
         recoveryChanges: changes
       }
     );
 
   try {
+    const settled = await log.settleProjectGraphCleanup({ mode: "acknowledge", direction });
+    if (settled?.kind === "conflict") {
+      return pendingProjectGraphReplayConflict(
+        emptyHistory(direction).command,
+        settled.graphVersion
+      );
+    }
+    if (settled?.kind === "replayed" && settled.direction === direction) {
+      return {
+        ...appliedProjectGraphCommand(settled.workspace, settled.command, settled.graphVersion),
+        operationId: settled.operationId
+      };
+    }
     const entry = await latest();
     if (!entry) return emptyHistory(direction);
     const result = await replay(entry);
     if (result.ok) {
-      await mark(entry.id);
+      if (result.operationId !== entry.id) await mark(entry.id);
       return result;
     }
     if (
@@ -718,13 +769,16 @@ async function replayPlanGraphHistory(
             }
           ]
         : changes;
-    const recovered = selected ? await replay(selected, settledChanges) : emptyHistory(direction);
+    const recovered = selected
+      ? await replay(selected, settledChanges, entry.id)
+      : emptyHistory(direction);
     if (selected && !recovered.ok) return result;
     if (!selected || !isProjectGraphCommand(selected.command)) {
-      await log.stageProjectGraphCleanup({
+      const staged = await log.stageProjectGraphCleanup({
         graphVersionAfter: result.graphVersion,
         changes: settledChanges
       });
+      if (!staged) return pendingProjectGraphReplayConflict(entry.command, result.graphVersion);
       await log.settleProjectGraphCleanup();
     }
     return recovered;

@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { PlanGraphOperationLogParseError } from "../commandSchema.js";
 import { resolvePackageWorkspace } from "../../package/loadPackage.js";
 import { resolveProjectWorkspaceInHome } from "../../project.js";
@@ -14,17 +13,23 @@ import {
   writeChangedPromptIndex,
   writeGraphIndex
 } from "./graphRows.js";
+import { defaultPlanGraphIndexPath } from "./indexPath.js";
 import {
+  activeHistory,
   canvasOperationLogVersions,
   mergeAffectedRefs,
   operationLogEntry,
   projectOperationLogEntry,
   promptHistoryTarget,
+  redoOrder,
   sameWorkspaceRef,
-  tryOperationLogCoalescingEntry
+  tryOperationLogCoalescingEntry,
+  undoOrder
 } from "./operationLogRows.js";
 import {
   clearOperationHistory,
+  commitOperationHistoryChange,
+  pendingProjectGraphHistoryConflict,
   settleProjectGraphHistoryCleanup,
   stageProjectGraphHistoryCleanup
 } from "./projectGraphHistoryCleanup.js";
@@ -35,11 +40,6 @@ import {
 } from "./projectionRows.js";
 import { ensureSchema } from "./schema.js";
 
-const activeHistory = `operation_log.project_root = ? AND NOT EXISTS (
-  SELECT 1 FROM retired_project_graph_history WHERE operation_id = operation_log.id
-)`;
-const undoOrder = "undone_at IS NULL ORDER BY id DESC";
-const redoOrder = "undone_at IS NOT NULL ORDER BY undone_at DESC, id ASC";
 const historyReplayColumns = `id, workspace_ref_json, created_at, graph_version_before,
   graph_version_after, command_json, inverse_json, undone_at`;
 const edgeRestoreIndexColumn = `CASE
@@ -47,10 +47,6 @@ const edgeRestoreIndexColumn = `CASE
     AND project_edge_restore_index NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}
   THEN CAST(project_edge_restore_index AS TEXT)
   ELSE project_edge_restore_index END AS project_edge_restore_index`;
-
-export function defaultPlanGraphIndexPath(workspace: ProjectWorkspace): string {
-  return join(workspace.workspaceRoot, "cache", "plangraph.sqlite");
-}
 
 async function resolveIndexPath(
   projectRoot: PackageWorkspaceRef,
@@ -91,6 +87,10 @@ export async function createSqlitePlanGraphStore(options: {
   options = { ...options, projectRoot: workspace };
   const graphKey = workspace.workspaceRoot;
   const historyKey = workspace.rootPath;
+  const settleBeforeHistoryMutation = async (db: SqliteDatabase) => {
+    const result = await settleProjectGraphHistoryCleanup(db, workspace);
+    if (result?.kind === "conflict") throw new Error(pendingProjectGraphHistoryConflict);
+  };
   const readLatestHistory = async (order: string, excludedIds?: readonly number[]) => {
     const db = await openPlanGraphDatabase(indexPath);
     try {
@@ -126,6 +126,7 @@ export async function createSqlitePlanGraphStore(options: {
   ): Promise<PlanGraph> => {
     const db = await openPlanGraphDatabase(indexPath);
     try {
+      if (rebuildOptions.clearHistory) await settleBeforeHistoryMutation(db);
       const loaded = await loadPlanGraphPackage(options.projectRoot, {
         snapshot: rebuildOptions.snapshot
       });
@@ -152,6 +153,7 @@ export async function createSqlitePlanGraphStore(options: {
       }
       const db = await openPlanGraphDatabase(indexPath);
       try {
+        if (rebuildOptions.clearHistory) await settleBeforeHistoryMutation(db);
         const loaded = await loadPlanGraphPackage(options.projectRoot, {
           snapshot: rebuildOptions.snapshot
         });
@@ -201,58 +203,60 @@ export async function createSqlitePlanGraphStore(options: {
       async append(entry) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          await settleProjectGraphHistoryCleanup(db, workspace);
-          db.prepare(
-            "DELETE FROM operation_log WHERE project_root = ? AND undone_at IS NOT NULL"
-          ).run(historyKey);
+          await settleBeforeHistoryMutation(db);
           const promptTarget = promptHistoryTarget(entry.command);
-          if (promptTarget) {
-            const latest = db
-              .prepare(
-                `SELECT id, workspace_ref_json, created_at, command_json, affected_json
+          const latest = promptTarget
+            ? db
+                .prepare(
+                  `SELECT id, workspace_ref_json, created_at, command_json, affected_json
                  FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`
-              )
-              .get(historyKey);
-            if (latest) {
-              const latestEntry = await tryOperationLogCoalescingEntry(latest, workspace);
-              if (
-                latestEntry &&
-                promptHistoryTarget(latestEntry.command) === promptTarget &&
-                sameWorkspaceRef(latestEntry.workspaceRef, entry.workspaceRef)
-              ) {
-                db.prepare(
-                  `UPDATE operation_log
+                )
+                .get(historyKey)
+            : undefined;
+          const latestEntry = latest
+            ? await tryOperationLogCoalescingEntry(latest, workspace)
+            : null;
+          return commitOperationHistoryChange(db, historyKey, () => {
+            db.prepare(
+              "DELETE FROM operation_log WHERE project_root = ? AND undone_at IS NOT NULL"
+            ).run(historyKey);
+            if (
+              latestEntry &&
+              promptHistoryTarget(latestEntry.command) === promptTarget &&
+              sameWorkspaceRef(latestEntry.workspaceRef, entry.workspaceRef)
+            ) {
+              db.prepare(
+                `UPDATE operation_log
                    SET graph_version_after = ?, command_json = ?, affected_json = ?
                    WHERE id = ? AND project_root = ?`
-                ).run(
-                  entry.graphVersionAfter,
-                  jsonString(entry.command),
-                  jsonString(mergeAffectedRefs(latestEntry.affected, entry.affected)),
-                  latestEntry.id,
-                  historyKey
-                );
-                return latestEntry.id;
-              }
+              ).run(
+                entry.graphVersionAfter,
+                jsonString(entry.command),
+                jsonString(mergeAffectedRefs(latestEntry.affected, entry.affected)),
+                latestEntry.id,
+                historyKey
+              );
+              return latestEntry.id;
             }
-          }
-          const result = db
-            .prepare(
-              `INSERT INTO operation_log
+            const result = db
+              .prepare(
+                `INSERT INTO operation_log
                (project_root, workspace_ref_json, graph_version_before, graph_version_after, command_json, inverse_json, affected_json, created_at, project_edge_restore_index)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            )
-            .run(
-              historyKey,
-              jsonString(entry.workspaceRef),
-              entry.graphVersionBefore,
-              entry.graphVersionAfter,
-              jsonString(entry.command),
-              jsonString(entry.inverse),
-              jsonString(entry.affected),
-              new Date().toISOString(),
-              entry.edgeRestoreIndex ?? null
-            );
-          return Number(result.lastInsertRowid);
+              )
+              .run(
+                historyKey,
+                jsonString(entry.workspaceRef),
+                entry.graphVersionBefore,
+                entry.graphVersionAfter,
+                jsonString(entry.command),
+                jsonString(entry.inverse),
+                jsonString(entry.affected),
+                new Date().toISOString(),
+                entry.edgeRestoreIndex ?? null
+              );
+            return Number(result.lastInsertRowid);
+          });
         } finally {
           db.close();
         }
@@ -277,9 +281,12 @@ export async function createSqlitePlanGraphStore(options: {
       async markUndone(id) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          db.prepare(
-            "UPDATE operation_log SET undone_at = ? WHERE id = ? AND project_root = ?"
-          ).run(new Date().toISOString(), id, historyKey);
+          await settleBeforeHistoryMutation(db);
+          commitOperationHistoryChange(db, historyKey, () => {
+            db.prepare(
+              "UPDATE operation_log SET undone_at = ? WHERE id = ? AND project_root = ?"
+            ).run(new Date().toISOString(), id, historyKey);
+          });
         } finally {
           db.close();
         }
@@ -287,9 +294,12 @@ export async function createSqlitePlanGraphStore(options: {
       async markRedone(id) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          db.prepare(
-            "UPDATE operation_log SET undone_at = NULL WHERE id = ? AND project_root = ?"
-          ).run(id, historyKey);
+          await settleBeforeHistoryMutation(db);
+          commitOperationHistoryChange(db, historyKey, () => {
+            db.prepare(
+              "UPDATE operation_log SET undone_at = NULL WHERE id = ? AND project_root = ?"
+            ).run(id, historyKey);
+          });
         } finally {
           db.close();
         }
@@ -297,6 +307,7 @@ export async function createSqlitePlanGraphStore(options: {
       async clear() {
         const db = await openPlanGraphDatabase(indexPath);
         try {
+          await settleBeforeHistoryMutation(db);
           clearOperationHistory(db, historyKey);
         } finally {
           db.close();
@@ -324,15 +335,15 @@ export async function createSqlitePlanGraphStore(options: {
       async stageProjectGraphCleanup(cleanup) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          stageProjectGraphHistoryCleanup(db, workspace, cleanup);
+          return stageProjectGraphHistoryCleanup(db, workspace, cleanup);
         } finally {
           db.close();
         }
       },
-      async settleProjectGraphCleanup() {
+      async settleProjectGraphCleanup(mode) {
         const db = await openPlanGraphDatabase(indexPath);
         try {
-          await settleProjectGraphHistoryCleanup(db, workspace);
+          return await settleProjectGraphHistoryCleanup(db, workspace, mode);
         } finally {
           db.close();
         }

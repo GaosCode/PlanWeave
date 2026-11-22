@@ -1,6 +1,5 @@
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import {
   withCanvasStorageMutation,
@@ -9,7 +8,8 @@ import {
 import { writeNewCanvasStorageIdentity } from "../package/packageStorageIdentity.js";
 import { initialManifest } from "../initWorkspace.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
-import { assertCurrentProjectWorkspace, requireInitializedProjectWorkspace } from "../project.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
+import { requireInitializedProjectWorkspace } from "../project.js";
 import { createEmptyState } from "../state.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import {
@@ -27,6 +27,7 @@ import {
   writeProjectGraph
 } from "./loadProjectGraph.js";
 import { projectCanvasWorkspace } from "./projectGraphWorkspace.js";
+import { withProjectGraphMutationOwner } from "./projectGraphMutationOwner.js";
 import { writeManifestTitle } from "./canvasWorkspaceContent.js";
 import {
   quarantineCanvasWorkspace,
@@ -112,6 +113,7 @@ async function lifecycleSnapshot(workspace: ProjectWorkspace): Promise<{
   loaded: LoadedProjectGraph;
   registry: TaskCanvasRegistry | null;
 }> {
+  await assertProjectGraphReplayAcknowledged(workspace);
   const loaded = await loadProjectGraphForWorkspace(workspace);
   if (loaded.source === "project_graph") return { loaded, registry: null };
   const path = join(workspace.workspaceRoot, "desktop", "canvases.json");
@@ -201,11 +203,11 @@ export async function renameProjectCanvas(input: {
 }> {
   const name = input.name.trim();
   if (!name) throw new Error("Task canvas name is required.");
-  const project = await requireInitializedProjectWorkspace(input.projectRoot);
-  return withProjectMutationLock(
-    project.workspaceRoot,
-    async () => {
-      await assertCurrentProjectWorkspace(project);
+  const captured = await requireInitializedProjectWorkspace(input.projectRoot);
+  return withProjectGraphMutationOwner(
+    captured,
+    `rename-canvas:${input.canvasId}`,
+    async (project) => {
       const snapshot = await lifecycleSnapshot(project);
       const canvas = requireLifecycleCanvas(snapshot, input.canvasId);
       const workspace = lifecycleCanvasWorkspace(snapshot, canvas);
@@ -244,8 +246,7 @@ export async function renameProjectCanvas(input: {
         }
         return { projectWorkspace: snapshot.loaded.workspace, canvas: nextCanvas, registryRecord };
       });
-    },
-    { operation: `rename-canvas:${input.canvasId}` }
+    }
   );
 }
 
@@ -302,11 +303,11 @@ export async function removeProjectCanvas(input: {
   const force = input.archive?.force === true;
   if (force && !input.archive?.reason?.trim())
     throw new Error("Archiving with --force requires a non-empty --reason.");
-  const project = await requireInitializedProjectWorkspace(input.projectRoot);
-  return withProjectMutationLock(
-    project.workspaceRoot,
-    async () => {
-      await assertCurrentProjectWorkspace(project);
+  const captured = await requireInitializedProjectWorkspace(input.projectRoot);
+  return withProjectGraphMutationOwner(
+    captured,
+    `${input.archive ? "archive" : "remove"}-canvas:${canvasId}`,
+    async (project) => {
       const snapshot = await lifecycleSnapshot(project);
       const canvas = requireLifecycleCanvas(snapshot, canvasId);
       let activeCanvasId: string | null = null;
@@ -372,7 +373,6 @@ export async function removeProjectCanvas(input: {
       }
       if (input.archive) return { activeCanvasId };
       return { activeCanvasId: null };
-    },
-    { operation: `${input.archive ? "archive" : "remove"}-canvas:${canvasId}` }
+    }
   );
 }

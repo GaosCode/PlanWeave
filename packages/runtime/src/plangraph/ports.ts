@@ -1,11 +1,12 @@
 import type {
   PlanGraphCommand,
   PlanGraphAffectedRefs,
-  PlanGraphCommandDiagnostic
+  PlanGraphCommandDiagnostic,
+  ProjectGraphCommand
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
-import type { PackageWorkspaceRef } from "../types.js";
+import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import type { LoadedPlanGraphPackage, PlanGraphPackageSnapshot } from "./packageRepository.js";
 import type { UpdateLayoutCommand } from "./commands.js";
 
@@ -73,7 +74,23 @@ export type ProjectGraphHistoryChange = Pick<
 export type ProjectGraphHistoryCleanup = {
   graphVersionAfter: string;
   changes: ProjectGraphHistoryChange[];
+  replay?: { graphVersionBefore: string; cursorId: number; operationId: number };
 };
+
+export type ProjectGraphHistorySettlement =
+  | { kind: "conflict"; graphVersion: string }
+  | {
+      kind: "replayed";
+      direction: "undo" | "redo";
+      operationId: number;
+      graphVersion: string;
+      workspace: ProjectWorkspace;
+      command: ProjectGraphCommand;
+    };
+
+export type ProjectGraphHistorySettlementMode =
+  | { mode: "legacy-only" }
+  | { mode: "acknowledge"; direction: "undo" | "redo" };
 
 export type ProjectGraphHistoryEntry = Omit<PlanGraphOperationLogEntry, "affected" | "createdAt">;
 
@@ -85,8 +102,10 @@ export type PlanGraphOperationLog = {
   markRedone(id: number): Promise<void>;
   clear(): Promise<void>;
   projectEntries(direction: "undo" | "redo"): AsyncIterable<ProjectGraphHistoryEntry>;
-  stageProjectGraphCleanup(cleanup: ProjectGraphHistoryCleanup): Promise<void>;
-  settleProjectGraphCleanup(): Promise<void>;
+  stageProjectGraphCleanup(cleanup: ProjectGraphHistoryCleanup): Promise<boolean>;
+  settleProjectGraphCleanup(
+    mode?: ProjectGraphHistorySettlementMode
+  ): Promise<ProjectGraphHistorySettlement | undefined>;
 };
 
 export type PlanGraphIndexStoreFactory = (options: {

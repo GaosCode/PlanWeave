@@ -9,7 +9,7 @@ import { runtimeStateSchema } from "../schema/runtimeState.js";
 import { withImportTransactionMutationAdmission } from "../package/importTransactionLock.js";
 import { withCanvasStorageReplacement } from "../package/withCanvasStorageMutation.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
-import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { assertCurrentProjectWorkspace } from "../project.js";
 import { cp, mkdir, readFile, rename } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
@@ -19,6 +19,7 @@ import type { ProjectWorkspace, ValidationIssue } from "../types.js";
 import { normalizeRegistry } from "../desktop/canvasRegistry.js";
 import { manifestSchema } from "../schema/manifest.js";
 import { canonicalCanvasWorkspacePaths, canonicalProjectCanvasNode } from "./canonicalWorkspace.js";
+import { withProjectGraphMutationOwner } from "./projectGraphMutationOwner.js";
 import { projectGraphFromLegacyRegistry } from "./migration.js";
 import { projectGraphManifestSchema } from "./schema.js";
 import {
@@ -397,10 +398,9 @@ async function quarantineLegacyPaths(
 }
 
 export async function applyDefaultCanvasWorkspaceMigration(
-  projectWorkspace: ProjectWorkspace
+  captured: ProjectWorkspace
 ): Promise<DefaultCanvasWorkspaceMigrationApplyResult> {
-  return withProjectMutationLock(projectWorkspace.workspaceRoot, async () => {
-    await assertCurrentProjectWorkspace(projectWorkspace);
+  const migrate = async (projectWorkspace: ProjectWorkspace) => {
     const canonicalPaths = canonicalDefaultCanvasWorkspacePaths(projectWorkspace);
     const storage = await resolveDefaultCanvasMigrationStorage(
       projectWorkspace,
@@ -429,7 +429,8 @@ export async function applyDefaultCanvasWorkspaceMigration(
         );
       }
     );
-  });
+  };
+  return withProjectGraphMutationOwner(captured, "migrate-default-canvas", migrate);
 }
 
 async function applyDefaultCanvasWorkspaceMigrationLocked(
@@ -451,6 +452,7 @@ async function applyDefaultCanvasWorkspaceMigrationLocked(
     );
   }
 
+  await assertProjectGraphReplayAcknowledged(projectWorkspace);
   return withImportTransactionMutationAdmission(
     [plan.legacyPaths.workspaceRoot, plan.canonicalPaths.workspaceRoot],
     [plan.legacyPaths, plan.canonicalPaths].flatMap((paths) => [

@@ -3,9 +3,9 @@ import { withCanvasStorageReplacement } from "../package/withCanvasStorageMutati
 import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { optionalStat } from "../fs/optionalFile.js";
-import { assertCurrentProjectWorkspace, requireInitializedProjectWorkspace } from "../project.js";
+import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
+import { requireInitializedProjectWorkspace } from "../project.js";
 import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import {
   commitCanvasWorkspaceWrite,
@@ -25,6 +25,7 @@ import {
   writeProjectGraph
 } from "./loadProjectGraph.js";
 import { materializeProjectGraphUnlocked } from "./materializeProjectGraph.js";
+import { withProjectGraphMutationOwner } from "./projectGraphMutationOwner.js";
 import { projectCanvasWorkspace } from "./projectGraphWorkspace.js";
 import { projectGraphManifestSchema } from "./schema.js";
 import type { LoadedProjectGraph, ProjectCanvasNode, ProjectGraphManifest } from "./types.js";
@@ -207,13 +208,10 @@ function nextDuplicatedCanvasName(
 
 function resolvePorts(
   ports: ProjectCanvasMutationPorts = {}
-): Required<Omit<ProjectCanvasMutationPorts, "activateCanvas">> &
-  Pick<ProjectCanvasMutationPorts, "activateCanvas"> {
+): Required<Omit<ProjectCanvasMutationPorts, "activateCanvas" | "withLock">> &
+  Pick<ProjectCanvasMutationPorts, "activateCanvas" | "withLock"> {
   return {
-    withLock:
-      ports.withLock ??
-      (async (projectWorkspaceRoot, operation, fn) =>
-        withProjectMutationLock(projectWorkspaceRoot, fn, { operation })),
+    withLock: ports.withLock,
     loadGraph: ports.loadGraph ?? loadProjectGraphForWorkspace,
     writeGraph: ports.writeGraph ?? writeProjectGraph,
     stage: ports.stage ?? stageCanvasWorkspaceWrite,
@@ -340,10 +338,10 @@ export async function createProjectCanvas(
   const lockSeed = input.requestedId?.trim() || (idMode === "random" ? "auto" : "slug");
   const lockLabel = `create-canvas:${lockSeed}`;
 
-  const projectWorkspace = await requireInitializedProjectWorkspace(projectRoot);
+  const captured = await requireInitializedProjectWorkspace(projectRoot);
 
   if (dryRun) {
-    const loaded = await ports.loadGraph(projectWorkspace);
+    const loaded = await ports.loadGraph(captured);
     const title = resolveCreateTitle(
       input,
       loaded.manifest.canvases.map((canvas) => canvas.title)
@@ -375,13 +373,12 @@ export async function createProjectCanvas(
     });
   }
 
-  return ports.withLock(projectWorkspace.workspaceRoot, lockLabel, async () => {
+  const mutate = async (projectWorkspace: ProjectWorkspace) => {
     // Unlocked primitive: outer withLock already owns the project mutation lane.
     // Public materializeProjectGraph also takes the same lock for external callers.
-    await assertCurrentProjectWorkspace(projectWorkspace);
+    await assertProjectGraphReplayAcknowledged(projectWorkspace);
     await materializeProjectGraphUnlocked(projectWorkspace);
-    const lockedWorkspace = projectWorkspace;
-    const loaded = await ports.loadGraph(lockedWorkspace);
+    const loaded = await ports.loadGraph(projectWorkspace);
     const title = resolveCreateTitle(
       input,
       loaded.manifest.canvases.map((canvas) => canvas.title)
@@ -396,22 +393,22 @@ export async function createProjectCanvas(
       baseId,
       existingIds,
       finalRootForId(id) {
-        return projectCanvasWorkspace(loaded.workspace, canonicalProjectCanvasNode({ id, title }))
+        return projectCanvasWorkspace(projectWorkspace, canonicalProjectCanvasNode({ id, title }))
           .workspaceRoot;
       }
     });
     const canvas = canonicalProjectCanvasNode({ id: canvasId, title });
-    const canvasWorkspace = projectCanvasWorkspace(loaded.workspace, canvas);
+    const canvasWorkspace = projectCanvasWorkspace(projectWorkspace, canvas);
 
-    const staged = await ports.stage(loaded.workspace, {
+    const staged = await ports.stage(projectWorkspace, {
       canvasId,
       finalRoot: canvasWorkspace.workspaceRoot
     });
     try {
       await ports.writeEmpty(staged.workspace, title);
-      await ports.commit(loaded.workspace, staged);
+      await ports.commit(projectWorkspace, staged);
     } catch (error) {
-      await cleanupFailedStaging(ports, loaded.workspace, staged.stagingRoot, error, "create");
+      await cleanupFailedStaging(ports, projectWorkspace, staged.stagingRoot, error, "create");
     }
 
     const nextManifest: ProjectGraphManifest = {
@@ -419,9 +416,9 @@ export async function createProjectCanvas(
       canvases: [...loaded.manifest.canvases, canvas]
     };
     try {
-      await ports.writeGraph(loaded.workspace, nextManifest);
+      await ports.writeGraph(projectWorkspace, nextManifest);
     } catch (error) {
-      await compensateFailedGraphWrite(ports, loaded.workspace, canvasId, canvasWorkspace, error);
+      await compensateFailedGraphWrite(ports, projectWorkspace, canvasId, canvasWorkspace, error);
     }
 
     let activated = false;
@@ -442,10 +439,14 @@ export async function createProjectCanvas(
       title,
       created: true,
       activated,
-      projectWorkspace: loaded.workspace,
+      projectWorkspace,
       canvasWorkspace,
       persisted: true
     });
+  };
+  return withProjectGraphMutationOwner(captured, lockLabel, mutate, {
+    withLock: ports.withLock,
+    validateDefaultCanvas: true
   });
 }
 
@@ -459,14 +460,13 @@ export async function duplicateProjectCanvas(
 ): Promise<ProjectCanvasMutationResult> {
   const projectRoot = input.projectRoot;
   const ports = resolvePorts(input.ports);
-  const projectWorkspace = await requireInitializedProjectWorkspace(projectRoot);
+  const captured = await requireInitializedProjectWorkspace(projectRoot);
   const lockLabel = `duplicate-canvas:${input.sourceCanvasId}`;
 
-  return ports.withLock(projectWorkspace.workspaceRoot, lockLabel, async () => {
-    await assertCurrentProjectWorkspace(projectWorkspace);
+  const mutate = async (projectWorkspace: ProjectWorkspace) => {
+    await assertProjectGraphReplayAcknowledged(projectWorkspace);
     await materializeProjectGraphUnlocked(projectWorkspace);
-    const lockedWorkspace = projectWorkspace;
-    const loaded = await ports.loadGraph(lockedWorkspace);
+    const loaded = await ports.loadGraph(projectWorkspace);
     const sourceCanvas = loaded.manifest.canvases.find(
       (candidate) => candidate.id === input.sourceCanvasId
     );
@@ -485,23 +485,23 @@ export async function duplicateProjectCanvas(
       baseId,
       existingIds,
       finalRootForId(id) {
-        return projectCanvasWorkspace(loaded.workspace, canonicalProjectCanvasNode({ id, title }))
+        return projectCanvasWorkspace(projectWorkspace, canonicalProjectCanvasNode({ id, title }))
           .workspaceRoot;
       }
     });
     const canvas = canonicalProjectCanvasNode({ id: canvasId, title });
-    const sourceWorkspace = projectCanvasWorkspace(loaded.workspace, sourceCanvas);
-    const canvasWorkspace = projectCanvasWorkspace(loaded.workspace, canvas);
+    const sourceWorkspace = projectCanvasWorkspace(projectWorkspace, sourceCanvas);
+    const canvasWorkspace = projectCanvasWorkspace(projectWorkspace, canvas);
 
-    const staged = await ports.stage(loaded.workspace, {
+    const staged = await ports.stage(projectWorkspace, {
       canvasId,
       finalRoot: canvasWorkspace.workspaceRoot
     });
     try {
       await ports.populateDuplicate(sourceWorkspace, staged.workspace, title);
-      await ports.commit(loaded.workspace, staged);
+      await ports.commit(projectWorkspace, staged);
     } catch (error) {
-      await cleanupFailedStaging(ports, loaded.workspace, staged.stagingRoot, error, "duplication");
+      await cleanupFailedStaging(ports, projectWorkspace, staged.stagingRoot, error, "duplication");
     }
 
     const nextManifest: ProjectGraphManifest = {
@@ -509,9 +509,9 @@ export async function duplicateProjectCanvas(
       canvases: [...loaded.manifest.canvases, canvas]
     };
     try {
-      await ports.writeGraph(loaded.workspace, nextManifest);
+      await ports.writeGraph(projectWorkspace, nextManifest);
     } catch (error) {
-      await compensateFailedGraphWrite(ports, loaded.workspace, canvasId, canvasWorkspace, error);
+      await compensateFailedGraphWrite(ports, projectWorkspace, canvasId, canvasWorkspace, error);
     }
 
     return mutationResult({
@@ -519,10 +519,14 @@ export async function duplicateProjectCanvas(
       title,
       created: true,
       activated: false,
-      projectWorkspace: loaded.workspace,
+      projectWorkspace,
       canvasWorkspace,
       persisted: true
     });
+  };
+  return withProjectGraphMutationOwner(captured, lockLabel, mutate, {
+    withLock: ports.withLock,
+    validateDefaultCanvas: true
   });
 }
 

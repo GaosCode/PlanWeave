@@ -842,6 +842,7 @@ describe("project graph history after removing legacy same-canvas edges", () => 
 
   it.each([
     "undo",
+    "repeat-cleanup",
     "project-edit",
     "canvas-edit",
     "external-edit",
@@ -870,6 +871,19 @@ describe("project graph history after removing legacy same-canvas edges", () => 
 
     const options = { projectRoot: await resolveProjectCanvasWorkspace(root, "default") };
     const { log: reopened } = await createSqlitePlanGraphStore(options);
+    if (nextAction === "repeat-cleanup") {
+      const { workspace } = await loadProjectGraph(root);
+      const graphPath = projectGraphPath(workspace);
+      const bytes = await readFile(graphPath);
+      await expect(removeCrossTaskDependency(root, a.from, a.to)).resolves.toMatchObject({
+        ok: true
+      });
+      expect(await readFile(graphPath)).toEqual(bytes);
+      expect((await reopened.latestUndoable())?.id).toBe(legalId);
+      expect(
+        (await historyRows(options.projectRoot)).find((row) => row.id === legacyId)
+      ).toMatchObject({ retired: 1 });
+    }
     if (nextAction === "clear") {
       await reopened.clear();
       await expect(undoPlanGraphCommand(options)).resolves.toMatchObject({

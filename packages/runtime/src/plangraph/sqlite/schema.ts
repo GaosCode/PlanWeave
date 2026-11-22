@@ -113,7 +113,22 @@ export function ensureSchema(db: SqliteDatabase): void {
       replacement_after TEXT,
       replacement_command TEXT,
       replay_direction TEXT CHECK (replay_direction IN ('undo', 'redo')),
+      replay_before TEXT,
+      replay_cursor_id INTEGER,
+      replay_operation_state TEXT,
       PRIMARY KEY (project_root, operation_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS completed_project_graph_history_replay (
+      project_root TEXT PRIMARY KEY,
+      project_created_at TEXT,
+      operation_id INTEGER NOT NULL,
+      replay_direction TEXT NOT NULL CHECK (replay_direction IN ('undo', 'redo')),
+      graph_version TEXT NOT NULL,
+      command_json TEXT NOT NULL,
+      operation_state TEXT NOT NULL,
+      undo_cursor INTEGER,
+      redo_cursor INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS projection_versions (
@@ -149,17 +164,24 @@ export function ensureSchema(db: SqliteDatabase): void {
       throw error;
     }
   }
-  const hasReplayDirection = () =>
-    db
+  const replayColumns = [
+    ["replay_direction", "TEXT CHECK (replay_direction IN ('undo', 'redo'))"],
+    ["replay_before", "TEXT"],
+    ["replay_cursor_id", "INTEGER"],
+    ["replay_operation_state", "TEXT"]
+  ];
+  const missingReplayColumns = () => {
+    const tableColumns = db
       .prepare("PRAGMA table_info(pending_project_graph_history_cleanup)")
-      .all()
-      .some((column) => isRecord(column) && column.name === "replay_direction");
-  if (!hasReplayDirection()) {
+      .all();
+    return replayColumns.filter(([name]) => !tableColumns.some((column) => column.name === name));
+  };
+  if (missingReplayColumns().length > 0) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (!hasReplayDirection()) {
+      for (const [column, declaration] of missingReplayColumns()) {
         db.exec(
-          "ALTER TABLE pending_project_graph_history_cleanup ADD COLUMN replay_direction TEXT CHECK (replay_direction IN ('undo', 'redo'))"
+          `ALTER TABLE pending_project_graph_history_cleanup ADD COLUMN ${column} ${declaration}`
         );
       }
       db.exec("COMMIT");
