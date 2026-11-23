@@ -2,7 +2,9 @@ import type {
   PlanGraphCommand,
   PlanGraphAffectedRefs,
   PlanGraphCommandDiagnostic,
-  ProjectGraphCommand
+  ProjectGraphCommand,
+  AddTaskDependencyCommand,
+  RemoveTaskDependencyCommand
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
@@ -39,11 +41,15 @@ export type PlanGraphProjectionVersion = {
   updatedAt: string;
 };
 
+export type CanvasOperationHistoryWrite = { indexPath?: string; changesHistory: boolean };
+
 export type PlanGraphPackageRepository = {
   load(projectRoot: PackageWorkspaceRef): Promise<LoadedPlanGraphPackage>;
   commit(options: {
     projectRoot: PackageWorkspaceRef;
     mutation: PlanPackageGraphMutation;
+    beforeWrite?: () => Promise<PlanGraphCommandDiagnostic | undefined>;
+    history?: CanvasOperationHistoryWrite;
   }): Promise<PlanGraphCommandDiagnostic[]>;
   packageFilePath(loaded: LoadedPlanGraphPackage, packagePath: string): string;
 };
@@ -75,19 +81,35 @@ export type ProjectGraphHistoryChange = Pick<
 export type ProjectGraphHistoryCleanup = {
   graphVersionAfter: string;
   changes: ProjectGraphHistoryChange[];
-  replay?: { graphVersionBefore: string; cursorId: number; operationId: number };
+  replay?: {
+    graphVersionBefore: string;
+    cursorId: number;
+    operationId: number;
+    canvasWorkspace?: ProjectWorkspace;
+  };
 };
 
+export type CanvasDependencyReplayCommand = AddTaskDependencyCommand | RemoveTaskDependencyCommand;
+
 export type ProjectGraphHistorySettlement =
-  | { kind: "conflict"; graphVersion: string }
-  | {
+  | { kind: "conflict"; graphVersion: string; canvas?: true }
+  | ({
       kind: "replayed";
       direction: "undo" | "redo";
       operationId: number;
       graphVersion: string;
       workspace: ProjectWorkspace;
-      command: ProjectGraphCommand;
-    };
+    } & (
+      | { command: ProjectGraphCommand; canvas?: undefined }
+      | {
+          command: CanvasDependencyReplayCommand;
+          canvas: {
+            packageFingerprint: string;
+            inverse: CanvasDependencyReplayCommand;
+            affected: PlanGraphAffectedRefs;
+          };
+        }
+    ));
 
 export type ProjectGraphHistorySettlementMode =
   | { mode: "legacy-only" }

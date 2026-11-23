@@ -66,19 +66,24 @@ function projectGraphFingerprint(graphVersion: string): string {
 export function pendingProjectGraphReplayConflict(
   command: PlanGraphCommand,
   graphVersion: string,
-  operation: "replay" | "edit" = "replay"
+  operation: "replay" | "edit" | "canvas-replay" = "replay"
 ): PlanGraphCommandResult {
+  const canvas = operation === "canvas-replay";
   return fail({
     command,
     diagnostics: [
       diagnostic(
         "graph_version_conflict",
-        `Project graph or operation history diverged from an interrupted project graph ${operation}, or it must be recovered first.`,
-        "project-graph.json"
+        canvas
+          ? "Canvas package or operation history diverged from an interrupted canvas replay, or it must be recovered first."
+          : `Project graph or operation history diverged from an interrupted project graph ${operation}, or it must be recovered first.`,
+        canvas ? "manifest.json" : "project-graph.json"
       )
     ],
     graphVersion,
-    packageFingerprint: projectGraphFingerprint(graphVersion)
+    packageFingerprint: canvas
+      ? graphVersion.slice("pgv-".length)
+      : projectGraphFingerprint(graphVersion)
   });
 }
 
@@ -370,7 +375,11 @@ async function executeProjectGraphCommandLocked(
   } else {
     const settled = await store.log.settleProjectGraphCleanup();
     if (settled?.kind === "conflict")
-      return pendingProjectGraphReplayConflict(command, settled.graphVersion);
+      return pendingProjectGraphReplayConflict(
+        command,
+        settled.graphVersion,
+        settled.canvas ? "canvas-replay" : "replay"
+      );
   }
   if (!historyReplay && removedSameCanvasEdge) {
     const changes = await prepareProjectGraphHistoryCleanup(

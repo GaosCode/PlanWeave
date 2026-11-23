@@ -32,6 +32,13 @@ export function discardReplayAcknowledgement(db: SqliteDatabase, historyKey: str
   db.prepare("DELETE FROM completed_project_graph_history_replay WHERE project_root = ?").run(
     historyKey
   );
+  if (
+    db
+      .prepare("SELECT 1 FROM completed_project_graph_history_replay WHERE project_root = ?")
+      .get(historyKey)
+  ) {
+    throw new Error("SQLite did not clear the PlanGraph replay receipt.");
+  }
 }
 
 export function truncateRedoBranch(db: SqliteDatabase, historyKey: string): void {

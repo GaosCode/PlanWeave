@@ -19,6 +19,8 @@ import { resolveTaskCanvasWorkspace } from "../desktop/canvasApi.js";
 import { ImportTransaction } from "./importTransaction.js";
 import { manifestSchema } from "../schema/manifest.js";
 import { packageFingerprintFromContent } from "../plangraph/hash.js";
+import { assertCanvasReplayWriteAllowed } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
+import { withCurrentProjectWorkspace } from "../project.js";
 import { withPackageFileConsistency } from "./packageFileConsistency.js";
 import {
   manifestPromptContentMembers,
@@ -211,7 +213,8 @@ export async function restorePackageSnapshot(input: {
       throw new Error(`package_snapshot_digest_mismatch:${file.path}`);
     }
   }
-  await withPackageFileConsistency([workspace.packageDir], async () => {
+  const restore = async () => {
+    await assertCanvasReplayWriteAllowed(workspace);
     await mkdir(dirname(workspace.packageDir), { recursive: true });
     const staging = await mkdtemp(join(dirname(workspace.packageDir), ".planweave-snapshot-"));
     const transaction = await ImportTransaction.create({ workspaceRoot: workspace.workspaceRoot });
@@ -257,5 +260,8 @@ export async function restorePackageSnapshot(input: {
       }
       throw error;
     }
-  });
+  };
+  await withCurrentProjectWorkspace(workspace, () =>
+    withPackageFileConsistency([workspace.packageDir], restore)
+  );
 }

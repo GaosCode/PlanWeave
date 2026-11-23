@@ -33,6 +33,7 @@ import {
   undoOrder
 } from "./operationLogRows.js";
 import {
+  assertCanvasHistoryClearSafe,
   clearOperationHistory,
   commitOperationHistoryChange,
   pendingProjectGraphHistoryConflict,
@@ -139,7 +140,10 @@ export async function createSqlitePlanGraphStore(options: {
   ): Promise<PlanGraph> => {
     const db = await openPlanGraphDatabase(indexPath);
     try {
-      if (rebuildOptions.clearHistory) await settleBeforeHistoryMutation(db);
+      if (rebuildOptions.clearHistory) {
+        assertCanvasHistoryClearSafe(db, historyKey);
+        await settleBeforeHistoryMutation(db);
+      }
       const loaded = await loadPlanGraphPackage(options.projectRoot, {
         snapshot: rebuildOptions.snapshot
       });
@@ -166,7 +170,10 @@ export async function createSqlitePlanGraphStore(options: {
       }
       const db = await openPlanGraphDatabase(indexPath);
       try {
-        if (rebuildOptions.clearHistory) await settleBeforeHistoryMutation(db);
+        if (rebuildOptions.clearHistory) {
+          assertCanvasHistoryClearSafe(db, historyKey);
+          await settleBeforeHistoryMutation(db);
+        }
         const loaded = await loadPlanGraphPackage(options.projectRoot, {
           snapshot: rebuildOptions.snapshot
         });
@@ -312,6 +319,7 @@ export async function createSqlitePlanGraphStore(options: {
       async clear() {
         const db = await openPlanGraphDatabase(indexPath);
         try {
+          assertCanvasHistoryClearSafe(db, historyKey);
           await settleBeforeHistoryMutation(db);
           clearOperationHistory(db, historyKey);
         } finally {

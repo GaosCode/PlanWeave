@@ -26,6 +26,8 @@ import { withPackageFileConsistency } from "../package/packageFileConsistency.js
 import { assertNoPendingImportTransactionWrite } from "../package/importTransaction.js";
 import { resolvePackagePath } from "../package/resolvePackagePath.js";
 import { stableJson } from "../plangraph/hash.js";
+import type { CanvasOperationHistoryWrite } from "../plangraph/ports.js";
+import { assertCanvasReplayWriteAllowed } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { preparePromptReferenceSideEffects } from "./promptRemoval.js";
 import { manifestNodeSchema, manifestSchema } from "../schema/manifest.js";
 import {
@@ -253,11 +255,19 @@ export function checkPlanPackageGraphMutationVersion(
 export async function commitPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
+  beforeWrite?: () => Promise<ValidationIssue | undefined>;
+  history?: CanvasOperationHistoryWrite;
 }): Promise<GraphEditResult> {
   const { workspace } = await loadPackage(options.projectRoot);
   return withCurrentProjectWorkspace(workspace, () =>
     withCanvasStorageMutation(workspace, async () => {
       await assertCurrentCanvasWorkspace(workspace);
+      if (
+        options.mutation.sideEffects.length > 0 ||
+        stableJson(options.mutation.baseManifest) !== stableJson(options.mutation.nextManifest)
+      ) {
+        await assertCanvasReplayWriteAllowed(workspace, options.history);
+      }
       return commitStagedPlanPackageGraphMutation({ ...options, projectRoot: workspace });
     })
   );
@@ -267,6 +277,7 @@ export async function commitPlanPackageGraphMutation(options: {
 export async function commitStagedPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
+  beforeWrite?: () => Promise<ValidationIssue | undefined>;
 }): Promise<GraphEditResult> {
   const prepared = prepareManifestForWrite(options.mutation.nextManifest);
   if (!prepared.ok) {
@@ -293,6 +304,8 @@ export async function commitStagedPlanPackageGraphMutation(options: {
           workspace.packageDir,
           options.mutation
         );
+        const rejected = await options.beforeWrite?.();
+        if (rejected) return result(current.manifest, [], [rejected]);
         await applyMutationSideEffectsWithRollback(workspace.packageDir, sideEffects, () =>
           writeJsonFile(workspace.manifestFile, prepared.value.manifest)
         );

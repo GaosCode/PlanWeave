@@ -11,6 +11,7 @@ import {
 import { promptWatchAliases } from "../package/promptInventory.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
 import { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "../plangraph/sqliteIndex.js";
+import { hasPeerCanvasReplayReceipt } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { resolveProjectWorkspaceInHome, withCurrentProjectWorkspace } from "../project.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
@@ -227,6 +228,16 @@ async function indexPlanGraphExternalChange(
       (redo ?? undo) !== graph.graphVersion ||
       (undo !== undefined && undo !== graph.graphVersion)
     ) {
+      const replay = await store.log.settleProjectGraphCleanup();
+      if (
+        replay?.kind === "replayed" &&
+        replay.canvas &&
+        replay.workspace.workspaceRoot === workspace.workspaceRoot &&
+        replay.graphVersion === graph.graphVersion
+      )
+        return result;
+      if (replay?.kind !== "conflict" && (await hasPeerCanvasReplayReceipt(workspace)))
+        return result;
       await store.log.clear();
     }
     return result;

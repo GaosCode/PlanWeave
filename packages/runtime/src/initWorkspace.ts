@@ -11,6 +11,7 @@ import { withPackageFileConsistency } from "./package/packageFileConsistency.js"
 import { cp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { optionalStat } from "./fs/optionalFile.js";
+import { assertProjectGraphReplayAcknowledged } from "./plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { withProjectMutationLock } from "./fs/withProjectMutationLock.js";
 import { readProjectMetadataFile } from "./projectMetadata.js";
 import { resolvePlanweaveHome } from "./paths.js";
@@ -117,7 +118,10 @@ async function initializeWorkspaceLocked(
       `PlanWeave workspace for project '${workspace.rootPath}' has not been initialized.`
     );
   }
-  if (resetting) await assertCurrentProjectWorkspace(workspace);
+  if (resetting) {
+    await assertCurrentProjectWorkspace(workspace);
+    await assertProjectGraphReplayAcknowledged(workspace);
+  }
 
   let backup: InitWorkspaceResult["backup"];
   const initializeStorage = async () => {

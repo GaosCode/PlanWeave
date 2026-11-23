@@ -9,6 +9,12 @@ import { optionalStat } from "../fs/optionalFile.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { dirname } from "node:path";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
+import {
+  isCanvasDependencyReplayCommand,
+  isCanvasDependencyReplayPair,
+  stageCanvasDependencyReplay,
+  type CanvasHistoryReplay
+} from "./canvasDependencyReplay.js";
 import { PlanGraphOperationLogParseError } from "./commandSchema.js";
 import { handlerForCommand, type PlanGraphCommandHandler } from "./commandHandlers/index.js";
 import { diagnostic, isPlanGraphCommandDiagnostic } from "./commandHandlers/types.js";
@@ -18,7 +24,11 @@ import {
   prepareReviewPipelineInverse,
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
-import { stableJson } from "./hash.js";
+import {
+  graphVersionFromPackageFingerprint,
+  packageFingerprintFromContent,
+  stableJson
+} from "./hash.js";
 import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 import {
   appliedProjectGraphCommand,
@@ -44,8 +54,10 @@ import { emptyAffectedRefs } from "./commands.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   PlanGraphCommandDependencies,
+  PlanGraphOperationLog,
   PlanGraphOperationLogEntry,
-  ProjectGraphHistoryChange
+  ProjectGraphHistoryChange,
+  ProjectGraphHistorySettlement
 } from "./ports.js";
 
 export type ExecutePlanGraphCommandOptions = {
@@ -249,7 +261,6 @@ async function existingHistoryStoreForWrite(
   workspace: ProjectWorkspace,
   dependencies: ResolvedPlanGraphCommandDependencies
 ) {
-  if (options.recordOperation === false) return;
   const indexPath =
     options.indexPath ??
     defaultPlanGraphIndexPath({
@@ -313,7 +324,11 @@ async function executeLayoutCommand(
     return pendingProjectGraphReplayConflict(command, edit.graphVersion, "edit");
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
-    return pendingProjectGraphReplayConflict(command, settled.graphVersion);
+    return pendingProjectGraphReplayConflict(
+      command,
+      settled.graphVersion,
+      settled.canvas ? "canvas-replay" : "replay"
+    );
   try {
     await dependencies.layoutStore.write(options.projectRoot, command.layoutScope, command.layout);
   } catch (caught) {
@@ -374,7 +389,8 @@ export async function executePlanGraphCommand(
 }
 
 async function executePlanGraphCommandLocked(
-  options: ExecutePlanGraphCommandOptions
+  options: ExecutePlanGraphCommandOptions,
+  historyReplay?: CanvasHistoryReplay | "legacy-replay"
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
@@ -396,7 +412,8 @@ async function executePlanGraphCommandLocked(
     return executeLayoutCommand(options, dependencies);
   }
   const recordOperation = options.recordOperation ?? true;
-  const loaded = await dependencies.repository.load(options.projectRoot);
+  const canvasReplay = typeof historyReplay === "object" ? historyReplay : undefined;
+  const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const handler = handlerForCommand(options.command);
   if (!handler) {
     return fail({
@@ -497,16 +514,56 @@ async function executePlanGraphCommandLocked(
     };
   }
 
-  const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const existingStore = canvasReplay
+    ? undefined
+    : await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
   const edit = await existingStore?.log.settleProjectGraphEdit();
   if (edit?.kind === "conflict")
     return pendingProjectGraphReplayConflict(options.command, edit.graphVersion, "edit");
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
-    return pendingProjectGraphReplayConflict(options.command, settled.graphVersion);
+    return pendingProjectGraphReplayConflict(
+      options.command,
+      settled.graphVersion,
+      settled.canvas ? "canvas-replay" : "replay"
+    );
+  if (canvasReplay) {
+    const candidate = graphVersionFromPackageFingerprint(
+      packageFingerprintFromContent(mutation.nextManifest, loaded.promptMarkdownByPath)
+    );
+    if (candidate !== canvasReplay.targetVersion) {
+      return fail({
+        command: options.command,
+        diagnostics: [
+          diagnostic(
+            "graph_version_conflict",
+            "Canvas replay would not produce the recorded target version.",
+            "manifest.json"
+          )
+        ],
+        graphVersion: loaded.graph.graphVersion,
+        packageFingerprint: loaded.graph.packageFingerprint
+      });
+    }
+  }
   const commitDiagnostics = await dependencies.repository.commit({
     projectRoot: options.projectRoot,
-    mutation
+    mutation,
+    history: {
+      indexPath: options.indexPath,
+      changesHistory: recordOperation || historyReplay !== undefined
+    },
+    beforeWrite:
+      canvasReplay &&
+      (async () => {
+        if (!(await stageCanvasDependencyReplay(canvasReplay))) {
+          return diagnostic(
+            "graph_version_conflict",
+            "The canvas replay no longer matches the operation history.",
+            "manifest.json"
+          );
+        }
+      })
   });
   if (commitDiagnostics.length > 0) {
     return fail({
@@ -515,6 +572,25 @@ async function executePlanGraphCommandLocked(
       graphVersion: loaded.graph.graphVersion,
       packageFingerprint: loaded.graph.packageFingerprint
     });
+  }
+
+  if (canvasReplay) {
+    const receipt = await canvasReplay.log.settleProjectGraphCleanup({
+      mode: "acknowledge",
+      direction: canvasReplay.direction
+    });
+    if (
+      receipt?.kind !== "replayed" ||
+      !receipt.canvas ||
+      receipt.operationId !== canvasReplay.entry.id
+    ) {
+      return pendingProjectGraphReplayConflict(
+        options.command,
+        receipt?.graphVersion ?? loaded.graph.graphVersion,
+        "canvas-replay"
+      );
+    }
+    return appliedHistoryReplay(receipt);
   }
 
   const affected = affectedRefs(options.command, mutation, loaded, handler);
@@ -555,7 +631,8 @@ async function applyHistoryCommand(
   expectedGraphVersion: string,
   workspaceRef: PackageWorkspaceRef,
   inverseOf: PlanGraphCommand | undefined,
-  projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion">
+  projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion">,
+  log: PlanGraphOperationLog
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
@@ -591,16 +668,52 @@ async function applyHistoryCommand(
       packageFingerprint: loaded.graph.packageFingerprint
     });
   }
+  if (
+    !projectReplay.recoveryChanges &&
+    isCanvasDependencyReplayCommand(projectReplay.entry.command)
+  ) {
+    if (
+      !isCanvasDependencyReplayPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
+      Array.isArray(command) ||
+      !isCanvasDependencyReplayCommand(command)
+    ) {
+      return fail({
+        command: projectReplay.entry.command,
+        graphVersion: loaded.graph.graphVersion,
+        packageFingerprint: loaded.graph.packageFingerprint,
+        diagnostics: [
+          diagnostic(
+            "history_command_invalid",
+            "Canvas dependency history has an incompatible inverse command.",
+            "operation_log"
+          )
+        ]
+      });
+    }
+    return executePlanGraphCommandLocked(
+      {
+        ...options,
+        projectRoot: loaded.workspace,
+        command: await commandForHistoryReplay(command, loaded.workspace.packageDir, inverseOf),
+        recordOperation: false,
+        dependencies
+      },
+      { ...projectReplay, loaded, log }
+    );
+  }
   const commands = Array.isArray(command) ? command : [command];
   let latest: PlanGraphCommandResult | null = null;
   for (const item of commands) {
-    latest = await executePlanGraphCommand({
-      ...options,
-      projectRoot: workspaceRef,
-      command: await commandForHistoryReplay(item, loaded.workspace.packageDir, inverseOf),
-      recordOperation: false,
-      dependencies
-    });
+    latest = await executePlanGraphCommandLocked(
+      {
+        ...options,
+        projectRoot: loaded.workspace,
+        command: await commandForHistoryReplay(item, loaded.workspace.packageDir, inverseOf),
+        recordOperation: false,
+        dependencies
+      },
+      "legacy-replay"
+    );
     if (!latest.ok) {
       return latest;
     }
@@ -663,6 +776,29 @@ function emptyHistory(direction: "undo" | "redo"): PlanGraphCommandResult {
   });
 }
 
+function appliedHistoryReplay(
+  replay: Extract<ProjectGraphHistorySettlement, { kind: "replayed" }>
+): AppliedPlanGraphCommand {
+  if (!replay.canvas) {
+    return {
+      ...appliedProjectGraphCommand(replay.workspace, replay.command, replay.graphVersion),
+      operationId: replay.operationId
+    };
+  }
+  return {
+    ok: true,
+    workspaceRef: replay.workspace,
+    graphVersion: replay.graphVersion,
+    packageFingerprint: replay.canvas.packageFingerprint,
+    command: replay.command,
+    inverse: replay.canvas.inverse,
+    affected: replay.canvas.affected,
+    changedPaths: [replay.workspace.manifestFile],
+    diagnostics: [],
+    operationId: replay.operationId
+  };
+}
+
 async function replayPlanGraphHistory(
   options: PlanGraphHistoryOptions & { projectRoot: ProjectWorkspace },
   direction: "undo" | "redo"
@@ -693,7 +829,8 @@ async function replayPlanGraphHistory(
         entry,
         cursorId,
         recoveryChanges: changes
-      }
+      },
+      log
     );
 
   try {
@@ -708,14 +845,12 @@ async function replayPlanGraphHistory(
     if (settled?.kind === "conflict") {
       return pendingProjectGraphReplayConflict(
         emptyHistory(direction).command,
-        settled.graphVersion
+        settled.graphVersion,
+        settled.canvas ? "canvas-replay" : "replay"
       );
     }
     if (settled?.kind === "replayed" && settled.direction === direction) {
-      return {
-        ...appliedProjectGraphCommand(settled.workspace, settled.command, settled.graphVersion),
-        operationId: settled.operationId
-      };
+      return appliedHistoryReplay(settled);
     }
     const entry = await latest();
     if (!entry) return emptyHistory(direction);

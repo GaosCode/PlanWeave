@@ -22,7 +22,6 @@ import {
   sha256Hex,
   stableJson
 } from "./hash.js";
-import type { PlanPackageGraphMutation } from "../graph/mutation.js";
 import type {
   CompiledExecutionGraph,
   PackageWorkspaceRef,
@@ -30,6 +29,8 @@ import type {
   ProjectWorkspace
 } from "../types.js";
 import type { PlanGraphCommandDiagnostic } from "./commands.js";
+import type { PlanGraphPackageRepository } from "./ports.js";
+import { CanvasReplayWriteConflict } from "./sqlite/projectGraphHistoryAdmission.js";
 import type { PlanGraph, PromptIndexEntry } from "./domain/types.js";
 
 export type LoadedPlanGraphPackage = {
@@ -323,16 +324,20 @@ export async function loadPlanGraphPackageMetadata(
   };
 }
 
-export async function commitPlanGraphPackageMutation(options: {
-  projectRoot: PackageWorkspaceRef;
-  mutation: PlanPackageGraphMutation;
-}): Promise<PlanGraphCommandDiagnostic[]> {
-  const result = await commitPlanPackageGraphMutation(options);
-  return result.diagnostics.map((diagnostic) => ({
-    code: diagnostic.code,
-    message: diagnostic.message,
-    path: diagnostic.path
-  }));
+export async function commitPlanGraphPackageMutation(
+  options: Parameters<PlanGraphPackageRepository["commit"]>[0]
+): Promise<PlanGraphCommandDiagnostic[]> {
+  try {
+    const result = await commitPlanPackageGraphMutation(options);
+    return result.diagnostics.map((diagnostic) => ({
+      code: diagnostic.code,
+      message: diagnostic.message,
+      path: diagnostic.path
+    }));
+  } catch (error) {
+    if (!(error instanceof CanvasReplayWriteConflict)) throw error;
+    return [{ code: error.code, message: error.message, path: "manifest.json" }];
+  }
 }
 
 export async function readPackagePromptMarkdown(

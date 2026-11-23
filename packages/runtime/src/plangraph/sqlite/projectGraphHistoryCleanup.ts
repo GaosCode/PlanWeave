@@ -1,6 +1,15 @@
-import { loadProjectGraphForWorkspace, type LoadedProjectGraph } from "../../projectGraph/index.js";
+import { assertCurrentCanvasWorkspace } from "../../package/assertCurrentCanvasWorkspace.js";
+import { assertResultsStorageIdentity } from "../../package/packageStorageIdentity.js";
+import { assertCurrentProjectWorkspace } from "../../project.js";
+import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
+import {
+  isCanvasDependencyReplayCommand,
+  isCanvasDependencyReplayPair
+} from "../canvasDependencyReplay.js";
 import { parsePlanGraphCommand } from "../commandSchema.js";
+import type { PlanGraph } from "../domain/types.js";
+import { loadPlanGraphPackage } from "../packageRepository.js";
 import type {
   ProjectGraphHistoryCleanup,
   ProjectGraphHistorySettlement,
@@ -9,19 +18,27 @@ import type {
 import { isProjectGraphCommand, projectGraphVersion } from "../projectGraphTransition.js";
 import { jsonString, nullableStringColumn, numberColumn, stringColumn } from "./columns.js";
 import type { SqliteDatabase } from "./connection.js";
+import { writeGraphIndex } from "./graphRows.js";
 import {
   discardReplayAcknowledgement,
   operationHistoryTransaction,
   pendingProjectGraphEdit,
   requireOperationHistoryChanges
 } from "./operationHistoryWrite.js";
-import { activeHistory, redoOrder, undoOrder } from "./operationLogRows.js";
+import { activeHistory, parseAffected, redoOrder, undoOrder } from "./operationLogRows.js";
 import { clearProjectionVersions } from "./projectionRows.js";
+import { parseReplayCanvasWorkspace } from "./workspaceRef.js";
 
 export const pendingProjectGraphHistoryConflict =
   "Project graph or operation history diverged from an interrupted project graph replay.";
 
 type CompletedReplay = Extract<ProjectGraphHistorySettlement, { kind: "replayed" }>;
+type ReplayTarget = {
+  workspace: ProjectWorkspace;
+  graphVersion: string;
+  projectGraph: boolean;
+  canvas?: { binding: string; graph: PlanGraph };
+};
 
 function pendingCleanup(db: SqliteDatabase, historyKey: string) {
   return db
@@ -42,12 +59,17 @@ function latestCursorId(db: SqliteDatabase, historyKey: string, direction: "undo
   );
 }
 
-function replayOperation(db: SqliteDatabase, workspace: ProjectWorkspace, id: number) {
+function replayOperation(
+  db: SqliteDatabase,
+  workspace: ProjectWorkspace,
+  id: number,
+  canvas = false
+) {
   return db
     .prepare(
-      `SELECT inverse_json,
+      `SELECT command_json, inverse_json, affected_json,
          json_array(?, ?, workspace_ref_json, graph_version_before, graph_version_after,
-           command_json, inverse_json, undone_at, project_edge_restore_index) AS replay_state
+           command_json, inverse_json, undone_at, project_edge_restore_index${canvas ? ", affected_json" : ""}) AS replay_state
      FROM operation_log WHERE ${activeHistory} AND id = ?`
     )
     .get(workspace.id, workspace.projectFile, workspace.rootPath, id);
@@ -57,6 +79,8 @@ function discardProjectGraphHistoryCleanup(db: SqliteDatabase, historyKey: strin
   db.prepare("DELETE FROM pending_project_graph_history_cleanup WHERE project_root = ?").run(
     historyKey
   );
+  if (pendingCleanup(db, historyKey))
+    throw new Error("SQLite did not clear the PlanGraph history intent.");
 }
 
 function replayAcknowledgement(
@@ -71,55 +95,124 @@ function replayAcknowledgement(
     .get(historyKey, direction);
 }
 
-function saveReplayAcknowledgement(db: SqliteDatabase, replay: CompletedReplay): void {
+function saveReplayAcknowledgement(
+  db: SqliteDatabase,
+  replay: CompletedReplay,
+  target: ReplayTarget
+): void {
   const { workspace, operationId, direction, graphVersion, command } = replay;
   const historyKey = workspace.rootPath;
-  const operation = replayOperation(db, workspace, operationId);
+  const operation = replayOperation(db, workspace, operationId, !!target.canvas);
   if (!operation) throw new Error(pendingProjectGraphHistoryConflict);
-  db.prepare(
-    `INSERT OR REPLACE INTO completed_project_graph_history_replay
+  const inserted = db
+    .prepare(
+      `INSERT OR REPLACE INTO completed_project_graph_history_replay
      (project_root, project_created_at, operation_id, replay_direction, graph_version,
-      command_json, operation_state, undo_cursor, redo_cursor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    historyKey,
-    workspace.projectCreatedAt,
+      command_json, operation_state, undo_cursor, redo_cursor, replay_canvas)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      historyKey,
+      workspace.projectCreatedAt,
+      operationId,
+      direction,
+      graphVersion,
+      jsonString(command),
+      stringColumn(operation, "replay_state"),
+      latestCursorId(db, historyKey, "undo"),
+      latestCursorId(db, historyKey, "redo"),
+      target.canvas?.binding ?? null
+    );
+  requireOperationHistoryChanges(inserted, 1, "save the PlanGraph replay receipt");
+}
+
+function replayedHistory(
+  target: ReplayTarget,
+  operationId: number,
+  direction: CompletedReplay["direction"],
+  commandJson: string,
+  operation: Record<string, unknown>
+): CompletedReplay | undefined {
+  const command = parsePlanGraphCommand(JSON.parse(commandJson));
+  const receipt = {
+    kind: "replayed",
+    workspace: target.workspace,
+    graphVersion: target.graphVersion,
     operationId,
-    direction,
-    graphVersion,
-    jsonString(command),
-    stringColumn(operation, "replay_state"),
-    latestCursorId(db, historyKey, "undo"),
-    latestCursorId(db, historyKey, "redo")
+    direction
+  } as const;
+  if (!target.canvas) {
+    return isProjectGraphCommand(command) ? { ...receipt, command } : undefined;
+  }
+  const inverse = parsePlanGraphCommand(
+    JSON.parse(stringColumn(operation, direction === "undo" ? "command_json" : "inverse_json"))
   );
+  if (
+    !isCanvasDependencyReplayCommand(command) ||
+    !isCanvasDependencyReplayPair(command, inverse)
+  ) {
+    return;
+  }
+  delete command.baseGraphVersion;
+  delete inverse.baseGraphVersion;
+  return {
+    ...receipt,
+    command,
+    canvas: {
+      inverse,
+      packageFingerprint: target.canvas.graph.packageFingerprint,
+      affected: parseAffected(stringColumn(operation, "affected_json"))
+    }
+  };
+}
+
+function replayBindingMatches(row: Record<string, unknown>, target: ReplayTarget): boolean {
+  return (
+    (target.projectGraph || target.canvas !== undefined) &&
+    nullableStringColumn(row, "replay_canvas") === (target.canvas?.binding ?? null) &&
+    nullableStringColumn(row, "project_created_at") === target.workspace.projectCreatedAt
+  );
+}
+
+function replayConflict(target: ReplayTarget): ProjectGraphHistorySettlement {
+  return {
+    kind: "conflict",
+    graphVersion: target.graphVersion,
+    ...(target.canvas ? { canvas: true } : {})
+  };
 }
 
 function takeReplayAcknowledgement(
   db: SqliteDatabase,
-  loaded: LoadedProjectGraph,
-  graphVersion: string,
+  target: ReplayTarget,
   direction: CompletedReplay["direction"]
 ): ProjectGraphHistorySettlement | undefined {
-  const { workspace } = loaded;
+  const { workspace, graphVersion } = target;
   const historyKey = workspace.rootPath;
   const ack = replayAcknowledgement(db, historyKey, direction);
   if (!ack) return;
-  const conflict = { kind: "conflict", graphVersion } as const;
   const operationId = numberColumn(ack, "operation_id");
+  const operation = replayOperation(db, workspace, operationId, !!target.canvas);
   if (
-    loaded.source !== "project_graph" ||
+    !replayBindingMatches(ack, target) ||
     ack.graph_version !== graphVersion ||
-    ack.project_created_at !== workspace.projectCreatedAt ||
-    replayOperation(db, workspace, operationId)?.replay_state !== ack.operation_state ||
+    !operation ||
+    operation.replay_state !== ack.operation_state ||
     latestCursorId(db, historyKey, "undo") !== ack.undo_cursor ||
     latestCursorId(db, historyKey, "redo") !== ack.redo_cursor
   ) {
-    return conflict;
+    return replayConflict(target);
   }
-  const command = parsePlanGraphCommand(JSON.parse(stringColumn(ack, "command_json")));
-  if (!isProjectGraphCommand(command)) return conflict;
+  const replay = replayedHistory(
+    target,
+    operationId,
+    direction,
+    stringColumn(ack, "command_json"),
+    operation
+  );
+  if (!replay) return replayConflict(target);
   discardReplayAcknowledgement(db, historyKey);
-  return { kind: "replayed", workspace, operationId, direction, graphVersion, command };
+  return replay;
 }
 
 export function commitOperationHistoryChange<T>(
@@ -142,9 +235,23 @@ export function commitOperationHistoryChange<T>(
 
 export function clearOperationHistory(db: SqliteDatabase, historyKey: string): void {
   commitOperationHistoryChange(db, historyKey, () => {
+    assertCanvasHistoryClearSafe(db, historyKey);
     db.prepare("DELETE FROM operation_log WHERE project_root = ?").run(historyKey);
     discardProjectGraphHistoryCleanup(db, historyKey);
   });
+}
+
+export function assertCanvasHistoryClearSafe(db: SqliteDatabase, historyKey: string): void {
+  if (
+    pendingCleanup(db, historyKey)?.replay_canvas != null ||
+    db
+      .prepare(
+        "SELECT 1 FROM completed_project_graph_history_replay WHERE project_root = ? AND replay_canvas IS NOT NULL"
+      )
+      .get(historyKey)
+  ) {
+    throw new Error("Retry the interrupted canvas replay before clearing operation history.");
+  }
 }
 
 export function stageProjectGraphHistoryCleanup(
@@ -156,7 +263,9 @@ export function stageProjectGraphHistoryCleanup(
   return operationHistoryTransaction(db, () => {
     if (pendingCleanup(db, workspace.rootPath) || pendingProjectGraphEdit(db, workspace.rootPath))
       return false;
-    const replayState = replay && replayOperation(db, workspace, replay.operationId);
+    const replayState =
+      replay && replayOperation(db, workspace, replay.operationId, !!replay.canvasWorkspace);
+    let peerCursor = null;
     if (replay) {
       const direction = cleanup.changes.find(({ id }) => id === replay.operationId)?.replacement
         ?.replayDirection;
@@ -167,13 +276,16 @@ export function stageProjectGraphHistoryCleanup(
       ) {
         return false;
       }
+      if (replay.canvasWorkspace) {
+        peerCursor = latestCursorId(db, workspace.rootPath, direction === "undo" ? "redo" : "undo");
+      }
     }
     const insert = db.prepare(
       `INSERT INTO pending_project_graph_history_cleanup
        (project_root, operation_id, project_created_at, cleanup_after,
         entry_before, entry_after, undone_at, replacement_before, replacement_after, replacement_command, replay_direction,
-        replay_before, replay_cursor_id, replay_operation_state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        replay_before, replay_cursor_id, replay_operation_state, replay_canvas, replay_peer_cursor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const change of cleanup.changes) {
       const selected = replay?.operationId === change.id ? replay : undefined;
@@ -191,7 +303,9 @@ export function stageProjectGraphHistoryCleanup(
         change.replacement?.replayDirection ?? null,
         selected?.graphVersionBefore ?? null,
         selected?.cursorId ?? null,
-        selected && replayState ? stringColumn(replayState, "replay_state") : null
+        selected && replayState ? stringColumn(replayState, "replay_state") : null,
+        selected?.canvasWorkspace ? jsonString(selected.canvasWorkspace) : null,
+        selected?.canvasWorkspace ? peerCursor : null
       );
       requireOperationHistoryChanges(inserted, 1, "stage the PlanGraph history cleanup");
     }
@@ -224,61 +338,112 @@ export async function settleProjectGraphHistoryCleanup(
   const directionToAcknowledge = mode?.mode === "acknowledge" ? mode.direction : undefined;
   const initial = pendingCleanup(db, historyKey);
   if (mode?.mode === "legacy-only" && initial?.replay_before != null) return;
-  if (
-    !initial &&
-    (!directionToAcknowledge || !replayAcknowledgement(db, historyKey, directionToAcknowledge))
-  )
-    return;
+  const record =
+    initial ??
+    (directionToAcknowledge && replayAcknowledgement(db, historyKey, directionToAcknowledge));
+  if (!record) return;
 
+  const canvasBinding = nullableStringColumn(record, "replay_canvas");
+  if (canvasBinding !== null) {
+    const canvas = parseReplayCanvasWorkspace(JSON.parse(canvasBinding));
+    const graphVersion = stringColumn(record, initial ? "replay_before" : "graph_version");
+    const conflict = { kind: "conflict", graphVersion, canvas: true } as const;
+    if (
+      canvas.rootPath !== historyKey ||
+      canvas.id !== workspace.id ||
+      canvas.projectFile !== workspace.projectFile ||
+      canvas.projectCreatedAt !== workspace.projectCreatedAt
+    )
+      return conflict;
+    try {
+      await assertCurrentProjectWorkspace(canvas);
+      await assertCurrentCanvasWorkspace(canvas);
+      await assertResultsStorageIdentity(canvas);
+    } catch {
+      return conflict;
+    }
+    const { graph } = await loadPlanGraphPackage(canvas);
+    return settleReplayTarget(
+      db,
+      {
+        workspace: canvas,
+        graphVersion: graph.graphVersion,
+        projectGraph: false,
+        canvas: { binding: canvasBinding, graph }
+      },
+      mode
+    );
+  }
   const loaded = await loadProjectGraphForWorkspace(workspace);
-  const graphVersion = projectGraphVersion(loaded.manifest);
+  return settleReplayTarget(
+    db,
+    {
+      workspace: loaded.workspace,
+      graphVersion: projectGraphVersion(loaded.manifest),
+      projectGraph: loaded.source === "project_graph"
+    },
+    mode
+  );
+}
+
+function settleReplayTarget(
+  db: SqliteDatabase,
+  target: ReplayTarget,
+  mode?: ProjectGraphHistorySettlementMode
+): ProjectGraphHistorySettlement | undefined {
+  const { workspace, graphVersion, canvas } = target;
+  const historyKey = workspace.rootPath;
+  const directionToAcknowledge = mode?.mode === "acknowledge" ? mode.direction : undefined;
   return operationHistoryTransaction(db, () => {
     const pending = pendingCleanup(db, historyKey);
     const acknowledgeCompleted = () =>
-      directionToAcknowledge &&
-      takeReplayAcknowledgement(db, loaded, graphVersion, directionToAcknowledge);
+      directionToAcknowledge && takeReplayAcknowledgement(db, target, directionToAcknowledge);
     if (!pending) return acknowledgeCompleted();
     if (mode?.mode === "legacy-only" && pending.replay_before != null) return;
-    const sameWorkspace =
-      loaded.source === "project_graph" &&
-      nullableStringColumn(pending, "project_created_at") === loaded.workspace.projectCreatedAt;
+    const sameWorkspace = replayBindingMatches(pending, target);
     const committed = sameWorkspace && graphVersion === stringColumn(pending, "cleanup_after");
     const replayBefore = nullableStringColumn(pending, "replay_before");
     const invalidEntry = invalidCleanupEntry(db, historyKey);
     let settlement: CompletedReplay | undefined;
     if (replayBefore !== null) {
-      const conflict = { kind: "conflict", graphVersion } as const;
+      const conflict = replayConflict(target);
       if (!sameWorkspace || (!committed && graphVersion !== replayBefore) || invalidEntry) {
         return conflict;
       }
       const direction = pending.replay_direction;
       if (direction !== "undo" && direction !== "redo") return conflict;
       const operationId = numberColumn(pending, "operation_id");
-      const operation = replayOperation(db, loaded.workspace, operationId);
+      const operation = replayOperation(db, workspace, operationId, !!canvas);
       if (
         !operation ||
         operation.replay_state !== pending.replay_operation_state ||
-        latestCursorId(db, historyKey, direction) !== pending.replay_cursor_id
+        latestCursorId(db, historyKey, direction) !== pending.replay_cursor_id ||
+        (canvas &&
+          (latestCursorId(db, historyKey, direction === "undo" ? "redo" : "undo") !==
+            pending.replay_peer_cursor ||
+            replayBefore !== (direction === "undo" ? pending.entry_after : pending.entry_before) ||
+            pending.cleanup_after !==
+              (direction === "undo" ? pending.entry_before : pending.entry_after) ||
+            jsonString(
+              parsePlanGraphCommand(JSON.parse(stringColumn(pending, "replacement_command")))
+            ) !==
+              jsonString(
+                parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json")))
+              )))
       ) {
         return conflict;
       }
       if (committed) {
-        const command = parsePlanGraphCommand(
-          JSON.parse(
-            direction === "undo"
-              ? stringColumn(operation, "inverse_json")
-              : stringColumn(pending, "replacement_command")
-          )
-        );
-        if (!isProjectGraphCommand(command)) return conflict;
-        settlement = {
-          kind: "replayed",
-          direction,
+        settlement = replayedHistory(
+          target,
           operationId,
-          command,
-          graphVersion,
-          workspace: loaded.workspace
-        };
+          direction,
+          direction === "undo"
+            ? stringColumn(operation, "inverse_json")
+            : stringColumn(pending, "replacement_command"),
+          operation
+        );
+        if (!settlement) return conflict;
       }
     }
     if (committed && !invalidEntry) {
@@ -325,15 +490,17 @@ export async function settleProjectGraphHistoryCleanup(
         numberColumn(counts, "updated"),
         "update the PlanGraph operation history"
       );
-      clearProjectionVersions(db, loaded.workspace.workspaceRoot);
+      if (canvas) writeGraphIndex(db, workspace.workspaceRoot, canvas.graph);
+      clearProjectionVersions(db, workspace.workspaceRoot);
       if (settlement && settlement.direction !== directionToAcknowledge) {
-        saveReplayAcknowledgement(db, settlement);
+        saveReplayAcknowledgement(db, settlement, target);
       } else {
         discardReplayAcknowledgement(db, historyKey);
       }
     }
     discardProjectGraphHistoryCleanup(db, historyKey);
-    if (settlement?.direction === directionToAcknowledge) return settlement;
+    if (settlement && (!directionToAcknowledge || settlement.direction === directionToAcknowledge))
+      return settlement;
     return acknowledgeCompleted();
   });
 }

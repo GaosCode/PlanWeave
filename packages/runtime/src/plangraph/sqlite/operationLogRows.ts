@@ -25,7 +25,7 @@ export type OperationLogCoalescingEntry = {
   affected: PlanGraphAffectedRefs;
 };
 
-function parseAffected(value: string): PlanGraphAffectedRefs {
+export function parseAffected(value: string): PlanGraphAffectedRefs {
   return parseJsonRecord(value, "affected_json") as PlanGraphAffectedRefs;
 }
 

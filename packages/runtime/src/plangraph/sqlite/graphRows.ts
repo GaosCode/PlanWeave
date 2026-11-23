@@ -18,7 +18,7 @@ import type { SqliteDatabase } from "./connection.js";
 
 export function writeGraphIndex(db: SqliteDatabase, projectRoot: string, graph: PlanGraph): void {
   const indexedAt = new Date().toISOString();
-  db.exec("BEGIN");
+  db.exec("SAVEPOINT write_graph_index");
   try {
     db.prepare("DELETE FROM graph_meta WHERE project_root = ?").run(projectRoot);
     db.prepare("DELETE FROM tasks WHERE project_root = ?").run(projectRoot);
@@ -105,9 +105,9 @@ export function writeGraphIndex(db: SqliteDatabase, projectRoot: string, graph: 
         indexedAt
       );
     }
-    db.exec("COMMIT");
+    db.exec("RELEASE write_graph_index");
   } catch (error) {
-    db.exec("ROLLBACK");
+    db.exec("ROLLBACK TO write_graph_index; RELEASE write_graph_index");
     throw error;
   }
 }

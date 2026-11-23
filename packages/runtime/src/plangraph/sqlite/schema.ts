@@ -116,6 +116,8 @@ export function ensureSchema(db: SqliteDatabase): void {
       replay_before TEXT,
       replay_cursor_id INTEGER,
       replay_operation_state TEXT,
+      replay_canvas TEXT,
+      replay_peer_cursor INTEGER,
       PRIMARY KEY (project_root, operation_id)
     );
 
@@ -128,7 +130,8 @@ export function ensureSchema(db: SqliteDatabase): void {
       command_json TEXT NOT NULL,
       operation_state TEXT NOT NULL,
       undo_cursor INTEGER,
-      redo_cursor INTEGER
+      redo_cursor INTEGER,
+      replay_canvas TEXT
     );
 
     CREATE TABLE IF NOT EXISTS pending_project_graph_edit (
@@ -179,25 +182,38 @@ export function ensureSchema(db: SqliteDatabase): void {
       throw error;
     }
   }
-  const replayColumns = [
-    ["replay_direction", "TEXT CHECK (replay_direction IN ('undo', 'redo'))"],
-    ["replay_before", "TEXT"],
-    ["replay_cursor_id", "INTEGER"],
-    ["replay_operation_state", "TEXT"]
-  ];
+  const replayTables = [
+    [
+      "pending_project_graph_history_cleanup",
+      [
+        ["replay_direction", "TEXT CHECK (replay_direction IN ('undo', 'redo'))"],
+        ["replay_before", "TEXT"],
+        ["replay_cursor_id", "INTEGER"],
+        ["replay_operation_state", "TEXT"],
+        ["replay_canvas", "TEXT"],
+        ["replay_peer_cursor", "INTEGER"]
+      ]
+    ],
+    ["completed_project_graph_history_replay", [["replay_canvas", "TEXT"]]]
+  ] as const;
   const missingReplayColumns = () => {
-    const tableColumns = db
-      .prepare("PRAGMA table_info(pending_project_graph_history_cleanup)")
-      .all();
-    return replayColumns.filter(([name]) => !tableColumns.some((column) => column.name === name));
+    return replayTables.flatMap(([table, columns]) => {
+      const existing = new Set(
+        db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all()
+          .map((column) => column.name)
+      );
+      return columns
+        .filter(([name]) => !existing.has(name))
+        .map(([name, declaration]) => `ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
+    });
   };
   if (missingReplayColumns().length > 0) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const [column, declaration] of missingReplayColumns()) {
-        db.exec(
-          `ALTER TABLE pending_project_graph_history_cleanup ADD COLUMN ${column} ${declaration}`
-        );
+      for (const statement of missingReplayColumns()) {
+        db.exec(statement);
       }
       db.exec("COMMIT");
     } catch (error) {

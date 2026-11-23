@@ -19,6 +19,7 @@ import {
   commitStagedPlanPackageGraphMutation
 } from "./editGraph.js";
 import { withCurrentProjectWorkspace } from "../project.js";
+import { assertCanvasReplayWriteAllowed } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { ImportTransaction } from "../package/importTransaction.js";
@@ -106,6 +107,13 @@ export async function commitCanvasCommandApplication(options: {
   dependencies?: Partial<CanvasCommandCommitDependencies>;
 }): Promise<GraphEditResult> {
   return withCurrentProjectWorkspace(options.workspace, async () => {
+    const { graphMutation } = options.application;
+    if (
+      graphMutation.sideEffects.length > 0 ||
+      stableStringify(graphMutation.baseManifest) !== stableStringify(graphMutation.nextManifest)
+    ) {
+      await assertCanvasReplayWriteAllowed(options.workspace);
+    }
     const dependencies = {
       ...canvasCommandCommitDependencies,
       ...options.dependencies

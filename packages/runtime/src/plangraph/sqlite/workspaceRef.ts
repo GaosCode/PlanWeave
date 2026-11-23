@@ -43,6 +43,16 @@ const persistedWorkspaceSchema = z
   })
   .strict();
 
+export function parseReplayCanvasWorkspace(value: unknown): ProjectWorkspace {
+  return persistedWorkspaceSchema
+    .required({
+      projectCreatedAt: true,
+      packageStorageIdentity: true,
+      resultsStorageIdentity: true
+    })
+    .parse(value);
+}
+
 const storageKeys = [
   "rootPath",
   "planweaveHome",
