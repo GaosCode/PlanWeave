@@ -299,25 +299,36 @@ export class CommentRepository {
     return rows.map(toRecord);
   }
 
-  listByWorkItemWithVisibleTotal(input: Parameters<CommentRepository["listByWorkItem"]>[0]): {
-    rows: CommentRecord[];
-    visibleTotal: number;
-  } {
+  listByWorkItemWithSummary(
+    input: Parameters<CommentRepository["listByWorkItem"]>[0],
+    includeThreadRevision: boolean
+  ): { rows: CommentRecord[]; visibleTotal?: number; threadRevision?: number } {
     const projectId = humanProjectIdSchema.parse(input.projectId);
     const parts = workItemKeyParts(input.workItem);
     this.database.exec("SAVEPOINT comment_list_snapshot");
     try {
       const rows = this.listByWorkItem(input);
-      const count = this.database
+      if (includeThreadRevision && input.cursor && rows.length === input.limit) {
+        this.database.exec("RELEASE comment_list_snapshot");
+        return { rows };
+      }
+      const aggregate = includeThreadRevision
+        ? "COUNT(*) FILTER (WHERE tombstoned_at IS NULL) AS total, COALESCE(SUM(revision), 0) AS revision"
+        : "COUNT(*) AS total";
+      const visibleOnly = includeThreadRevision ? "" : "AND tombstoned_at IS NULL";
+      const summary = this.database
         .prepare(
-          `SELECT COUNT(*) AS total FROM comments
+          `SELECT ${aggregate} FROM comments
            WHERE workspace_id=? AND project_id=? AND canvas_id=? AND work_item_kind=? AND work_item_key=?
-             AND tombstoned_at IS NULL`
+             ${visibleOnly}`
         )
         .get(this.workspaceId, projectId, parts.canvasId, parts.workItemKind, parts.workItemKey);
-      const visibleTotal = commentVisibleTotalSchema.parse(count?.total);
+      const visibleTotal = commentVisibleTotalSchema.parse(summary?.total);
+      const threadRevision = includeThreadRevision
+        ? commentVisibleTotalSchema.parse(summary?.revision)
+        : undefined;
       this.database.exec("RELEASE comment_list_snapshot");
-      return { rows, visibleTotal };
+      return { rows, visibleTotal, ...(threadRevision === undefined ? {} : { threadRevision }) };
     } catch (error) {
       this.database.exec("ROLLBACK TO comment_list_snapshot; RELEASE comment_list_snapshot");
       throw error;

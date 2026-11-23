@@ -4,6 +4,7 @@ import {
   commentEditWireCommandSchema,
   commentListWireQuerySchema,
   commentTombstoneWireCommandSchema,
+  COMMENT_THREAD_REVISION_HEADER,
   COMMENT_VISIBLE_TOTAL_HEADER
 } from "@planweave-ai/collaboration-protocol/activity/comments";
 import { opaqueIdentifierSchema } from "@planweave-ai/agent-host-protocol";
@@ -352,7 +353,8 @@ export async function handleCommentActivityHttpRequest(
           200,
           service.listComments(
             { ...wire, actor, projectId: matched.projectId },
-            request.headers[COMMENT_VISIBLE_TOTAL_HEADER] === "1"
+            request.headers[COMMENT_VISIBLE_TOTAL_HEADER] === "1",
+            request.headers[COMMENT_THREAD_REVISION_HEADER] === "1"
           )
         );
         return true;

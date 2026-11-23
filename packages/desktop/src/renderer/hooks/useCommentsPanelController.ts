@@ -277,15 +277,16 @@ export function useCommentsPanelController(
     };
     const session = new CommentPaginationSession({
       initialVersion: invalidationVersion ?? 0,
+      pageSize: COMMENT_LIST_PAGE_DEFAULT,
       captureReadScope,
       captureCommentCountRead: () => controller.captureCommentCountRead(workItem, operationScope),
       captureCommentMembershipRead: () =>
         controller.captureCommentMembershipRead(workItem, operationScope),
-      listPage: (cursor) =>
+      listPage: (cursor, limit) =>
         api.listCollaborationComments({
           operationScope,
           workItem,
-          limit: COMMENT_LIST_PAGE_DEFAULT,
+          limit,
           includeTombstoned: true,
           cursor
         }),

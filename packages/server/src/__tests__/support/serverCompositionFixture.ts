@@ -138,6 +138,7 @@ export async function setupServerCompositionFixture(input: {
   directories: string[];
   httpServers: HttpServer[];
   compositions: DistributedServerComposition[];
+  clock?: () => Date;
 }) {
   const workspace = await createTestWorkspace(remoteManifest());
   input.directories.push(workspace.home, workspace.root);
@@ -167,7 +168,11 @@ export async function setupServerCompositionFixture(input: {
       }
     ]
   });
-  const composition = await createDistributedServerComposition({ httpServer, config });
+  const composition = await createDistributedServerComposition({
+    httpServer,
+    config,
+    clock: input.clock
+  });
   input.compositions.push(composition);
   const executionTargetRevision = await configureAutomaticExecutionTarget({
     databasePath: config.databasePath,

@@ -153,6 +153,7 @@ export const commentListCursorSchema = z
 export type CommentListCursor = z.infer<typeof commentListCursorSchema>;
 
 export const COMMENT_VISIBLE_TOTAL_HEADER = "x-planweave-comment-visible-total";
+export const COMMENT_THREAD_REVISION_HEADER = "x-planweave-comment-thread-revision";
 
 export const commentVisibleTotalSchema = z.number().int().nonnegative();
 
@@ -160,7 +161,8 @@ export const commentListPageSchema = z
   .object({
     items: z.array(commentDisplayProjectionSchema).max(COMMENT_LIST_PAGE_MAX),
     nextCursor: commentListCursorSchema.nullable(),
-    visibleTotal: commentVisibleTotalSchema.optional()
+    visibleTotal: commentVisibleTotalSchema.optional(),
+    threadRevision: commentVisibleTotalSchema.optional()
   })
   .strict();
 export type CommentListPage = z.infer<typeof commentListPageSchema>;

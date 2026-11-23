@@ -17,6 +17,7 @@ import {
   commentListPageSchema,
   commentListWireQuerySchema,
   commentTombstoneWireCommandSchema,
+  COMMENT_THREAD_REVISION_HEADER,
   COMMENT_VISIBLE_TOTAL_HEADER,
   type ActivityListPage,
   type CommentAttachmentMediaType,
@@ -658,7 +659,10 @@ export class CollaborationClient {
       "GET",
       `/api/v1/projects/${encodeURIComponent(this.profile.projectId)}/comments?${params}`,
       commentListPageSchema,
-      { signal, headers: q.cursor ? undefined : { [COMMENT_VISIBLE_TOTAL_HEADER]: "1" } }
+      {
+        signal,
+        headers: { [COMMENT_VISIBLE_TOTAL_HEADER]: "1", [COMMENT_THREAD_REVISION_HEADER]: "1" }
+      }
     );
   }
 

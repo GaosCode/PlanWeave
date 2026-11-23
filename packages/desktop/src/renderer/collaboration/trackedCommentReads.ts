@@ -14,7 +14,13 @@ import { beginLoading } from "./loadingLease";
 
 type CommentQuery = Omit<CollaborationCommentListQueryInput, "operationScope">;
 type CountState = Pick<InternalState, "visibleCommentCounts" | "commentInvalidationVersions">;
-export type PublishCommentCount = (page: CommentListPage, coveredVersion: number) => void;
+export type CommentCountRead = {
+  publish(page: CommentListPage | null, coveredVersion: number, observedRevision?: number): void;
+  newerRevision(
+    threadRevision: number | undefined,
+    coveredVersion: number
+  ): { sharedPage?: CommentListPage } | undefined;
+};
 export type ObserveCommentMembership = (
   items: CommentListPage["items"],
   coveredVersion: number
@@ -22,7 +28,7 @@ export type ObserveCommentMembership = (
 export type TrackedCommentPage = {
   page: CommentListPage;
   coveredVersion: number;
-  publishCount: PublishCommentCount;
+  countRead: CommentCountRead;
 };
 
 export type CommentMutationKind = Extract<
@@ -30,7 +36,37 @@ export type CommentMutationKind = Extract<
   "comment_create" | "comment_edit" | "comment_tombstone"
 >;
 
-type CountEvidence = { request: number; coveredVersion: number; visibleIds?: Set<string> };
+export function commentPageChanged(
+  previous: Pick<CommentListPage, "threadRevision" | "visibleTotal">,
+  latest: Pick<CommentListPage, "threadRevision" | "visibleTotal">
+): boolean {
+  return (
+    (previous.threadRevision !== undefined &&
+      latest.threadRevision !== undefined &&
+      previous.threadRevision !== latest.threadRevision) ||
+    (previous.visibleTotal !== undefined &&
+      latest.visibleTotal !== undefined &&
+      previous.visibleTotal !== latest.visibleTotal)
+  );
+}
+
+type CountEvidence = {
+  request: number;
+  coveredVersion: number;
+  threadRevision?: number;
+  visibleIds?: Set<string>;
+};
+
+function compareRevisions(
+  left: Pick<CountEvidence, "coveredVersion" | "threadRevision">,
+  right: Pick<CountEvidence, "coveredVersion" | "threadRevision">
+): number {
+  return left.coveredVersion === right.coveredVersion &&
+    left.threadRevision !== undefined &&
+    right.threadRevision !== undefined
+    ? left.threadRevision - right.threadRevision
+    : 0;
+}
 type PartialCountEvidence = {
   coveredVersion: number;
   requestsByMinimum: Map<number, number>;
@@ -104,21 +140,54 @@ export class TrackedCommentReads {
     sharedLimit: number;
     isCurrent(): boolean;
     emit(): void;
-  }): PublishCommentCount {
-    const key = workItemKey(input.workItem);
-    const request = ++this.seq;
-    return (page, version) => {
-      const previous = input.state.visibleCommentCounts.get(key);
-      this.publishCount(
-        input.state,
-        key,
-        request,
-        version,
-        page,
-        input.sharedLimit,
-        input.isCurrent
-      );
-      if (previous !== input.state.visibleCommentCounts.get(key)) input.emit();
+  }): CommentCountRead {
+    return this.countRead(input, workItemKey(input.workItem), ++this.seq);
+  }
+
+  private countRead(
+    {
+      state,
+      sharedLimit,
+      isCurrent,
+      emit
+    }: {
+      state: CountState;
+      sharedLimit: number;
+      isCurrent(): boolean;
+      emit(): void;
+    },
+    key: string,
+    request: number
+  ): CommentCountRead {
+    return {
+      publish: (page, version, observedRevision) => {
+        const previous = state.visibleCommentCounts.get(key);
+        this.publishCount(
+          state,
+          key,
+          request,
+          version,
+          page,
+          sharedLimit,
+          isCurrent,
+          observedRevision
+        );
+        if (previous !== state.visibleCommentCounts.get(key)) emit();
+      },
+      newerRevision: (threadRevision, coveredVersion) => {
+        if (!isCurrent() || coveredVersion < this.version(state, key)) return undefined;
+        const prior = this.counts.get(key);
+        if (!prior || compareRevisions(prior, { threadRevision, coveredVersion }) <= 0)
+          return undefined;
+        const tracked = this.applied.get(key)?.result;
+        return {
+          sharedPage:
+            tracked?.coveredVersion === coveredVersion &&
+            tracked.page.threadRevision === prior.threadRevision
+              ? tracked.page
+              : undefined
+        };
+      }
     };
   }
 
@@ -180,7 +249,7 @@ export class TrackedCommentReads {
       priorIds &&
       items.some((item) => priorIds.has(item.commentId) === item.tombstoned)
     ) {
-      this.counts.set(key, { request: prior.request, coveredVersion });
+      this.counts.set(key, { ...prior, visibleIds: undefined });
     }
   }
 
@@ -196,17 +265,38 @@ export class TrackedCommentReads {
     key: string,
     request: number,
     coveredVersion: number,
-    { items, nextCursor, visibleTotal }: CommentListPage,
+    page: CommentListPage | null,
     sharedLimit: number,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    observedRevision?: number
   ): void {
     const prior = this.counts.get(key);
+    const revision = page?.threadRevision ?? observedRevision;
+    const order = prior ? compareRevisions({ coveredVersion, threadRevision: revision }, prior) : 0;
     if (
       !isCurrent() ||
       coveredVersion < this.version(state, key) ||
-      (prior && request < prior.request)
+      order < 0 ||
+      (order === 0 && prior && request < prior.request)
     )
       return;
+    const evidence = {
+      request: Math.max(request, prior?.request ?? 0),
+      coveredVersion,
+      threadRevision: revision
+    };
+    if (!page) {
+      if (
+        revision !== undefined &&
+        prior?.coveredVersion === coveredVersion &&
+        prior.threadRevision === revision
+      )
+        return;
+      state.visibleCommentCounts.delete(key);
+      this.counts.set(key, evidence);
+      return;
+    }
+    const { items, nextCursor, visibleTotal } = page;
     const visibleIds = new Set(
       items.filter((item) => !item.tombstoned).map((item) => item.commentId)
     );
@@ -226,7 +316,7 @@ export class TrackedCommentReads {
         this.counts.delete(key);
       } else if (priorTotal !== undefined && priorTotal < minimum) {
         state.visibleCommentCounts.delete(key);
-        this.counts.set(key, { request: prior.request, coveredVersion });
+        this.counts.set(key, { ...prior, visibleIds: undefined });
       }
       return;
     }
@@ -258,8 +348,7 @@ export class TrackedCommentReads {
     }
     state.visibleCommentCounts.set(key, total);
     this.counts.set(key, {
-      request,
-      coveredVersion,
+      ...evidence,
       visibleIds:
         !membershipDisproved && total === visibleIds.size && total <= sharedLimit
           ? visibleIds
@@ -287,17 +376,24 @@ export class TrackedCommentReads {
     const key = workItemKey(workItem);
     const request = ++this.seq;
     const loading = beginLoading(state, `comments:${key}`);
-    const newerPublication = () => {
+    const newerPublication = (
+      candidate?: Pick<CountEvidence, "coveredVersion" | "threadRevision">
+    ) => {
       const newer = this.applied.get(key);
-      return newer && newer.request > request ? newer : null;
+      if (!newer) return null;
+      const latest = newer.result;
+      const order =
+        latest && candidate
+          ? compareRevisions(
+              { threadRevision: latest.page.threadRevision, coveredVersion: latest.coveredVersion },
+              candidate
+            )
+          : 0;
+      return order > 0 || (order === 0 && newer.request > request) ? newer : null;
     };
     const query = { workItem, includeTombstoned: true };
     const versionAtReadStart = () => this.version(state, key);
-    const publishCount: PublishCommentCount = (page, version) => {
-      const previous = state.visibleCommentCounts.get(key);
-      this.publishCount(state, key, request, version, page, sharedLimit, isCurrent);
-      if (previous !== state.visibleCommentCounts.get(key)) emit();
-    };
+    const countRead = this.countRead(input, key, request);
     emit();
     try {
       const coveredVersion = versionAtReadStart();
@@ -309,12 +405,18 @@ export class TrackedCommentReads {
         if (!newerPublication()) throw error;
       }
       if (!isCurrent()) return null;
-      let replacement = newerPublication();
+      const candidate = page && { threadRevision: page.threadRevision, coveredVersion };
+      let replacement = newerPublication(candidate);
       if (!replacement && page) {
-        const result = { page, coveredVersion, publishCount };
-        this.applied.set(key, { request, result });
-        state.comments.set(key, page.items.slice(0, sharedLimit));
-        this.publishCount(state, key, request, coveredVersion, page, sharedLimit, isCurrent);
+        const result = { page, coveredVersion, countRead };
+        if (!countRead.newerRevision(page.threadRevision, coveredVersion)) {
+          this.applied.set(key, {
+            request: Math.max(request, this.applied.get(key)?.request ?? 0),
+            result
+          });
+          state.comments.set(key, page.items.slice(0, sharedLimit));
+          this.publishCount(state, key, request, coveredVersion, page, sharedLimit, isCurrent);
+        }
         return result;
       }
       while (replacement?.result && isCurrent()) {
@@ -329,17 +431,26 @@ export class TrackedCommentReads {
             limit: minimumLimit - items.length
           });
           if (!isCurrent()) return null;
-          if (newerPublication() === replacement)
+          if (newerPublication(candidate) === replacement) {
+            if (commentPageChanged(page, tail)) return replacement.result;
             return {
-              page: { ...page, items: [...items, ...tail.items], nextCursor: tail.nextCursor },
-              publishCount: replacement.result.publishCount,
+              page: {
+                items: [...items, ...tail.items],
+                nextCursor: tail.nextCursor,
+                visibleTotal: tail.nextCursor
+                  ? (tail.visibleTotal ?? page.visibleTotal)
+                  : tail.visibleTotal,
+                threadRevision: tail.threadRevision ?? page.threadRevision
+              },
+              countRead: replacement.result.countRead,
               coveredVersion: Math.min(coveredVersion, tailVersion)
             };
+          }
         } catch (error) {
           if (!isCurrent()) return null;
-          if (newerPublication() === replacement) throw error;
+          if (newerPublication(candidate) === replacement) throw error;
         }
-        replacement = newerPublication();
+        replacement = newerPublication(candidate);
       }
       return null;
     } finally {
