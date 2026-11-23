@@ -1,5 +1,6 @@
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
+import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
@@ -8,14 +9,20 @@ import { assertCurrentProjectWorkspace } from "../project.js";
 import { optionalStat } from "../fs/optionalFile.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { dirname } from "node:path";
+import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
+import { verifiedCanvasDependencyInverse } from "./canvasDependencyEdit.js";
 import {
   isCanvasDependencyReplayCommand,
   isCanvasDependencyReplayPair,
   stageCanvasDependencyReplay,
   type CanvasHistoryReplay
 } from "./canvasDependencyReplay.js";
-import { PlanGraphOperationLogParseError } from "./commandSchema.js";
+import {
+  parsePlanGraphCommand,
+  PlanGraphOperationLogParseError,
+  planGraphCommandIssueSummary
+} from "./commandSchema.js";
 import { handlerForCommand, type PlanGraphCommandHandler } from "./commandHandlers/index.js";
 import { diagnostic, isPlanGraphCommandDiagnostic } from "./commandHandlers/types.js";
 import {
@@ -42,13 +49,14 @@ import {
 } from "./projectGraphHistory.js";
 import { isProjectGraphCommand, projectGraphVersion } from "./projectGraphTransition.js";
 import { loadProjectGraphForWorkspace } from "../projectGraph/index.js";
-import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
+import type { PackageWorkspaceRef, PlanPackageManifest, ProjectWorkspace } from "../types.js";
 import type {
   AppliedPlanGraphCommand,
   PlanGraphAffectedRefs,
   PlanGraphCommand,
   PlanGraphCommandDiagnostic,
-  PlanGraphCommandResult
+  PlanGraphCommandResult,
+  RemoveTaskDependencyCommand
 } from "./commands.js";
 import { emptyAffectedRefs } from "./commands.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
@@ -57,7 +65,8 @@ import type {
   PlanGraphOperationLog,
   PlanGraphOperationLogEntry,
   ProjectGraphHistoryChange,
-  ProjectGraphHistorySettlement
+  ProjectGraphHistorySettlement,
+  RecordedCanvasGraphEdit
 } from "./ports.js";
 
 export type ExecutePlanGraphCommandOptions = {
@@ -75,6 +84,15 @@ export type PlanGraphHistoryOptions = {
 };
 
 type ResolvedPlanGraphCommandDependencies = PlanGraphCommandDependencies;
+
+function invalidCanvasHistoryPayload(error: unknown): PlanGraphCommandDiagnostic {
+  if (!(error instanceof ZodError)) throw error;
+  return diagnostic(
+    "command_validation_failed",
+    planGraphCommandIssueSummary(error),
+    "operation_log"
+  );
+}
 
 async function withCommandProjectLock(
   projectRoot: PackageWorkspaceRef,
@@ -320,8 +338,12 @@ async function executeLayoutCommand(
   }
   const existingStore = await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
   const edit = await existingStore?.log.settleProjectGraphEdit();
-  if (edit?.kind === "conflict")
-    return pendingProjectGraphReplayConflict(command, edit.graphVersion, "edit");
+  if (edit?.kind === "conflict" && (!edit.canvas || recordOperation))
+    return pendingProjectGraphReplayConflict(
+      command,
+      edit.graphVersion,
+      edit.canvas ? "canvas-edit" : "edit"
+    );
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
     return pendingProjectGraphReplayConflict(
@@ -414,6 +436,39 @@ async function executePlanGraphCommandLocked(
   const recordOperation = options.recordOperation ?? true;
   const canvasReplay = typeof historyReplay === "object" ? historyReplay : undefined;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
+  const editRecovery =
+    !historyReplay && recordOperation && options.command.type === "removeTaskDependency"
+      ? { command: options.command, canvasWorkspace: loaded.workspace }
+      : undefined;
+  if (editRecovery) {
+    try {
+      const command = parsePlanGraphCommand(editRecovery.command);
+      if (command.type !== "removeTaskDependency")
+        throw new Error("Canvas dependency edit changed command type during validation.");
+      editRecovery.command = command;
+      options = { ...options, command };
+    } catch (error) {
+      return fail({
+        command: options.command,
+        diagnostics: [invalidCanvasHistoryPayload(error)],
+        graphVersion: loaded.graph.graphVersion,
+        packageFingerprint: loaded.graph.packageFingerprint
+      });
+    }
+  }
+  const priorEditStore =
+    editRecovery && (await existingHistoryStoreForWrite(options, loaded.workspace, dependencies));
+  if (editRecovery && priorEditStore) {
+    const pending = await priorEditStore.log.settleProjectGraphEdit(editRecovery);
+    if (pending?.kind === "conflict")
+      return pendingProjectGraphReplayConflict(
+        options.command,
+        pending.graphVersion,
+        pending.canvas ? "canvas-edit" : "edit"
+      );
+    if (pending?.kind === "recorded" && pending.canvas)
+      return appliedCanvasEdit(editRecovery.command, pending);
+  }
   const handler = handlerForCommand(options.command);
   if (!handler) {
     return fail({
@@ -516,10 +571,16 @@ async function executePlanGraphCommandLocked(
 
   const existingStore = canvasReplay
     ? undefined
-    : await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
-  const edit = await existingStore?.log.settleProjectGraphEdit();
+    : editRecovery
+      ? priorEditStore
+      : await existingHistoryStoreForWrite(options, loaded.workspace, dependencies);
+  const edit = editRecovery ? undefined : await existingStore?.log.settleProjectGraphEdit();
   if (edit?.kind === "conflict")
-    return pendingProjectGraphReplayConflict(options.command, edit.graphVersion, "edit");
+    return pendingProjectGraphReplayConflict(
+      options.command,
+      edit.graphVersion,
+      edit.canvas ? "canvas-edit" : "edit"
+    );
   const settled = await existingStore?.log.settleProjectGraphCleanup();
   if (settled?.kind === "conflict")
     return pendingProjectGraphReplayConflict(
@@ -546,6 +607,51 @@ async function executePlanGraphCommandLocked(
       });
     }
   }
+  const affected = affectedRefs(options.command, mutation, loaded, handler);
+  const editLog =
+    editRecovery &&
+    (
+      existingStore ??
+      (await dependencies.createIndexStore({
+        projectRoot: options.projectRoot,
+        indexPath: options.indexPath
+      }))
+    ).log;
+  const stage = canvasReplay
+    ? () => stageCanvasDependencyReplay(canvasReplay)
+    : editRecovery && editLog
+      ? async (manifest: PlanPackageManifest) => {
+          const { promptMarkdownByPath } = loaded;
+          const historyInverse = verifiedCanvasDependencyInverse(
+            editRecovery.command,
+            inverse,
+            { manifest, promptMarkdownByPath },
+            loaded.graph.graphVersion
+          );
+          if (!historyInverse) {
+            return diagnostic(
+              "history_inverse_mismatch",
+              "This deletion cannot be undone exactly because its inverse would not restore the original canvas dependencies.",
+              "edges"
+            );
+          }
+          try {
+            return await editLog.stageProjectGraphEdit({
+              sourceBefore: "canvas_package",
+              workspaceRef: await capturePackageStorageIdentity(loaded.workspace),
+              command: editRecovery.command,
+              inverse: historyInverse,
+              affected,
+              graphVersionBefore: loaded.graph.graphVersion,
+              graphVersionAfter: graphVersionFromPackageFingerprint(
+                packageFingerprintFromContent(manifest, promptMarkdownByPath)
+              )
+            });
+          } catch (error) {
+            return invalidCanvasHistoryPayload(error);
+          }
+        }
+      : undefined;
   const commitDiagnostics = await dependencies.repository.commit({
     projectRoot: options.projectRoot,
     mutation,
@@ -554,12 +660,14 @@ async function executePlanGraphCommandLocked(
       changesHistory: recordOperation || historyReplay !== undefined
     },
     beforeWrite:
-      canvasReplay &&
-      (async () => {
-        if (!(await stageCanvasDependencyReplay(canvasReplay))) {
+      stage &&
+      (async (manifest) => {
+        const staged = await stage(manifest);
+        if (typeof staged !== "boolean") return staged;
+        if (!staged) {
           return diagnostic(
             "graph_version_conflict",
-            "The canvas replay no longer matches the operation history.",
+            "The canvas change no longer matches the operation history.",
             "manifest.json"
           );
         }
@@ -592,8 +700,17 @@ async function executePlanGraphCommandLocked(
     }
     return appliedHistoryReplay(receipt);
   }
+  if (editRecovery && editLog) {
+    const recorded = await editLog.settleProjectGraphEdit(editRecovery);
+    if (recorded?.kind === "recorded" && recorded.canvas)
+      return appliedCanvasEdit(editRecovery.command, recorded);
+    return pendingProjectGraphReplayConflict(
+      options.command,
+      recorded?.graphVersion ?? loaded.graph.graphVersion,
+      "canvas-edit"
+    );
+  }
 
-  const affected = affectedRefs(options.command, mutation, loaded, handler);
   const store =
     existingStore ??
     (await dependencies.createIndexStore({
@@ -623,6 +740,25 @@ async function executePlanGraphCommandLocked(
     });
   }
   return result;
+}
+
+function appliedCanvasEdit(
+  command: RemoveTaskDependencyCommand,
+  recorded: RecordedCanvasGraphEdit
+): AppliedPlanGraphCommand {
+  const { workspace, inverse, packageFingerprint, affected } = recorded.canvas;
+  return {
+    ok: true,
+    workspaceRef: workspace,
+    graphVersion: recorded.graphVersion,
+    packageFingerprint,
+    command,
+    inverse,
+    affected,
+    changedPaths: [workspace.manifestFile],
+    diagnostics: [],
+    operationId: recorded.operationId
+  };
 }
 
 async function applyHistoryCommand(
@@ -839,7 +975,7 @@ async function replayPlanGraphHistory(
       return pendingProjectGraphReplayConflict(
         emptyHistory(direction).command,
         edit.graphVersion,
-        "edit"
+        edit.canvas ? "canvas-edit" : "edit"
       );
     const settled = await log.settleProjectGraphCleanup({ mode: "acknowledge", direction });
     if (settled?.kind === "conflict") {

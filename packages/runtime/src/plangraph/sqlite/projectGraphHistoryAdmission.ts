@@ -9,8 +9,8 @@ import { defaultPlanGraphIndexPath } from "./indexPath.js";
 export class CanvasReplayWriteConflict extends Error {
   readonly code = "graph_version_conflict";
 
-  constructor() {
-    super("Retry the interrupted canvas replay before changing the canvas package.");
+  constructor(operation: "replay" | "edit" = "replay") {
+    super(`Retry the interrupted canvas ${operation} before changing the canvas package.`);
   }
 }
 
@@ -71,6 +71,21 @@ export async function assertCanvasReplayWriteAllowed(
     withHistoryAdmission(
       workspace,
       (db, historyKey) => {
+        const hasEditIntent = db
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('pending_project_graph_edit') WHERE name = 'source_before'"
+          )
+          .get();
+        if (
+          hasEditIntent &&
+          db
+            .prepare(
+              "SELECT 1 FROM pending_project_graph_edit WHERE project_root = ? AND source_before = 'canvas_package'"
+            )
+            .get(historyKey)
+        ) {
+          throw new CanvasReplayWriteConflict("edit");
+        }
         const pending =
           hasCanvasBinding(db, "pending_project_graph_history_cleanup") &&
           db

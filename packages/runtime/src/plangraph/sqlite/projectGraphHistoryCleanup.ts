@@ -1,6 +1,3 @@
-import { assertCurrentCanvasWorkspace } from "../../package/assertCurrentCanvasWorkspace.js";
-import { assertResultsStorageIdentity } from "../../package/packageStorageIdentity.js";
-import { assertCurrentProjectWorkspace } from "../../project.js";
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
 import {
@@ -9,7 +6,6 @@ import {
 } from "../canvasDependencyReplay.js";
 import { parsePlanGraphCommand } from "../commandSchema.js";
 import type { PlanGraph } from "../domain/types.js";
-import { loadPlanGraphPackage } from "../packageRepository.js";
 import type {
   ProjectGraphHistoryCleanup,
   ProjectGraphHistorySettlement,
@@ -17,6 +13,7 @@ import type {
 } from "../ports.js";
 import { isProjectGraphCommand, projectGraphVersion } from "../projectGraphTransition.js";
 import { jsonString, nullableStringColumn, numberColumn, stringColumn } from "./columns.js";
+import { loadCanvasHistoryTarget } from "./canvasHistoryTarget.js";
 import type { SqliteDatabase } from "./connection.js";
 import { writeGraphIndex } from "./graphRows.js";
 import {
@@ -27,7 +24,6 @@ import {
 } from "./operationHistoryWrite.js";
 import { activeHistory, parseAffected, redoOrder, undoOrder } from "./operationLogRows.js";
 import { clearProjectionVersions } from "./projectionRows.js";
-import { parseReplayCanvasWorkspace } from "./workspaceRef.js";
 
 export const pendingProjectGraphHistoryConflict =
   "Project graph or operation history diverged from an interrupted project graph replay.";
@@ -345,28 +341,18 @@ export async function settleProjectGraphHistoryCleanup(
 
   const canvasBinding = nullableStringColumn(record, "replay_canvas");
   if (canvasBinding !== null) {
-    const canvas = parseReplayCanvasWorkspace(JSON.parse(canvasBinding));
-    const graphVersion = stringColumn(record, initial ? "replay_before" : "graph_version");
-    const conflict = { kind: "conflict", graphVersion, canvas: true } as const;
-    if (
-      canvas.rootPath !== historyKey ||
-      canvas.id !== workspace.id ||
-      canvas.projectFile !== workspace.projectFile ||
-      canvas.projectCreatedAt !== workspace.projectCreatedAt
-    )
-      return conflict;
-    try {
-      await assertCurrentProjectWorkspace(canvas);
-      await assertCurrentCanvasWorkspace(canvas);
-      await assertResultsStorageIdentity(canvas);
-    } catch {
-      return conflict;
-    }
-    const { graph } = await loadPlanGraphPackage(canvas);
+    const target = await loadCanvasHistoryTarget(canvasBinding, workspace);
+    if (!target)
+      return {
+        kind: "conflict",
+        graphVersion: stringColumn(record, initial ? "replay_before" : "graph_version"),
+        canvas: true
+      };
+    const { graph } = target;
     return settleReplayTarget(
       db,
       {
-        workspace: canvas,
+        workspace: target.workspace,
         graphVersion: graph.graphVersion,
         projectGraph: false,
         canvas: { binding: canvasBinding, graph }

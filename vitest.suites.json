@@ -833,6 +833,7 @@
         "plangraphPackageRepositoryPromptErrors.test.ts",
         "plangraphWorkspaceHistory.test.ts",
         "plangraphDependencyHistory.test.ts",
+        "plangraphCanvasEditRecovery.test.ts",
         "plangraphCanvasReplayRecovery.test.ts",
         "plangraphProjectReplayRecovery.test.ts",
         "plangraphProjectEditRecovery.test.ts",

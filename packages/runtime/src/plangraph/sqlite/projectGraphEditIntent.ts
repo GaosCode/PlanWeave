@@ -1,11 +1,15 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGraph.js";
+import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
-import { parsePlanGraphCommand } from "../commandSchema.js";
+import { verifiedCanvasDependencyInverse } from "../canvasDependencyEdit.js";
+import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
 import { stableJson } from "../hash.js";
+import type { LoadedPlanGraphPackage } from "../packageRepository.js";
 import type {
   ProjectGraphEdit,
   ProjectGraphEditRecovery,
-  ProjectGraphEditSettlement
+  ProjectGraphEditSettlement,
+  RecordedCanvasGraphEdit
 } from "../ports.js";
 import {
   inverseForProjectGraphCommand,
@@ -13,7 +17,9 @@ import {
   projectGraphVersion
 } from "../projectGraphTransition.js";
 import { jsonString, stringColumn } from "./columns.js";
+import { loadCanvasHistoryTarget } from "./canvasHistoryTarget.js";
 import type { SqliteDatabase } from "./connection.js";
+import { writeGraphIndex } from "./graphRows.js";
 import {
   discardReplayAcknowledgement,
   encodeOperationLogEntry,
@@ -23,11 +29,25 @@ import {
   requireOperationHistoryChanges,
   truncateRedoBranch
 } from "./operationHistoryWrite.js";
-import { activeHistory, redoOrder, undoOrder } from "./operationLogRows.js";
+import {
+  activeHistory,
+  parseAffected,
+  redoOrder,
+  sameWorkspaceRef,
+  undoOrder
+} from "./operationLogRows.js";
 import { clearProjectionVersions } from "./projectionRows.js";
+import { parseReplayCanvasWorkspace } from "./workspaceRef.js";
 
 export const pendingProjectGraphEditConflict =
   "Project graph or operation history diverged from an interrupted project graph edit, or that edit must be recovered first.";
+
+type EditTarget = {
+  workspace: ProjectWorkspace;
+  source: ProjectGraphSource | "canvas_package";
+  graphVersion: string;
+  canvas?: LoadedPlanGraphPackage;
+};
 
 function identity(workspace: ProjectWorkspace): string {
   return jsonString([workspace.id, workspace.projectCreatedAt, workspace.projectFile]);
@@ -54,6 +74,32 @@ function commandKey(command: ProjectGraphEdit["command"]): string {
   return stableJson(JSON.parse(jsonString(command)));
 }
 
+async function loadEditTarget(
+  workspace: ProjectWorkspace,
+  pending: Record<string, unknown>
+): Promise<EditTarget | undefined> {
+  if (pending.source_before === "canvas_package") {
+    const loaded = await loadCanvasHistoryTarget(
+      stringColumn(pending, "workspace_ref_json"),
+      workspace
+    );
+    if (loaded)
+      return {
+        workspace: loaded.workspace,
+        source: "canvas_package",
+        graphVersion: loaded.graph.graphVersion,
+        canvas: loaded
+      };
+    return;
+  }
+  const loaded = await loadProjectGraphForWorkspace(workspace);
+  return {
+    workspace: loaded.workspace,
+    source: loaded.source,
+    graphVersion: projectGraphVersion(loaded.manifest)
+  };
+}
+
 export function stageProjectGraphEdit(
   db: SqliteDatabase,
   workspace: ProjectWorkspace,
@@ -61,6 +107,12 @@ export function stageProjectGraphEdit(
 ): boolean {
   const root = workspace.rootPath;
   const entry = encodeOperationLogEntry(edit);
+  if (edit.sourceBefore === "canvas_package") {
+    parsePlanGraphCommand(JSON.parse(entry.commandJson));
+    parsePlanGraphCommandArrayOrSingle(JSON.parse(entry.inverseJson));
+    parseReplayCanvasWorkspace(JSON.parse(entry.workspaceRefJson));
+    parseAffected(entry.affectedJson);
+  }
   return operationHistoryTransaction(db, () => {
     if (
       pendingProjectGraphEdit(db, root) ||
@@ -101,37 +153,79 @@ export async function settleProjectGraphEdit(
   recovery?: ProjectGraphEditRecovery
 ): Promise<ProjectGraphEditSettlement | undefined> {
   const root = workspace.rootPath;
-  if (!pendingProjectGraphEdit(db, root)) return;
-  const loaded = await loadProjectGraphForWorkspace(workspace);
-  const graphVersion = projectGraphVersion(loaded.manifest);
+  const initial = pendingProjectGraphEdit(db, root);
+  if (!initial) return;
+  const observe = recovery && "observeCanvas" in recovery;
+  const isCanvas = initial.source_before === "canvas_package";
+  if (observe && !isCanvas) return;
+  const target = await loadEditTarget(workspace, initial);
+  const graphVersion = target?.graphVersion ?? stringColumn(initial, "graph_version_before");
+  const conflict = {
+    kind: "conflict",
+    graphVersion,
+    canvas: isCanvas ? true : undefined
+  } as const;
+  if (!target) return conflict;
   return operationHistoryTransaction(db, () => {
     const pending = pendingProjectGraphEdit(db, root);
     if (!pending) return;
-    const conflict = { kind: "conflict", graphVersion } as const;
     if (
-      pending.project_identity !== identity(loaded.workspace) ||
+      pending.source_before !== initial.source_before ||
+      pending.workspace_ref_json !== initial.workspace_ref_json ||
+      pending.project_identity !== identity(target.workspace) ||
       pending.cursor_state !== cursorState(db, root)
     )
       return conflict;
-    if (pending.source_before === loaded.source && pending.graph_version_before === graphVersion) {
+    const atSource =
+      pending.source_before === target.source && pending.graph_version_before === graphVersion;
+    const atTarget =
+      (target.source === "project_graph" || isCanvas) &&
+      pending.graph_version_after === graphVersion;
+    if (observe) return atSource || atTarget ? { kind: "observed", graphVersion } : conflict;
+    if (atSource) {
       deleteIntent(db, root);
       return;
     }
-    if (
-      loaded.source !== "project_graph" ||
-      pending.graph_version_after !== graphVersion ||
-      !recovery
-    )
-      return conflict;
+    if (!atTarget || !recovery) return conflict;
 
     const commandJson = stringColumn(pending, "command_json");
     const command = parsePlanGraphCommand(JSON.parse(commandJson));
     const inverseJson = stringColumn(pending, "inverse_json");
+    const affectedJson = stringColumn(pending, "affected_json");
     const edgeRestoreIndex = pending.project_edge_restore_index;
+    if (!isProjectGraphCommand(command) && command.type !== "removeTaskDependency") return conflict;
     if (
-      !isProjectGraphCommand(command) ||
       pending.command_key !== commandKey(command) ||
-      ("command" in recovery && pending.command_key !== commandKey(recovery.command)) ||
+      ("command" in recovery && pending.command_key !== commandKey(recovery.command))
+    )
+      return conflict;
+    let canvasReceipt: RecordedCanvasGraphEdit["canvas"] | undefined;
+    if (target.canvas) {
+      if (
+        command.type !== "removeTaskDependency" ||
+        edgeRestoreIndex !== null ||
+        ("command" in recovery &&
+          (!("canvasWorkspace" in recovery) ||
+            !sameWorkspaceRef(target.workspace, recovery.canvasWorkspace) ||
+            target.workspace.resultsStorageIdentity !==
+              recovery.canvasWorkspace.resultsStorageIdentity))
+      )
+        return conflict;
+      const inverse = verifiedCanvasDependencyInverse(
+        command,
+        parsePlanGraphCommandArrayOrSingle(JSON.parse(inverseJson)),
+        target.canvas,
+        stringColumn(pending, "graph_version_before")
+      );
+      if (!inverse) return conflict;
+      canvasReceipt = {
+        workspace: target.workspace,
+        inverse,
+        packageFingerprint: target.canvas.graph.packageFingerprint,
+        affected: parseAffected(affectedJson)
+      };
+    } else if (
+      !isProjectGraphCommand(command) ||
       stableJson(JSON.parse(inverseJson)) !== stableJson(inverseForProjectGraphCommand(command)) ||
       (edgeRestoreIndex !== null &&
         (typeof edgeRestoreIndex !== "number" ||
@@ -146,12 +240,14 @@ export async function settleProjectGraphEdit(
       graphVersionAfter: graphVersion,
       commandJson,
       inverseJson,
-      affectedJson: stringColumn(pending, "affected_json"),
+      affectedJson,
       edgeRestoreIndex
     });
     discardReplayAcknowledgement(db, root);
-    clearProjectionVersions(db, loaded.workspace.workspaceRoot);
+    if (target.canvas) writeGraphIndex(db, target.workspace.workspaceRoot, target.canvas.graph);
+    clearProjectionVersions(db, target.workspace.workspaceRoot);
     deleteIntent(db, root);
-    return { kind: "recorded", graphVersion, operationId };
+    const recorded = { kind: "recorded", graphVersion, operationId } as const;
+    return canvasReceipt ? { ...recorded, canvas: canvasReceipt } : recorded;
   });
 }

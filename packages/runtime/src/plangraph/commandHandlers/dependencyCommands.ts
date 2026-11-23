@@ -75,7 +75,7 @@ function reconnectDependencyMutation(
   });
 }
 
-export const dependencyCommandHandler: PlanGraphCommandHandler<DependencyCommand> = {
+export const dependencyCommandHandler = {
   family: "dependency",
   commandTypes: ["addTaskDependency", "removeTaskDependency", "reconnectTaskDependency"],
   handles(command: PlanGraphCommand): command is DependencyCommand {
@@ -86,7 +86,7 @@ export const dependencyCommandHandler: PlanGraphCommandHandler<DependencyCommand
     );
   },
   mutation(
-    loaded: LoadedPlanGraphPackage,
+    loaded: Pick<LoadedPlanGraphPackage, "manifest">,
     command: DependencyCommand
   ): PlanPackageGraphMutation | PlanGraphCommandDiagnostic {
     const dependencyDiagnostic = validateDependencyCommand(loaded.manifest, command);
@@ -162,4 +162,4 @@ export const dependencyCommandHandler: PlanGraphCommandHandler<DependencyCommand
     }
     return { tasks: [command.fromTaskId, command.newFromTaskId ?? command.fromTaskId], blocks: [] };
   }
-};
+} satisfies PlanGraphCommandHandler<DependencyCommand>;

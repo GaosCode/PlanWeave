@@ -8,7 +8,7 @@ import type {
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
-import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
+import type { PackageWorkspaceRef, PlanPackageManifest, ProjectWorkspace } from "../types.js";
 import type { ProjectGraphSource } from "../projectGraph/types.js";
 import type { LoadedPlanGraphPackage, PlanGraphPackageSnapshot } from "./packageRepository.js";
 import type { UpdateLayoutCommand } from "./commands.js";
@@ -48,7 +48,9 @@ export type PlanGraphPackageRepository = {
   commit(options: {
     projectRoot: PackageWorkspaceRef;
     mutation: PlanPackageGraphMutation;
-    beforeWrite?: () => Promise<PlanGraphCommandDiagnostic | undefined>;
+    beforeWrite?: (
+      manifest: PlanPackageManifest
+    ) => Promise<PlanGraphCommandDiagnostic | undefined>;
     history?: CanvasOperationHistoryWrite;
   }): Promise<PlanGraphCommandDiagnostic[]>;
   packageFilePath(loaded: LoadedPlanGraphPackage, packagePath: string): string;
@@ -122,16 +124,39 @@ export type PlanGraphOperationLogAppend = Omit<
   "id" | "createdAt" | "undoneAt"
 >;
 
-export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> & {
-  command: ProjectGraphCommand;
-  sourceBefore: ProjectGraphSource;
+export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
+  (
+    | { command: ProjectGraphCommand; sourceBefore: ProjectGraphSource }
+    | {
+        command: RemoveTaskDependencyCommand;
+        sourceBefore: "canvas_package";
+        workspaceRef: ProjectWorkspace;
+      }
+  );
+
+export type ProjectGraphEditRecovery =
+  | { command: ProjectGraphCommand }
+  | { command: RemoveTaskDependencyCommand; canvasWorkspace: ProjectWorkspace }
+  | { history: true }
+  | { observeCanvas: true };
+
+export type RecordedCanvasGraphEdit = {
+  kind: "recorded";
+  graphVersion: string;
+  operationId: number;
+  canvas: {
+    workspace: ProjectWorkspace;
+    inverse: AddTaskDependencyCommand;
+    packageFingerprint: string;
+    affected: PlanGraphAffectedRefs;
+  };
 };
 
-export type ProjectGraphEditRecovery = { command: ProjectGraphCommand } | { history: true };
-
 export type ProjectGraphEditSettlement =
-  | { kind: "conflict"; graphVersion: string }
-  | { kind: "recorded"; graphVersion: string; operationId: number };
+  | { kind: "conflict"; graphVersion: string; canvas?: true }
+  | { kind: "observed"; graphVersion: string }
+  | { kind: "recorded"; graphVersion: string; operationId: number; canvas?: never }
+  | RecordedCanvasGraphEdit;
 
 export type PlanGraphOperationLog = {
   append(entry: PlanGraphOperationLogAppend): Promise<number>;

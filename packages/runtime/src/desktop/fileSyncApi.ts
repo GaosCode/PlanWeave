@@ -228,6 +228,12 @@ async function indexPlanGraphExternalChange(
       (redo ?? undo) !== graph.graphVersion ||
       (undo !== undefined && undo !== graph.graphVersion)
     ) {
+      const edit = await store.log.settleProjectGraphEdit({ observeCanvas: true });
+      if (edit?.kind === "observed") return result;
+      if (edit?.kind === "conflict")
+        throw new Error(
+          "Canvas history has an interrupted edit and the saved state no longer matches."
+        );
       const replay = await store.log.settleProjectGraphCleanup();
       if (
         replay?.kind === "replayed" &&

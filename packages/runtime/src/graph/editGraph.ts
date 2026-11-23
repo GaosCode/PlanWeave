@@ -255,7 +255,7 @@ export function checkPlanPackageGraphMutationVersion(
 export async function commitPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
-  beforeWrite?: () => Promise<ValidationIssue | undefined>;
+  beforeWrite?: (manifest: PlanPackageManifest) => Promise<ValidationIssue | undefined>;
   history?: CanvasOperationHistoryWrite;
 }): Promise<GraphEditResult> {
   const { workspace } = await loadPackage(options.projectRoot);
@@ -277,7 +277,7 @@ export async function commitPlanPackageGraphMutation(options: {
 export async function commitStagedPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
-  beforeWrite?: () => Promise<ValidationIssue | undefined>;
+  beforeWrite?: (manifest: PlanPackageManifest) => Promise<ValidationIssue | undefined>;
 }): Promise<GraphEditResult> {
   const prepared = prepareManifestForWrite(options.mutation.nextManifest);
   if (!prepared.ok) {
@@ -304,7 +304,7 @@ export async function commitStagedPlanPackageGraphMutation(options: {
           workspace.packageDir,
           options.mutation
         );
-        const rejected = await options.beforeWrite?.();
+        const rejected = await options.beforeWrite?.(prepared.value.manifest);
         if (rejected) return result(current.manifest, [], [rejected]);
         await applyMutationSideEffectsWithRollback(workspace.packageDir, sideEffects, () =>
           writeJsonFile(workspace.manifestFile, prepared.value.manifest)

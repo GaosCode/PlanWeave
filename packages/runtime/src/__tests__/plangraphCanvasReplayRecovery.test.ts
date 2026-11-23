@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createTaskCanvas, duplicateTaskCanvas, renameTaskCanvas } from "../desktop/canvasApi.js";
+import { duplicateTaskCanvas, renameTaskCanvas } from "../desktop/canvasApi.js";
 import {
   createDesktopPackageFileSnapshot,
   refreshPackageFileChanges
@@ -23,73 +23,12 @@ import {
 import { openDatabase } from "../plangraph/sqlite/connection.js";
 import { loadProjectGraph, resolveProjectCanvasWorkspace } from "../projectGraph/index.js";
 import type { ProjectWorkspace } from "../types.js";
-import { basicManifest, createTestWorkspace } from "./promptTestHelpers.js";
-
-const removeFirst = {
-  type: "removeTaskDependency",
-  fromTaskId: "T-001",
-  toTaskId: "T-002"
-} as const;
-
-const originalEdges = [
-  { from: "T-001", to: "T-002", type: "depends_on" },
-  { from: "T-001", to: "T-003", type: "depends_on" }
-];
-
-async function canvasWithOrderedDependencies(mixed: boolean, withPeer = false) {
-  const manifest = basicManifest({ includeSecondTask: true });
-  manifest.nodes.push({
-    ...manifest.nodes[1],
-    id: "T-003",
-    title: "Third task",
-    prompt: "nodes/T-003/prompt.md",
-    blocks: manifest.nodes[1].blocks.map((block) => ({
-      ...block,
-      prompt: block.prompt.replace("T-002", "T-003")
-    }))
-  });
-  const { root } = await createTestWorkspace(manifest);
-  const canvas = await resolveProjectCanvasWorkspace(root, "default");
-  const peer = withPeer
-    ? await duplicateTaskCanvas(root, "default", { name: "Independent canvas" })
-    : undefined;
-  let crossId: number | undefined;
-  if (mixed) {
-    const other = await createTaskCanvas(root, { name: "Downstream" });
-    const cross = await executePlanGraphCommand({
-      projectRoot: canvas,
-      command: { type: "addCanvasDependency", fromCanvasId: "default", toCanvasId: other.canvasId }
-    });
-    if (!cross.ok || cross.operationId === undefined) throw new Error("Expected project history");
-    crossId = cross.operationId;
-  }
-  for (const toTaskId of ["T-002", "T-003"]) {
-    await expect(
-      executePlanGraphCommand({
-        projectRoot: canvas,
-        recordOperation: false,
-        command: { type: "addTaskDependency", fromTaskId: "T-001", toTaskId }
-      })
-    ).resolves.toMatchObject({ ok: true });
-  }
-  return { root, canvas, crossId, peer };
-}
-
-async function inspectCanvasHistory(canvas: ProjectWorkspace, id: number) {
-  const { log, indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
-  const db = await openDatabase(indexPath);
-  try {
-    return {
-      bytes: await readFile(canvas.manifestFile),
-      edges: (await loadPlanGraphPackage(canvas)).manifest.edges,
-      undo: (await log.latestUndoable())?.id,
-      redo: (await log.latestRedoable())?.id,
-      row: db.prepare("SELECT * FROM operation_log WHERE id = ?").get(id)
-    };
-  } finally {
-    db.close();
-  }
-}
+import {
+  canvasWithOrderedDependencies,
+  inspectCanvasHistory,
+  originalEdges,
+  removeFirst
+} from "./canvasDependencyHistoryTestHelpers.js";
 
 async function rejectCursorWrite(canvas: ProjectWorkspace, replay: typeof undoPlanGraphCommand) {
   const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });

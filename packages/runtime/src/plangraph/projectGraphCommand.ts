@@ -66,16 +66,16 @@ function projectGraphFingerprint(graphVersion: string): string {
 export function pendingProjectGraphReplayConflict(
   command: PlanGraphCommand,
   graphVersion: string,
-  operation: "replay" | "edit" | "canvas-replay" = "replay"
+  operation: "replay" | "edit" | "canvas-replay" | "canvas-edit" = "replay"
 ): PlanGraphCommandResult {
-  const canvas = operation === "canvas-replay";
+  const canvas = operation.startsWith("canvas-");
   return fail({
     command,
     diagnostics: [
       diagnostic(
         "graph_version_conflict",
         canvas
-          ? "Canvas package or operation history diverged from an interrupted canvas replay, or it must be recovered first."
+          ? `Canvas package or operation history diverged from an interrupted canvas ${operation.slice("canvas-".length)}, or it must be recovered first.`
           : `Project graph or operation history diverged from an interrupted project graph ${operation}, or it must be recovered first.`,
         canvas ? "manifest.json" : "project-graph.json"
       )
@@ -241,7 +241,11 @@ async function executeProjectGraphCommandLocked(
     recordOperation ? { command } : undefined
   );
   if (edit?.kind === "conflict")
-    return pendingProjectGraphReplayConflict(command, edit.graphVersion, "edit");
+    return pendingProjectGraphReplayConflict(
+      command,
+      edit.graphVersion,
+      edit.canvas ? "canvas-edit" : "edit"
+    );
   if (edit?.kind === "recorded") {
     return {
       ...appliedProjectGraphCommand(projectRoot, command, edit.graphVersion),
