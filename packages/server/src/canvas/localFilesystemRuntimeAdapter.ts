@@ -135,7 +135,7 @@ export function createLocalFilesystemCanvasRuntimeAdapter(
         canvasId: input.scope.canvasId,
         expectedPackageDir: location.packageDir,
         snapshot: input.snapshot,
-        beforeCommit: input.beforeCommit
+        assertCommitAuthorized: input.beforeCommit
       });
     }
   };

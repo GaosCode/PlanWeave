@@ -17,6 +17,7 @@ import { loadPackage, resolvePackageWorkspace } from "./loadPackage.js";
 import { resolvePackagePath } from "./resolvePackagePath.js";
 import { resolveTaskCanvasWorkspace } from "../desktop/canvasApi.js";
 import { ImportTransaction } from "./importTransaction.js";
+import { importTransactionIdentityDigest } from "./importTransactionContent.js";
 import { manifestSchema } from "../schema/manifest.js";
 import { packageFingerprintFromContent } from "../plangraph/hash.js";
 import { assertCanvasReplayWriteAllowed } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
@@ -183,6 +184,7 @@ export async function restorePackageSnapshot(input: {
   expectedPackageDir?: string;
   snapshot: CapturedPackageSnapshot;
   beforeCommit?: () => Promise<void> | void;
+  assertCommitAuthorized?: () => undefined;
 }): Promise<void> {
   const snapshot = input.snapshot;
   sourceRevisionSchema.parse(snapshot.sourceRevision);
@@ -199,7 +201,9 @@ export async function restorePackageSnapshot(input: {
   ]);
   if (snapshot.files.length !== expected.size)
     throw new Error("package_snapshot_file_set_mismatch");
+  const files = new Map<string, Buffer>();
   for (const file of snapshot.files) {
+    if (files.has(file.path)) throw new Error("package_snapshot_file_set_mismatch");
     const metadata = expected.get(file.path);
     if (
       !metadata ||
@@ -212,56 +216,68 @@ export async function restorePackageSnapshot(input: {
     if (bytes.byteLength !== metadata.sizeBytes || digest(bytes) !== metadata.digestSha256) {
       throw new Error(`package_snapshot_digest_mismatch:${file.path}`);
     }
+    files.set(file.path, bytes);
   }
+  const withRestoreTarget = <T>(useTarget: () => Promise<T>): Promise<T> =>
+    withCurrentProjectWorkspace(workspace, () =>
+      withPackageFileConsistency([workspace.packageDir], async () => {
+        await assertCanvasReplayWriteAllowed(workspace);
+        return useTarget();
+      })
+    );
   const restore = async () => {
-    await assertCanvasReplayWriteAllowed(workspace);
     await mkdir(dirname(workspace.packageDir), { recursive: true });
     const staging = await mkdtemp(join(dirname(workspace.packageDir), ".planweave-snapshot-"));
-    const transaction = await ImportTransaction.create({ workspaceRoot: workspace.workspaceRoot });
+    let transaction: ImportTransaction | undefined;
     try {
+      transaction = await ImportTransaction.create({ workspaceRoot: workspace.workspaceRoot });
       await cp(workspace.packageDir, staging, { recursive: true, force: true });
-      for (const file of snapshot.files) {
-        const target = await resolvePackagePath(staging, file.path, { forWrite: true });
-        const bytes = Buffer.from(file.content, "utf8");
+      for (const [path, bytes] of files) {
+        const target = await resolvePackagePath(staging, path, { forWrite: true });
         await mkdir(dirname(target), { recursive: true });
         await writeFile(target, bytes);
       }
-      const stagedWorkspace = {
+      await loadPackage({
         ...workspace,
         packageDir: staging,
         manifestFile: join(staging, "manifest.json")
-      };
-      await loadPackage(stagedWorkspace);
-      await input.beforeCommit?.();
+      });
+      input.assertCommitAuthorized?.();
       await transaction.replacePath(workspace.packageDir, staging);
       await transaction.commit();
     } catch (error) {
-      let rollbackError: unknown;
+      const failures = [error];
       try {
-        await transaction.rollback();
+        await transaction?.rollback();
       } catch (failure) {
-        rollbackError = failure;
+        failures.push(failure);
       }
-      let cleanupError: unknown;
       try {
         await rm(staging, { recursive: true, force: true });
       } catch (failure) {
-        cleanupError = failure;
+        failures.push(failure);
       }
-      if (rollbackError || cleanupError) {
-        throw new AggregateError(
-          [
-            error,
-            ...(rollbackError ? [rollbackError] : []),
-            ...(cleanupError ? [cleanupError] : [])
-          ],
-          "package_snapshot_restore_failed"
-        );
-      }
+      if (failures.length > 1)
+        throw new AggregateError(failures, "package_snapshot_restore_failed");
       throw error;
     }
   };
-  await withCurrentProjectWorkspace(workspace, () =>
-    withPackageFileConsistency([workspace.packageDir], restore)
+  if (!input.beforeCommit) {
+    await withRestoreTarget(restore);
+    return;
+  }
+  const manifest = files.get("manifest.json");
+  if (!manifest) throw new Error("package_snapshot_manifest_missing");
+  manifestSchema.parse(JSON.parse(manifest.toString("utf8")));
+  const source = await withRestoreTarget(() =>
+    importTransactionIdentityDigest(workspace.packageDir)
   );
+  await input.beforeCommit();
+  await withRestoreTarget(async () => {
+    const current = await importTransactionIdentityDigest(workspace.packageDir).catch((error) => {
+      throw snapshotConflict("directory", error);
+    });
+    if (source !== current) throw snapshotConflict("directory");
+    await restore();
+  });
 }

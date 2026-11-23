@@ -28,7 +28,7 @@ export type CanvasPackageSnapshotRuntimePort = {
   restoreSnapshot(input: {
     scope: CanvasScopeRef;
     snapshot: CapturedPackageSnapshot;
-    beforeCommit(): void;
+    beforeCommit(): undefined;
   }): Promise<void>;
 };
 

@@ -416,7 +416,7 @@ export class PackageSnapshotRepository {
       });
     }
     try {
-      const assertRestoreAuthorization = () => {
+      const assertRestoreAuthorization = (): undefined => {
         const currentDecision = this.access.decideCanvasAccess(input);
         if (currentDecision.decision !== "allow")
           throw new Error("snapshot_restore_authorization_conflict");

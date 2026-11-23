@@ -388,9 +388,11 @@ describe("real snapshot restore and retention interleaving", () => {
         beforeCommit: async () => {
           entered.release();
           await release.promise;
-          await input.beforeCommit?.();
-          if (mode === "failure" || mode === "uncertain")
-            throw new Error("controlled restore failure");
+          if (mode === "failure") throw new Error("controlled restore failure");
+        },
+        assertCommitAuthorized: () => {
+          input.assertCommitAuthorized?.();
+          if (mode === "uncertain") throw new Error("controlled restore failure");
         }
       })
     );
@@ -402,6 +404,7 @@ describe("real snapshot restore and retention interleaving", () => {
         throw new Error("controlled staging cleanup failure");
       await actualFs.rm(path, options);
     });
+    await fs.writeFile(prompt, "# real revision 256\n", "utf8");
     const pending = f.snapshots.restore({ ...scope, snapshotId: oldest });
     try {
       await entered.promise;
@@ -409,7 +412,6 @@ describe("real snapshot restore and retention interleaving", () => {
         state: "available",
         restoreMarker: "restore_pending"
       });
-      await fs.writeFile(prompt, "# real revision 256\n", "utf8");
       const newest = await publishing.create(scope);
       expect(newest.snapshot.immutable.snapshotId).not.toBe(oldest);
       expect(f.snapshots.read({ ...scope, snapshotId: oldest }).mutable).toMatchObject({

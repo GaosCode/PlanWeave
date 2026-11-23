@@ -474,11 +474,9 @@ describe("package snapshot repository", () => {
     const restoreSpy = vi
       .spyOn(runtime, "restorePackageSnapshot")
       .mockImplementation(async (restoreInput) => {
-        const beforeCommit = restoreInput.beforeCommit;
         return originalRestore({
           ...restoreInput,
           beforeCommit: async () => {
-            await beforeCommit?.();
             entered.resolve();
             await release.promise;
           }
@@ -528,13 +526,11 @@ describe("package snapshot repository", () => {
     const restoreSpy = vi
       .spyOn(runtime, "restorePackageSnapshot")
       .mockImplementation(async (restoreInput) => {
-        const beforeCommit = restoreInput.beforeCommit;
         return originalRestore({
           ...restoreInput,
           beforeCommit: async () => {
             entered.resolve();
             await release.promise;
-            await beforeCommit?.();
           }
         });
       });
@@ -582,11 +578,9 @@ describe("package snapshot repository", () => {
     const restoreSpy = vi
       .spyOn(runtime, "restorePackageSnapshot")
       .mockImplementation(async (restoreInput) => {
-        const beforeCommit = restoreInput.beforeCommit;
         return originalRestore({
           ...restoreInput,
           beforeCommit: async () => {
-            await beforeCommit?.();
             entered.resolve();
             await release.promise;
           }
