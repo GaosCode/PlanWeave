@@ -15,6 +15,8 @@ import { verifiedCanvasDependencyInverse } from "./canvasDependencyEdit.js";
 import {
   isCanvasDependencyReplayCommand,
   isCanvasDependencyReplayPair,
+  matchesCanvasDependencyReplayTarget,
+  recoverLegacyCanvasReconnectOrder,
   stageCanvasDependencyReplay,
   type CanvasHistoryReplay
 } from "./canvasDependencyReplay.js";
@@ -91,6 +93,14 @@ function invalidCanvasHistoryPayload(error: unknown): PlanGraphCommandDiagnostic
     "command_validation_failed",
     planGraphCommandIssueSummary(error),
     "operation_log"
+  );
+}
+
+function canvasReplayTargetMismatch(): PlanGraphCommandDiagnostic {
+  return diagnostic(
+    "graph_version_conflict",
+    "Canvas replay would not produce the recorded target version.",
+    "manifest.json"
   );
 }
 
@@ -435,6 +445,7 @@ async function executePlanGraphCommandLocked(
   }
   const recordOperation = options.recordOperation ?? true;
   const canvasReplay = typeof historyReplay === "object" ? historyReplay : undefined;
+  const replaySettlement = canvasReplay?.settlement;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const editRecovery =
     !historyReplay && recordOperation && options.command.type === "removeTaskDependency"
@@ -556,6 +567,14 @@ async function executePlanGraphCommandLocked(
     });
   }
   if (isNoopMutation(loaded, mutation)) {
+    if (canvasReplay && loaded.graph.graphVersion !== canvasReplay.targetVersion) {
+      return fail({
+        command: options.command,
+        diagnostics: [canvasReplayTargetMismatch()],
+        graphVersion: loaded.graph.graphVersion,
+        packageFingerprint: loaded.graph.packageFingerprint
+      });
+    }
     return {
       ok: true,
       workspaceRef: loaded.workspace,
@@ -568,8 +587,10 @@ async function executePlanGraphCommandLocked(
       diagnostics: []
     };
   }
+  if (canvasReplay && options.command.type === "reconnectTaskDependency")
+    mutation = recoverLegacyCanvasReconnectOrder(canvasReplay, options.command, mutation);
 
-  const existingStore = canvasReplay
+  const existingStore = replaySettlement
     ? undefined
     : editRecovery
       ? priorEditStore
@@ -588,25 +609,6 @@ async function executePlanGraphCommandLocked(
       settled.graphVersion,
       settled.canvas ? "canvas-replay" : "replay"
     );
-  if (canvasReplay) {
-    const candidate = graphVersionFromPackageFingerprint(
-      packageFingerprintFromContent(mutation.nextManifest, loaded.promptMarkdownByPath)
-    );
-    if (candidate !== canvasReplay.targetVersion) {
-      return fail({
-        command: options.command,
-        diagnostics: [
-          diagnostic(
-            "graph_version_conflict",
-            "Canvas replay would not produce the recorded target version.",
-            "manifest.json"
-          )
-        ],
-        graphVersion: loaded.graph.graphVersion,
-        packageFingerprint: loaded.graph.packageFingerprint
-      });
-    }
-  }
   const affected = affectedRefs(options.command, mutation, loaded, handler);
   const editLog =
     editRecovery &&
@@ -618,7 +620,13 @@ async function executePlanGraphCommandLocked(
       }))
     ).log;
   const stage = canvasReplay
-    ? () => stageCanvasDependencyReplay(canvasReplay)
+    ? (manifest: PlanPackageManifest) => {
+        if (!matchesCanvasDependencyReplayTarget(canvasReplay, manifest))
+          return canvasReplayTargetMismatch();
+        return replaySettlement
+          ? stageCanvasDependencyReplay(canvasReplay, replaySettlement)
+          : true;
+      }
     : editRecovery && editLog
       ? async (manifest: PlanPackageManifest) => {
           const { promptMarkdownByPath } = loaded;
@@ -682,15 +690,15 @@ async function executePlanGraphCommandLocked(
     });
   }
 
-  if (canvasReplay) {
-    const receipt = await canvasReplay.log.settleProjectGraphCleanup({
+  if (canvasReplay && replaySettlement) {
+    const receipt = await replaySettlement.log.settleProjectGraphCleanup({
       mode: "acknowledge",
       direction: canvasReplay.direction
     });
     if (
       receipt?.kind !== "replayed" ||
       !receipt.canvas ||
-      receipt.operationId !== canvasReplay.entry.id
+      receipt.operationId !== replaySettlement.entry.id
     ) {
       return pendingProjectGraphReplayConflict(
         options.command,
@@ -805,8 +813,9 @@ async function applyHistoryCommand(
     });
   }
   if (
-    !projectReplay.recoveryChanges &&
-    isCanvasDependencyReplayCommand(projectReplay.entry.command)
+    isCanvasDependencyReplayCommand(projectReplay.entry.command) &&
+    (!projectReplay.recoveryChanges ||
+      projectReplay.entry.command.type === "reconnectTaskDependency")
   ) {
     if (
       !isCanvasDependencyReplayPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
@@ -834,7 +843,12 @@ async function applyHistoryCommand(
         recordOperation: false,
         dependencies
       },
-      { ...projectReplay, loaded, log }
+      {
+        direction: projectReplay.direction,
+        targetVersion: projectReplay.targetVersion,
+        loaded,
+        settlement: projectReplay.recoveryChanges ? undefined : { entry: projectReplay.entry, log }
+      }
     );
   }
   const commands = Array.isArray(command) ? command : [command];
@@ -1056,7 +1070,8 @@ async function replayPlanGraphHistory(
     const recovered = selected
       ? await replay(selected, settledChanges, entry.id)
       : emptyHistory(direction);
-    if (selected && !recovered.ok) return result;
+    if (selected && !recovered.ok)
+      return selected.command.type === "reconnectTaskDependency" ? recovered : result;
     if (!selected || !isProjectGraphCommand(selected.command)) {
       const staged = await log.stageProjectGraphCleanup({
         graphVersionAfter: result.graphVersion,

@@ -4,6 +4,7 @@ import type {
   PlanGraphCommandDiagnostic,
   ProjectGraphCommand,
   AddTaskDependencyCommand,
+  ReconnectTaskDependencyCommand,
   RemoveTaskDependencyCommand
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
@@ -91,7 +92,10 @@ export type ProjectGraphHistoryCleanup = {
   };
 };
 
-export type CanvasDependencyReplayCommand = AddTaskDependencyCommand | RemoveTaskDependencyCommand;
+export type CanvasDependencyReplayCommand =
+  | AddTaskDependencyCommand
+  | RemoveTaskDependencyCommand
+  | ReconnectTaskDependencyCommand;
 
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }

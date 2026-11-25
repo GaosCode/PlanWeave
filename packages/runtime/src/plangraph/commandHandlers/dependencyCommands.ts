@@ -63,7 +63,8 @@ function reconnectDependencyMutation(
       affectedTasks: [command.fromTaskId]
     });
   }
-  if (!manifest.edges.some((edge) => sameEdge(edge, oldEdge))) {
+  const oldIndex = manifest.edges.findIndex((edge) => sameEdge(edge, oldEdge));
+  if (oldIndex === -1) {
     return diagnostic("edge_missing", "Task dependency edge does not exist.", "edges");
   }
   if (manifest.edges.some((edge) => sameEdge(edge, newEdge))) {
@@ -71,7 +72,7 @@ function reconnectDependencyMutation(
   }
   return buildPlanPackageManifestChangeMutation(manifest, {
     ...manifest,
-    edges: [...manifest.edges.filter((edge) => !sameEdge(edge, oldEdge)), newEdge]
+    edges: manifest.edges.map((edge, index) => (index === oldIndex ? newEdge : edge))
   });
 }
 

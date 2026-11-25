@@ -1,5 +1,11 @@
+import {
+  buildPlanPackageManifestChangeMutation,
+  type PlanPackageGraphMutation
+} from "../graph/mutation.js";
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
-import type { PlanGraphCommand } from "./commands.js";
+import type { PlanPackageManifest } from "../types.js";
+import type { PlanGraphCommand, ReconnectTaskDependencyCommand } from "./commands.js";
+import { graphVersionFromPackageFingerprint, packageFingerprintFromContent } from "./hash.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   CanvasDependencyReplayCommand,
@@ -7,40 +13,99 @@ import type {
   ProjectGraphHistoryEntry
 } from "./ports.js";
 
+type CanvasReplaySettlement = {
+  entry: ProjectGraphHistoryEntry;
+  log: PlanGraphOperationLog;
+};
+
 export type CanvasHistoryReplay = {
   direction: "undo" | "redo";
-  entry: ProjectGraphHistoryEntry;
   targetVersion: string;
-  log: PlanGraphOperationLog;
   loaded: LoadedPlanGraphPackage;
+  settlement?: CanvasReplaySettlement;
 };
 
 export function isCanvasDependencyReplayCommand(
   command: PlanGraphCommand
 ): command is CanvasDependencyReplayCommand {
-  return command.type === "addTaskDependency" || command.type === "removeTaskDependency";
+  return (
+    command.type === "addTaskDependency" ||
+    command.type === "removeTaskDependency" ||
+    command.type === "reconnectTaskDependency"
+  );
 }
 
 export function isCanvasDependencyReplayPair(
   command: CanvasDependencyReplayCommand,
   inverse: PlanGraphCommand | PlanGraphCommand[]
 ): inverse is CanvasDependencyReplayCommand {
+  if (Array.isArray(inverse) || !isCanvasDependencyReplayCommand(inverse)) return false;
+  if (command.type === "reconnectTaskDependency") {
+    return (
+      inverse.type === "reconnectTaskDependency" &&
+      inverse.fromTaskId === (command.newFromTaskId ?? command.fromTaskId) &&
+      inverse.oldToTaskId === command.newToTaskId &&
+      (inverse.newFromTaskId ?? inverse.fromTaskId) === command.fromTaskId &&
+      inverse.newToTaskId === command.oldToTaskId
+    );
+  }
   return (
-    !Array.isArray(inverse) &&
-    isCanvasDependencyReplayCommand(inverse) &&
+    inverse.type !== "reconnectTaskDependency" &&
     command.type !== inverse.type &&
     command.fromTaskId === inverse.fromTaskId &&
     command.toTaskId === inverse.toTaskId
   );
 }
 
-export async function stageCanvasDependencyReplay({
-  direction,
-  entry,
-  targetVersion,
-  log,
-  loaded
-}: CanvasHistoryReplay): Promise<boolean> {
+export function matchesCanvasDependencyReplayTarget(
+  replay: CanvasHistoryReplay,
+  manifest: PlanPackageManifest
+): boolean {
+  return (
+    graphVersionFromPackageFingerprint(
+      packageFingerprintFromContent(manifest, replay.loaded.promptMarkdownByPath)
+    ) === replay.targetVersion
+  );
+}
+
+export function recoverLegacyCanvasReconnectOrder(
+  replay: CanvasHistoryReplay,
+  command: ReconnectTaskDependencyCommand,
+  mutation: PlanPackageGraphMutation
+): PlanPackageGraphMutation {
+  if (matchesCanvasDependencyReplayTarget(replay, mutation.nextManifest)) return mutation;
+
+  const { edges } = mutation.nextManifest;
+  const replacementIndex = edges.findIndex(
+    (edge) =>
+      edge.type === "depends_on" &&
+      edge.from === (command.newFromTaskId ?? command.fromTaskId) &&
+      edge.to === command.newToTaskId
+  );
+  const tailIndex = edges.length - 1;
+  if (replacementIndex === -1 || (replay.direction === "undo" && replacementIndex !== tailIndex))
+    return mutation;
+
+  const replacement = edges[replacementIndex];
+  const otherEdges = edges.filter((_edge, index) => index !== replacementIndex);
+  const firstIndex = replay.direction === "undo" ? 0 : tailIndex;
+  const lastIndex = replay.direction === "undo" ? tailIndex - 1 : tailIndex;
+  for (let index = firstIndex; index <= lastIndex; index++) {
+    if (index === replacementIndex) continue;
+    const candidate = {
+      ...mutation.nextManifest,
+      edges: [...otherEdges.slice(0, index), replacement, ...otherEdges.slice(index)]
+    };
+    if (matchesCanvasDependencyReplayTarget(replay, candidate))
+      return buildPlanPackageManifestChangeMutation(mutation.baseManifest, candidate);
+  }
+  return mutation;
+}
+
+export async function stageCanvasDependencyReplay(
+  { direction, targetVersion, loaded }: CanvasHistoryReplay,
+  { entry, log }: CanvasReplaySettlement
+): Promise<boolean> {
   const { id, graphVersionBefore, graphVersionAfter, undoneAt, command } = entry;
   return log.stageProjectGraphCleanup({
     graphVersionAfter: targetVersion,
