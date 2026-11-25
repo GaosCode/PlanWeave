@@ -1,7 +1,10 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGraph.js";
 import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
-import { verifiedCanvasDependencyInverse } from "../canvasDependencyEdit.js";
+import {
+  isCanvasDependencyEditCommand,
+  verifiedCanvasDependencyInverse
+} from "../canvasDependencyEdit.js";
 import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
 import { stableJson } from "../hash.js";
 import type { LoadedPlanGraphPackage } from "../packageRepository.js";
@@ -72,6 +75,26 @@ function deleteIntent(db: SqliteDatabase, root: string): void {
 
 function commandKey(command: ProjectGraphEdit["command"]): string {
   return stableJson(JSON.parse(jsonString(command)));
+}
+
+function matchesEditRetry(
+  command: ProjectGraphEdit["command"],
+  retry: ProjectGraphEdit["command"],
+  sourceVersion: string,
+  targetVersion: string
+): boolean {
+  if (command.type !== "addTaskDependency" || retry.type !== "addTaskDependency")
+    return commandKey(command) === commandKey(retry);
+  const { baseGraphVersion: originalBase, ...recorded } = command;
+  const { baseGraphVersion: retryBase, ...requested } = retry;
+  if (originalBase && originalBase !== sourceVersion) return false;
+  return (
+    (retryBase === undefined ||
+      retryBase === originalBase ||
+      retryBase === sourceVersion ||
+      retryBase === targetVersion) &&
+    commandKey(recorded) === commandKey(requested)
+  );
 }
 
 async function loadEditTarget(
@@ -192,17 +215,19 @@ export async function settleProjectGraphEdit(
     const command = parsePlanGraphCommand(JSON.parse(commandJson));
     const inverseJson = stringColumn(pending, "inverse_json");
     const affectedJson = stringColumn(pending, "affected_json");
+    const sourceVersion = stringColumn(pending, "graph_version_before");
     const edgeRestoreIndex = pending.project_edge_restore_index;
-    if (!isProjectGraphCommand(command) && command.type !== "removeTaskDependency") return conflict;
+    if (!isProjectGraphCommand(command) && !isCanvasDependencyEditCommand(command)) return conflict;
     if (
       pending.command_key !== commandKey(command) ||
-      ("command" in recovery && pending.command_key !== commandKey(recovery.command))
+      ("command" in recovery &&
+        !matchesEditRetry(command, recovery.command, sourceVersion, graphVersion))
     )
       return conflict;
     let canvasReceipt: RecordedCanvasGraphEdit["canvas"] | undefined;
     if (target.canvas) {
       if (
-        command.type !== "removeTaskDependency" ||
+        !isCanvasDependencyEditCommand(command) ||
         edgeRestoreIndex !== null ||
         ("command" in recovery &&
           (!("canvasWorkspace" in recovery) ||
@@ -215,11 +240,12 @@ export async function settleProjectGraphEdit(
         command,
         parsePlanGraphCommandArrayOrSingle(JSON.parse(inverseJson)),
         target.canvas,
-        stringColumn(pending, "graph_version_before")
+        sourceVersion
       );
       if (!inverse) return conflict;
       canvasReceipt = {
         workspace: target.workspace,
+        command,
         inverse,
         packageFingerprint: target.canvas.graph.packageFingerprint,
         affected: parseAffected(affectedJson)
@@ -236,7 +262,7 @@ export async function settleProjectGraphEdit(
     truncateRedoBranch(db, root);
     const operationId = insertOperationLogEntry(db, root, {
       workspaceRefJson: stringColumn(pending, "workspace_ref_json"),
-      graphVersionBefore: stringColumn(pending, "graph_version_before"),
+      graphVersionBefore: sourceVersion,
       graphVersionAfter: graphVersion,
       commandJson,
       inverseJson,

@@ -580,9 +580,9 @@ describe("PlanGraph SQLite index and commands", () => {
     const result = await executePlanGraphCommand({
       projectRoot: root,
       command: {
-        type: "addTaskDependency",
-        fromTaskId: "T-002",
-        toTaskId: "T-001",
+        type: "updateTaskFields",
+        taskId: "T-001",
+        fields: { title: "Updated task title" },
         baseGraphVersion: base.graph.graphVersion
       },
       dependencies: {
