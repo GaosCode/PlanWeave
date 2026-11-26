@@ -38,7 +38,32 @@ import {
 
 const removeLast = { ...removeFirst, toTaskId: "T-003" } as const;
 const addThird = { type: "addTaskDependency", fromTaskId: "T-002", toTaskId: "T-003" } as const;
+const reconnectFirst = {
+  type: "reconnectTaskDependency",
+  fromTaskId: "T-001",
+  oldToTaskId: "T-002",
+  newFromTaskId: "T-002",
+  newToTaskId: "T-003"
+} as const;
 const newEdge = { from: "T-002", to: "T-003", type: "depends_on" };
+const positionedAdd = { ...addThird, insertIndex: 1 };
+const canvasEdits = {
+  addition: {
+    command: addThird,
+    targetEdges: [...originalEdges, newEdge],
+    duplicateDiagnostic: "edge_duplicate"
+  },
+  "positioned addition": {
+    command: positionedAdd,
+    targetEdges: [originalEdges[0], newEdge, originalEdges[1]],
+    duplicateDiagnostic: "edge_duplicate"
+  },
+  reconnection: {
+    command: reconnectFirst,
+    targetEdges: [newEdge, originalEdges[1]],
+    duplicateDiagnostic: "edge_missing"
+  }
+} as const;
 const runInFreshProcess = promisify(execFile);
 const conflict = {
   ok: false,
@@ -102,20 +127,23 @@ async function runCanvasInFreshProcess(
   return JSON.parse(stdout);
 }
 
-describe("ordinary canvas addition interrupted at the SQLite history insert", () => {
+describe("ordinary canvas dependency edit interrupted at the SQLite history insert", () => {
   it.each([
-    ["absent", false, "source"],
-    ["source", false, "source"],
-    ["target", false, "source"],
-    ["target", true, "source"],
-    ["source", false, "absent"]
-  ] as const)("recovers once with a %s retry base, explicit position %s, and initial base %s", async (base, positioned, initialBase) => {
+    ["addition", "absent", "source"],
+    ["addition", "source", "source"],
+    ["addition", "target", "source"],
+    ["positioned addition", "target", "source"],
+    ["addition", "source", "absent"],
+    ["reconnection", "absent", "source"],
+    ["reconnection", "source", "source"],
+    ["reconnection", "target", "source"]
+  ] as const)("recovers %s once with %s retry base and %s initial base", async (edit, base, initialBase) => {
     const { root, canvas, crossId, sourceBytes, sourceVersion, graphPath, projectBytes, oldId } =
       await canvasWithRedoBranch("mixed");
+    const { command: request, targetEdges, duplicateDiagnostic } = canvasEdits[edit];
     const command = {
-      ...addThird,
-      ...(initialBase === "source" ? { baseGraphVersion: sourceVersion } : {}),
-      ...(positioned ? { insertIndex: 1 } : {})
+      ...request,
+      ...(initialBase === "source" ? { baseGraphVersion: sourceVersion } : {})
     };
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
     const db = await openDatabase(indexPath);
@@ -134,17 +162,10 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
       await rejectAppend(canvas, command);
       const target = await inspectCanvasHistory(canvas, oldId);
       const targetVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
-      const targetEdges = positioned
-        ? [originalEdges[0], newEdge, originalEdges[1]]
-        : [...originalEdges, newEdge];
       expect(target).toEqual({ ...before, bytes: target.bytes, edges: targetEdges });
       expect(target.bytes).not.toEqual(sourceBytes);
       expect(rows()).toEqual(oldRows);
-      expect.soft(pending()).toMatchObject({
-        graph_version_before: sourceVersion,
-        graph_version_after: targetVersion,
-        source_before: "canvas_package"
-      });
+      const staged = pending();
       const retry = {
         ...command,
         baseGraphVersion:
@@ -161,6 +182,11 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
         operationId: entry?.id,
         changedPaths: [canvas.manifestFile],
         diagnostics: []
+      });
+      expect(staged).toMatchObject({
+        graph_version_before: sourceVersion,
+        graph_version_after: targetVersion,
+        source_before: "canvas_package"
       });
       if (!entry) throw new Error("Expected recovered history");
       const { id } = entry;
@@ -215,7 +241,7 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
         ).resolves.toMatchObject({
           ok: false,
           changedPaths: [],
-          diagnostics: [expect.objectContaining({ code: "edge_duplicate" })]
+          diagnostics: [expect.objectContaining({ code: duplicateDiagnostic })]
         });
       }
       expect(rows()).toEqual(newRows);
@@ -226,30 +252,36 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
     }
   });
 
-  it("keeps the existing redo executable in a new process when the addition's file never changed", async () => {
+  it.each([
+    "addition",
+    "reconnection"
+  ] as const)("keeps the existing redo executable in a new process when the %s file never changed", async (edit) => {
     const { root, canvas, oldId, sourceVersion, sourceBytes, graphPath, projectBytes } =
       await canvasWithRedoBranch("mixed");
     const before = await inspectCanvasHistory(canvas, oldId);
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
     const db = await openDatabase(indexPath);
     const pending = () => db.prepare("SELECT * FROM pending_project_graph_edit").get();
+    const rows = () => db.prepare("SELECT * FROM operation_log ORDER BY id").all();
+    const oldRows = rows();
     const write = json.writeJsonFile;
     const fail = vi.spyOn(json, "writeJsonFile").mockImplementation(async (path, ...args) => {
       if (path !== canvas.manifestFile) return write(path, ...args);
-      throw new Error("interrupted before the addition file write");
+      throw new Error("interrupted before the canvas file write");
     });
     try {
       try {
         await expect(
           executePlanGraphCommand({
             projectRoot: canvas,
-            command: { ...addThird, baseGraphVersion: sourceVersion }
+            command: { ...canvasEdits[edit].command, baseGraphVersion: sourceVersion }
           })
-        ).rejects.toThrow("interrupted before the addition file write");
+        ).rejects.toThrow("interrupted before the canvas file write");
       } finally {
         fail.mockRestore();
       }
       expect(await inspectCanvasHistory(canvas, oldId)).toEqual(before);
+      expect(rows()).toEqual(oldRows);
       expect(pending()).toMatchObject({ graph_version_before: sourceVersion });
       await expect(runCanvasInFreshProcess(root, "redo")).resolves.toMatchObject({
         ok: true,
@@ -273,11 +305,14 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
     }
   });
 
-  it("protects the pending addition against a different version, command, position, canvas, or payload", async () => {
+  it.each([
+    ["positioned addition", addThird],
+    ["reconnection", { ...reconnectFirst, newToTaskId: "T-001" }]
+  ] as const)("protects the pending %s against a different version, command, canvas, or payload", async (edit, mismatch) => {
     const { root, canvas, peer, oldId, sourceVersion, graphPath, projectBytes } =
       await canvasWithRedoBranch("mixed", true);
     if (!peer) throw new Error("Expected peer canvas");
-    const command = { ...addThird, insertIndex: 1, baseGraphVersion: sourceVersion };
+    const command = { ...canvasEdits[edit].command, baseGraphVersion: sourceVersion };
     await rejectAppend(canvas, command);
     const targetVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
     const current = await resolveProjectCanvasWorkspace(root, "default");
@@ -304,7 +339,7 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
         },
         {
           projectRoot: current,
-          command: { ...addThird, baseGraphVersion: targetVersion }
+          command: { ...mismatch, baseGraphVersion: targetVersion }
         },
         {
           projectRoot: other,
@@ -341,14 +376,18 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
     }
   });
 
-  it("preserves an external third version and both cursors after reopening", async () => {
+  it.each([
+    "addition",
+    "reconnection"
+  ] as const)("%s preserves an external third version and both cursors after reopening", async (edit) => {
     const { root, canvas, crossId, oldId, sourceVersion, graphPath, projectBytes } =
       await canvasWithRedoBranch("mixed");
-    await rejectAppend(canvas, { ...addThird, baseGraphVersion: sourceVersion });
+    const { command, targetEdges } = canvasEdits[edit];
+    await rejectAppend(canvas, { ...command, baseGraphVersion: sourceVersion });
     const { manifest } = await loadPlanGraphPackage(canvas);
     await json.writeJsonFile(canvas.manifestFile, {
       ...manifest,
-      project: { ...manifest.project, description: "External change after addition" }
+      project: { ...manifest.project, description: "External change after dependency edit" }
     });
     const externalVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
@@ -361,14 +400,15 @@ describe("ordinary canvas addition interrupted at the SQLite history insert", ()
     try {
       const before = await snapshot();
       expect(before.canvas).toMatchObject({
-        edges: [...originalEdges, newEdge],
+        edges: targetEdges,
         undo: crossId,
         redo: oldId,
         row: { id: oldId, undone_at: expect.any(String) }
       });
+      expect(before.intent).toBeDefined();
       expect(before.intent?.graph_version_after).not.toBe(externalVersion);
       await expect(
-        runCanvasInFreshProcess(root, "edit", { ...addThird, baseGraphVersion: externalVersion })
+        runCanvasInFreshProcess(root, "edit", { ...command, baseGraphVersion: externalVersion })
       ).resolves.toMatchObject({ ...conflict, graphVersion: externalVersion });
       expect(await snapshot()).toEqual(before);
       await expect(runCanvasInFreshProcess(root, "redo")).resolves.toMatchObject(conflict);

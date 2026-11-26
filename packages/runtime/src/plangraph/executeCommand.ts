@@ -11,10 +11,7 @@ import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { dirname } from "node:path";
 import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
-import {
-  isCanvasDependencyEditCommand,
-  verifiedCanvasDependencyInverse
-} from "./canvasDependencyEdit.js";
+import { verifiedCanvasDependencyInverse } from "./canvasDependencyEdit.js";
 import {
   isCanvasDependencyReplayCommand,
   isCanvasDependencyReplayPair,
@@ -451,13 +448,13 @@ async function executePlanGraphCommandLocked(
   const replaySettlement = canvasReplay?.settlement;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const editRecovery =
-    !historyReplay && recordOperation && isCanvasDependencyEditCommand(options.command)
+    !historyReplay && recordOperation && isCanvasDependencyReplayCommand(options.command)
       ? { command: options.command, canvasWorkspace: loaded.workspace }
       : undefined;
   if (editRecovery) {
     try {
       const command = parsePlanGraphCommand(editRecovery.command);
-      if (!isCanvasDependencyEditCommand(command))
+      if (!isCanvasDependencyReplayCommand(command))
         throw new Error("Canvas dependency edit changed command type during validation.");
       editRecovery.command = command;
       options = { ...options, command };

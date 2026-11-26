@@ -97,8 +97,6 @@ export type CanvasDependencyReplayCommand =
   | RemoveTaskDependencyCommand
   | ReconnectTaskDependencyCommand;
 
-export type CanvasDependencyEditCommand = AddTaskDependencyCommand | RemoveTaskDependencyCommand;
-
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }
   | ({
@@ -134,7 +132,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
   (
     | { command: ProjectGraphCommand; sourceBefore: ProjectGraphSource }
     | {
-        command: CanvasDependencyEditCommand;
+        command: CanvasDependencyReplayCommand;
         sourceBefore: "canvas_package";
         workspaceRef: ProjectWorkspace;
       }
@@ -142,7 +140,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
 
 export type ProjectGraphEditRecovery =
   | { command: ProjectGraphCommand }
-  | { command: CanvasDependencyEditCommand; canvasWorkspace: ProjectWorkspace }
+  | { command: CanvasDependencyReplayCommand; canvasWorkspace: ProjectWorkspace }
   | { history: true }
   | { observeCanvas: true };
 
@@ -152,8 +150,8 @@ export type RecordedCanvasGraphEdit = {
   operationId: number;
   canvas: {
     workspace: ProjectWorkspace;
-    command: CanvasDependencyEditCommand;
-    inverse: CanvasDependencyEditCommand;
+    command: CanvasDependencyReplayCommand;
+    inverse: CanvasDependencyReplayCommand;
     packageFingerprint: string;
     affected: PlanGraphAffectedRefs;
   };

@@ -1,10 +1,8 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGraph.js";
 import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
-import {
-  isCanvasDependencyEditCommand,
-  verifiedCanvasDependencyInverse
-} from "../canvasDependencyEdit.js";
+import { verifiedCanvasDependencyInverse } from "../canvasDependencyEdit.js";
+import { isCanvasDependencyReplayCommand } from "../canvasDependencyReplay.js";
 import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
 import { stableJson } from "../hash.js";
 import type { LoadedPlanGraphPackage } from "../packageRepository.js";
@@ -83,7 +81,8 @@ function matchesEditRetry(
   sourceVersion: string,
   targetVersion: string
 ): boolean {
-  if (command.type !== "addTaskDependency" || retry.type !== "addTaskDependency")
+  if (command.type !== retry.type) return false;
+  if (command.type !== "addTaskDependency" && command.type !== "reconnectTaskDependency")
     return commandKey(command) === commandKey(retry);
   const { baseGraphVersion: originalBase, ...recorded } = command;
   const { baseGraphVersion: retryBase, ...requested } = retry;
@@ -217,7 +216,8 @@ export async function settleProjectGraphEdit(
     const affectedJson = stringColumn(pending, "affected_json");
     const sourceVersion = stringColumn(pending, "graph_version_before");
     const edgeRestoreIndex = pending.project_edge_restore_index;
-    if (!isProjectGraphCommand(command) && !isCanvasDependencyEditCommand(command)) return conflict;
+    if (!isProjectGraphCommand(command) && !isCanvasDependencyReplayCommand(command))
+      return conflict;
     if (
       pending.command_key !== commandKey(command) ||
       ("command" in recovery &&
@@ -227,7 +227,7 @@ export async function settleProjectGraphEdit(
     let canvasReceipt: RecordedCanvasGraphEdit["canvas"] | undefined;
     if (target.canvas) {
       if (
-        !isCanvasDependencyEditCommand(command) ||
+        !isCanvasDependencyReplayCommand(command) ||
         edgeRestoreIndex !== null ||
         ("command" in recovery &&
           (!("canvasWorkspace" in recovery) ||

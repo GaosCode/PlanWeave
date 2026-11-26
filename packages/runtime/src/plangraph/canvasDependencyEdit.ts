@@ -5,23 +5,16 @@ import type { PlanPackageManifest } from "../types.js";
 import type { PlanGraphCommand } from "./commands.js";
 import { graphVersionFromPackageFingerprint, packageFingerprintFromContent } from "./hash.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
-import type { CanvasDependencyEditCommand } from "./ports.js";
-
-export function isCanvasDependencyEditCommand(
-  command: PlanGraphCommand
-): command is CanvasDependencyEditCommand {
-  return command.type === "addTaskDependency" || command.type === "removeTaskDependency";
-}
+import type { CanvasDependencyReplayCommand } from "./ports.js";
 
 export function verifiedCanvasDependencyInverse(
-  command: CanvasDependencyEditCommand,
+  command: CanvasDependencyReplayCommand,
   inverse: PlanGraphCommand | PlanGraphCommand[],
   target: Pick<LoadedPlanGraphPackage, "manifest" | "promptMarkdownByPath">,
   sourceVersion: string
-): CanvasDependencyEditCommand | undefined {
+): CanvasDependencyReplayCommand | undefined {
   if (
     !isCanvasDependencyReplayPair(command, inverse) ||
-    !isCanvasDependencyEditCommand(inverse) ||
     (inverse.type === "addTaskDependency" && inverse.insertIndex === undefined)
   )
     return;
@@ -32,7 +25,7 @@ export function verifiedCanvasDependencyInverse(
   const restored = dependencyCommandHandler.mutation(target, inverse);
   if (isPlanGraphCommandDiagnostic(restored) || version(restored.nextManifest) !== sourceVersion)
     return;
-  if (command.type === "addTaskDependency") {
+  if (command.type !== "removeTaskDependency") {
     const reapplied = dependencyCommandHandler.mutation(
       { manifest: restored.nextManifest },
       command
