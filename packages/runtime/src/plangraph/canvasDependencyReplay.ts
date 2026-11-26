@@ -3,6 +3,7 @@ import {
   type PlanPackageGraphMutation
 } from "../graph/mutation.js";
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
+import { loadProjectGraphForWorkspace } from "../projectGraph/index.js";
 import type { PlanPackageManifest } from "../types.js";
 import type { PlanGraphCommand, ReconnectTaskDependencyCommand } from "./commands.js";
 import { graphVersionFromPackageFingerprint, packageFingerprintFromContent } from "./hash.js";
@@ -10,12 +11,19 @@ import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   CanvasDependencyReplayCommand,
   PlanGraphOperationLog,
+  ProjectGraphHistoryChange,
   ProjectGraphHistoryEntry
 } from "./ports.js";
+import { projectGraphVersion } from "./projectGraphTransition.js";
 
 type CanvasReplaySettlement = {
   entry: ProjectGraphHistoryEntry;
   log: PlanGraphOperationLog;
+  recovery?: {
+    cursorId: number;
+    projectVersion: string;
+    changes: ProjectGraphHistoryChange[];
+  };
 };
 
 export type CanvasHistoryReplay = {
@@ -104,18 +112,28 @@ export function recoverLegacyCanvasReconnectOrder(
 
 export async function stageCanvasDependencyReplay(
   { direction, targetVersion, loaded }: CanvasHistoryReplay,
-  { entry, log }: CanvasReplaySettlement
+  { entry, log, recovery }: CanvasReplaySettlement
 ): Promise<boolean> {
+  const canvasWorkspace = await capturePackageStorageIdentity(loaded.workspace);
+  if (recovery) {
+    const project = await loadProjectGraphForWorkspace(canvasWorkspace);
+    if (
+      project.source !== "project_graph" ||
+      projectGraphVersion(project.manifest) !== recovery.projectVersion
+    )
+      return false;
+  }
   const { id, graphVersionBefore, graphVersionAfter, undoneAt, command } = entry;
   return log.stageProjectGraphCleanup({
     graphVersionAfter: targetVersion,
     replay: {
       operationId: id,
-      cursorId: id,
+      cursorId: recovery?.cursorId ?? id,
       graphVersionBefore: loaded.graph.graphVersion,
-      canvasWorkspace: await capturePackageStorageIdentity(loaded.workspace)
+      canvasWorkspace,
+      projectGraphVersion: recovery?.projectVersion
     },
-    changes: [
+    changes: recovery?.changes ?? [
       {
         id,
         graphVersionBefore,

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { writeJsonFile } from "../json.js";
@@ -80,10 +80,14 @@ async function legacyReconnect(
   return { root, canvas, crossId, log, id, source, sourceBytes, target, persisted };
 }
 
-async function mixedReconnectHistory(direction: "undo" | "redo", legacy: boolean) {
+async function mixedReconnectHistory(
+  direction: "undo" | "redo",
+  shape: "historical append" | "in-place" | "incorrect target" | "no-op"
+) {
   const setup = await canvasWithOrderedDependencies(true);
   const { root, canvas, crossId } = setup;
   const { workspace, manifest } = await loadProjectGraph(root);
+  const projectFile = projectGraphPath(workspace);
   const { log, indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
   const from = { canvasId: "default", taskId: "T-001" };
   const to = { canvasId: "default", taskId: "T-002" };
@@ -106,10 +110,22 @@ async function mixedReconnectHistory(direction: "undo" | "redo", legacy: boolean
   const originalBytes = await readFile(canvas.manifestFile);
   const originalVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
   const edit = async () => {
+    if (shape === "no-op") {
+      const command = { ...first, newFromTaskId: first.fromTaskId, newToTaskId: first.oldToTaskId };
+      return log.append({
+        workspaceRef: canvas,
+        graphVersionBefore: originalVersion,
+        graphVersionAfter: originalVersion,
+        command,
+        inverse: command,
+        affected: emptyAffectedRefs()
+      });
+    }
     const result = await executePlanGraphCommand({ projectRoot: canvas, command: first });
     if (!result.ok || result.operationId === undefined) throw new Error("Expected reconnection");
     return result.operationId;
   };
+  const legacy = shape === "historical append";
   const id = legacy ? (await legacyReconnect("first", setup)).id : await edit();
   const editedBytes = await readFile(canvas.manifestFile);
   const editedVersion = (await loadPlanGraphPackage(canvas)).graph.graphVersion;
@@ -128,9 +144,13 @@ async function mixedReconnectHistory(direction: "undo" | "redo", legacy: boolean
     try {
       return {
         canvas: await inspectCanvasHistory(projectRoot, id),
-        projectBytes: await readFile(projectGraphPath(workspace)),
+        projectBytes: await readFile(projectFile),
         projectManifest: (await loadProjectGraph(root)).manifest,
         projectRow: db.prepare("SELECT * FROM operation_log WHERE id = ?").get(legacyId),
+        operationIds: db.prepare("SELECT id FROM operation_log ORDER BY id").all(),
+        pending: db
+          .prepare("SELECT * FROM pending_project_graph_history_cleanup ORDER BY operation_id")
+          .all(),
         retired: db
           .prepare("SELECT * FROM retired_project_graph_history ORDER BY operation_id")
           .all()
@@ -145,13 +165,19 @@ async function mixedReconnectHistory(direction: "undo" | "redo", legacy: boolean
     crossId,
     id,
     legacyId,
+    projectFile,
     indexPath,
     inspect,
     originalBytes,
     originalVersion,
     editedBytes,
     editedVersion,
-    editedEdges: legacy ? [originalEdges[1], replacement] : [replacement, originalEdges[1]]
+    editedEdges:
+      shape === "no-op"
+        ? originalEdges
+        : legacy
+          ? [originalEdges[1], replacement]
+          : [replacement, originalEdges[1]]
   };
 }
 
@@ -396,6 +422,8 @@ describe("ordinary reconnection after proving retirement of a legacy project edg
     ["redo", "historical append"],
     ["undo", "in-place"],
     ["redo", "in-place"],
+    ["undo", "no-op"],
+    ["redo", "no-op"],
     ["undo", "incorrect target"],
     ["redo", "incorrect target"]
   ] as const)("proves both manifests for %s of %s history", async (direction, shape) => {
@@ -412,7 +440,7 @@ describe("ordinary reconnection after proving retirement of a legacy project edg
       editedBytes,
       editedVersion,
       editedEdges
-    } = await mixedReconnectHistory(direction, shape === "historical append");
+    } = await mixedReconnectHistory(direction, shape);
     const undo = direction === "undo";
     if (shape === "incorrect target") {
       const db = await openDatabase(indexPath);
@@ -441,6 +469,7 @@ describe("ordinary reconnection after proving retirement of a legacy project edg
     }
     expect.soft(result).toMatchObject({
       ok: true,
+      ...(shape === "no-op" ? { changedPaths: [] } : {}),
       command: { type: "reconnectTaskDependency" },
       graphVersion: undo ? originalVersion : editedVersion
     });
@@ -456,4 +485,173 @@ describe("ordinary reconnection after proving retirement of a legacy project edg
       retired: [{ operation_id: legacyId }]
     });
   });
+
+  it.each([
+    ["undo", "stage"],
+    ["redo", "stage"],
+    ["undo", "settlement"],
+    ["redo", "settlement"],
+    ["undo", "external canvas version"],
+    ["redo", "external project version"]
+  ] as const)(
+    "recovers mixed %s across %s",
+    async (direction, failure) => {
+      const {
+        root,
+        canvas,
+        crossId,
+        id,
+        legacyId,
+        projectFile,
+        indexPath,
+        inspect,
+        originalBytes,
+        originalVersion,
+        editedBytes,
+        editedVersion,
+        editedEdges
+      } = await mixedReconnectHistory(direction, "in-place");
+      const undo = direction === "undo";
+      const targetBytes = undo ? originalBytes : editedBytes;
+      const targetEdges = undo ? originalEdges : editedEdges;
+      const before = await inspect(canvas);
+      const apply = undo ? undoPlanGraphCommand : redoPlanGraphCommand;
+      const fresh = async (action: "undo" | "redo") => {
+        const script = `
+        const { undoPlanGraphCommand, redoPlanGraphCommand } = await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
+        const { resolveProjectCanvasWorkspace } = await import(${JSON.stringify(new URL("../projectGraph/index.ts", import.meta.url).href)});
+        const projectRoot = await resolveProjectCanvasWorkspace(process.argv[1], "default");
+        const replay = process.argv[2] === "undo" ? undoPlanGraphCommand : redoPlanGraphCommand;
+        console.log(JSON.stringify(await replay({ projectRoot })));
+      `;
+        const { stdout } = await runInFreshProcess(
+          process.execPath,
+          ["--import", "tsx", "--input-type=module", "-e", script, root, action],
+          { timeout: 10_000 }
+        );
+        return JSON.parse(stdout);
+      };
+      expect(before.pending).toEqual([]);
+      expect(before.retired).toEqual([]);
+      expect(before.canvas).toMatchObject({
+        undo: undo ? legacyId : crossId,
+        redo: undo ? undefined : legacyId,
+        row: { id, undone_at: undo ? null : expect.any(String) }
+      });
+
+      const db = await openDatabase(indexPath);
+      const stage = failure === "stage";
+      try {
+        const event = stage
+          ? "INSERT ON pending_project_graph_history_cleanup"
+          : "UPDATE OF undone_at ON operation_log";
+        db.exec(`CREATE TRIGGER mixed_reconnect_failure BEFORE ${event}
+        WHEN NEW.${stage ? "operation_id" : "id"} = ${id}
+        BEGIN SELECT RAISE(ABORT, 'interrupted mixed reconnection'); END`);
+        try {
+          await expect(apply({ projectRoot: canvas })).rejects.toThrow(
+            "interrupted mixed reconnection"
+          );
+        } finally {
+          db.exec("DROP TRIGGER mixed_reconnect_failure");
+        }
+      } finally {
+        db.close();
+      }
+
+      const reopened = await resolveProjectCanvasWorkspace(root, "default");
+      const interrupted = await inspect(reopened);
+      expect
+        .soft(interrupted.canvas.bytes.equals(stage ? before.canvas.bytes : targetBytes))
+        .toBe(true);
+      expect.soft(interrupted).toMatchObject({
+        ...before,
+        canvas: {
+          ...before.canvas,
+          bytes: interrupted.canvas.bytes,
+          edges: stage ? before.canvas.edges : targetEdges
+        },
+        pending: stage
+          ? []
+          : [id, legacyId]
+              .sort((a, b) => a - b)
+              .map((operationId) => ({ operation_id: operationId }))
+      });
+
+      if (failure.startsWith("external")) {
+        const projectChanged = failure === "external project version";
+        if (projectChanged) {
+          const { workspace, manifest } = await loadProjectGraph(root);
+          await writeProjectGraph(workspace, { ...manifest, edges: [] });
+        } else {
+          const { manifest } = await loadPlanGraphPackage(canvas);
+          await writeJsonFile(canvas.manifestFile, {
+            ...manifest,
+            project: { ...manifest.project, title: "External canvas version" }
+          });
+        }
+        const external = await inspect(reopened);
+        expect(
+          projectChanged
+            ? external.projectBytes.equals(before.projectBytes)
+            : external.canvas.bytes.equals(targetBytes)
+        ).toBe(false);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await expect.soft(fresh(direction)).resolves.toMatchObject(versionConflict);
+          expect.soft(await inspect(reopened)).toEqual(external);
+        }
+        await writeFile(
+          projectChanged ? projectFile : canvas.manifestFile,
+          projectChanged ? before.projectBytes : targetBytes
+        );
+        expect(await inspect(reopened)).toEqual(interrupted);
+      }
+
+      const recovered = await fresh(direction);
+      expect.soft(recovered).toMatchObject({
+        ok: true,
+        operationId: id,
+        graphVersion: undo ? originalVersion : editedVersion
+      });
+      const complete = await inspect(reopened);
+      expect(complete).toEqual({
+        ...before,
+        canvas: {
+          bytes: targetBytes,
+          edges: targetEdges,
+          undo: undo ? crossId : id,
+          redo: undo ? id : undefined,
+          row: { ...before.canvas.row, undone_at: undo ? expect.any(String) : null }
+        },
+        retired: [{ operation_id: legacyId }]
+      });
+
+      const next = undo ? "redo" : "undo";
+      await expect(fresh(next)).resolves.toMatchObject({ ok: true, operationId: id });
+      const reversed = await inspect(reopened);
+      expect(reversed).toEqual({
+        ...complete,
+        canvas: {
+          ...before.canvas,
+          undo: undo ? id : crossId,
+          redo: undo ? undefined : id,
+          row: { ...before.canvas.row, undone_at: undo ? null : expect.any(String) }
+        }
+      });
+      if (undo) await expect(fresh("undo")).resolves.toMatchObject({ ok: true, operationId: id });
+      await expect(fresh("undo")).resolves.toMatchObject({ ok: true, operationId: crossId });
+      const earlier = await inspect(reopened);
+      expect(earlier.canvas).toMatchObject({
+        bytes: originalBytes,
+        edges: originalEdges,
+        undo: undefined,
+        redo: crossId,
+        row: { id, undone_at: expect.any(String) }
+      });
+      expect(earlier.projectManifest.edges).toEqual([]);
+      expect(earlier.retired).toEqual(complete.retired);
+      expect(earlier.pending).toEqual([]);
+    },
+    45_000
+  );
 });

@@ -118,6 +118,7 @@ export function ensureSchema(db: SqliteDatabase): void {
       replay_operation_state TEXT,
       replay_canvas TEXT,
       replay_peer_cursor INTEGER,
+      replay_project_graph_version TEXT,
       PRIMARY KEY (project_root, operation_id)
     );
 
@@ -191,7 +192,8 @@ export function ensureSchema(db: SqliteDatabase): void {
         ["replay_cursor_id", "INTEGER"],
         ["replay_operation_state", "TEXT"],
         ["replay_canvas", "TEXT"],
-        ["replay_peer_cursor", "INTEGER"]
+        ["replay_peer_cursor", "INTEGER"],
+        ["replay_project_graph_version", "TEXT"]
       ]
     ],
     ["completed_project_graph_history_replay", [["replay_canvas", "TEXT"]]]

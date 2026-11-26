@@ -89,6 +89,7 @@ export type ProjectGraphHistoryCleanup = {
     cursorId: number;
     operationId: number;
     canvasWorkspace?: ProjectWorkspace;
+    projectGraphVersion?: string;
   };
 };
 
@@ -111,6 +112,7 @@ export type ProjectGraphHistorySettlement =
           command: CanvasDependencyReplayCommand;
           canvas: {
             packageFingerprint: string;
+            manifestChanged: boolean;
             inverse: CanvasDependencyReplayCommand;
             affected: PlanGraphAffectedRefs;
           };

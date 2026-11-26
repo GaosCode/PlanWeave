@@ -33,7 +33,7 @@ type ReplayTarget = {
   workspace: ProjectWorkspace;
   graphVersion: string;
   projectGraph: boolean;
-  canvas?: { binding: string; graph: PlanGraph };
+  canvas?: { binding: string; graph: PlanGraph; projectGraphVersion?: string };
 };
 
 function pendingCleanup(db: SqliteDatabase, historyKey: string) {
@@ -63,7 +63,7 @@ function replayOperation(
 ) {
   return db
     .prepare(
-      `SELECT command_json, inverse_json, affected_json,
+      `SELECT command_json, inverse_json, affected_json, graph_version_before, graph_version_after,
          json_array(?, ?, workspace_ref_json, graph_version_before, graph_version_after,
            command_json, inverse_json, undone_at, project_edge_restore_index${canvas ? ", affected_json" : ""}) AS replay_state
      FROM operation_log WHERE ${activeHistory} AND id = ?`
@@ -156,6 +156,7 @@ function replayedHistory(
     command,
     canvas: {
       inverse,
+      manifestChanged: operation.graph_version_before !== operation.graph_version_after,
       packageFingerprint: target.canvas.graph.packageFingerprint,
       affected: parseAffected(stringColumn(operation, "affected_json"))
     }
@@ -280,8 +281,9 @@ export function stageProjectGraphHistoryCleanup(
       `INSERT INTO pending_project_graph_history_cleanup
        (project_root, operation_id, project_created_at, cleanup_after,
         entry_before, entry_after, undone_at, replacement_before, replacement_after, replacement_command, replay_direction,
-        replay_before, replay_cursor_id, replay_operation_state, replay_canvas, replay_peer_cursor)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        replay_before, replay_cursor_id, replay_operation_state, replay_canvas, replay_peer_cursor,
+        replay_project_graph_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const change of cleanup.changes) {
       const selected = replay?.operationId === change.id ? replay : undefined;
@@ -301,7 +303,8 @@ export function stageProjectGraphHistoryCleanup(
         selected?.cursorId ?? null,
         selected && replayState ? stringColumn(replayState, "replay_state") : null,
         selected?.canvasWorkspace ? jsonString(selected.canvasWorkspace) : null,
-        selected?.canvasWorkspace ? peerCursor : null
+        selected?.canvasWorkspace ? peerCursor : null,
+        selected?.projectGraphVersion ?? null
       );
       requireOperationHistoryChanges(inserted, 1, "stage the PlanGraph history cleanup");
     }
@@ -349,13 +352,20 @@ export async function settleProjectGraphHistoryCleanup(
         canvas: true
       };
     const { graph } = target;
+    const proofVersion = initial && nullableStringColumn(initial, "replay_project_graph_version");
+    const project = proofVersion ? await loadProjectGraphForWorkspace(workspace) : undefined;
     return settleReplayTarget(
       db,
       {
         workspace: target.workspace,
         graphVersion: graph.graphVersion,
         projectGraph: false,
-        canvas: { binding: canvasBinding, graph }
+        canvas: {
+          binding: canvasBinding,
+          graph,
+          projectGraphVersion:
+            project?.source === "project_graph" ? projectGraphVersion(project.manifest) : undefined
+        }
       },
       mode
     );
@@ -398,6 +408,8 @@ function settleReplayTarget(
       }
       const direction = pending.replay_direction;
       if (direction !== "undo" && direction !== "redo") return conflict;
+      const proofVersion = nullableStringColumn(pending, "replay_project_graph_version");
+      if (proofVersion !== null && proofVersion !== canvas?.projectGraphVersion) return conflict;
       const operationId = numberColumn(pending, "operation_id");
       const operation = replayOperation(db, workspace, operationId, !!canvas);
       if (

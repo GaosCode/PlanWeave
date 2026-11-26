@@ -585,6 +585,16 @@ async function executePlanGraphCommandLocked(
         packageFingerprint: loaded.graph.packageFingerprint
       });
     }
+    if (canvasReplay && replaySettlement?.recovery) {
+      if (!(await stageCanvasDependencyReplay(canvasReplay, replaySettlement))) {
+        return pendingProjectGraphReplayConflict(
+          options.command,
+          loaded.graph.graphVersion,
+          "canvas-replay"
+        );
+      }
+      return settleCanvasDependencyReplay(options.command, canvasReplay, replaySettlement);
+    }
     return {
       ok: true,
       workspaceRef: loaded.workspace,
@@ -701,22 +711,7 @@ async function executePlanGraphCommandLocked(
   }
 
   if (canvasReplay && replaySettlement) {
-    const receipt = await replaySettlement.log.settleProjectGraphCleanup({
-      mode: "acknowledge",
-      direction: canvasReplay.direction
-    });
-    if (
-      receipt?.kind !== "replayed" ||
-      !receipt.canvas ||
-      receipt.operationId !== replaySettlement.entry.id
-    ) {
-      return pendingProjectGraphReplayConflict(
-        options.command,
-        receipt?.graphVersion ?? loaded.graph.graphVersion,
-        "canvas-replay"
-      );
-    }
-    return appliedHistoryReplay(receipt);
+    return settleCanvasDependencyReplay(options.command, canvasReplay, replaySettlement);
   }
   if (editRecovery && editLog) {
     const recorded = await editLog.settleProjectGraphEdit(editRecovery);
@@ -759,6 +754,29 @@ async function executePlanGraphCommandLocked(
   return result;
 }
 
+async function settleCanvasDependencyReplay(
+  command: PlanGraphCommand,
+  replay: CanvasHistoryReplay,
+  settlement: NonNullable<CanvasHistoryReplay["settlement"]>
+): Promise<PlanGraphCommandResult> {
+  const receipt = await settlement.log.settleProjectGraphCleanup({
+    mode: "acknowledge",
+    direction: replay.direction
+  });
+  if (
+    receipt?.kind !== "replayed" ||
+    !receipt.canvas ||
+    receipt.operationId !== settlement.entry.id
+  ) {
+    return pendingProjectGraphReplayConflict(
+      command,
+      receipt?.graphVersion ?? replay.loaded.graph.graphVersion,
+      "canvas-replay"
+    );
+  }
+  return appliedHistoryReplay(receipt);
+}
+
 function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPlanGraphCommand {
   const { workspace, command, inverse, packageFingerprint, affected } = recorded.canvas;
   return {
@@ -781,7 +799,9 @@ async function applyHistoryCommand(
   expectedGraphVersion: string,
   workspaceRef: PackageWorkspaceRef,
   inverseOf: PlanGraphCommand | undefined,
-  projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion">,
+  projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion" | "recoveryChanges"> & {
+    recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string };
+  },
   log: PlanGraphOperationLog
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
@@ -795,7 +815,11 @@ async function applyHistoryCommand(
         command,
         indexPath: options.indexPath,
         recordOperation: false,
-        historyReplay: { expectedVersion: expectedGraphVersion, ...projectReplay }
+        historyReplay: {
+          expectedVersion: expectedGraphVersion,
+          ...projectReplay,
+          recoveryChanges: projectReplay.recovery?.changes
+        }
       },
       dependencies
     );
@@ -820,8 +844,7 @@ async function applyHistoryCommand(
   }
   if (
     isCanvasDependencyReplayCommand(projectReplay.entry.command) &&
-    (!projectReplay.recoveryChanges ||
-      projectReplay.entry.command.type === "reconnectTaskDependency")
+    (!projectReplay.recovery || projectReplay.entry.command.type === "reconnectTaskDependency")
   ) {
     if (
       !isCanvasDependencyReplayPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
@@ -853,7 +876,14 @@ async function applyHistoryCommand(
         direction: projectReplay.direction,
         targetVersion: projectReplay.targetVersion,
         loaded,
-        settlement: projectReplay.recoveryChanges ? undefined : { entry: projectReplay.entry, log }
+        settlement: {
+          entry: projectReplay.entry,
+          log,
+          recovery: projectReplay.recovery && {
+            ...projectReplay.recovery,
+            cursorId: projectReplay.cursorId
+          }
+        }
       }
     );
   }
@@ -948,8 +978,8 @@ function appliedHistoryReplay(
     packageFingerprint: replay.canvas.packageFingerprint,
     command: replay.command,
     inverse: replay.canvas.inverse,
-    affected: replay.canvas.affected,
-    changedPaths: [replay.workspace.manifestFile],
+    affected: replay.canvas.manifestChanged ? replay.canvas.affected : emptyAffectedRefs(),
+    changedPaths: replay.canvas.manifestChanged ? [replay.workspace.manifestFile] : [],
     diagnostics: [],
     operationId: replay.operationId
   };
@@ -970,7 +1000,7 @@ async function replayPlanGraphHistory(
   const mark = (id: number) => (undo ? log.markUndone(id) : log.markRedone(id));
   const replay = (
     entry: PlanGraphOperationLogEntry,
-    changes?: ProjectGraphHistoryChange[],
+    recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string },
     cursorId = entry.id
   ) =>
     applyHistoryCommand(
@@ -984,7 +1014,7 @@ async function replayPlanGraphHistory(
         targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter,
         entry,
         cursorId,
-        recoveryChanges: changes
+        recovery
       },
       log
     );
@@ -1074,11 +1104,19 @@ async function replayPlanGraphHistory(
           ]
         : changes;
     const recovered = selected
-      ? await replay(selected, settledChanges, entry.id)
+      ? await replay(
+          selected,
+          { changes: settledChanges, projectVersion: result.graphVersion },
+          entry.id
+        )
       : emptyHistory(direction);
     if (selected && !recovered.ok)
       return selected.command.type === "reconnectTaskDependency" ? recovered : result;
-    if (!selected || !isProjectGraphCommand(selected.command)) {
+    if (
+      !selected ||
+      (!isProjectGraphCommand(selected.command) &&
+        selected.command.type !== "reconnectTaskDependency")
+    ) {
       const staged = await log.stageProjectGraphCleanup({
         graphVersionAfter: result.graphVersion,
         changes: settledChanges
