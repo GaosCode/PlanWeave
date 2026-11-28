@@ -1,5 +1,6 @@
 import { parseBlockRef } from "./compileTaskGraph.js";
 import { userRequiredCapabilitiesSchema } from "@planweave-ai/agent-host-protocol/browser";
+import { manifestNodeSchema } from "../schema/manifest.js";
 import {
   buildPlanPackageManifestChangeMutation,
   writePromptSideEffects,
@@ -232,11 +233,30 @@ export function buildPlanPackageTaskFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageTaskFieldEditInput
 ): PlanPackageTaskFieldEditMutation {
+  return taskFieldEditMutation(manifest, input);
+}
+
+export function buildPlanPackageTaskTitleRestoreMutation(
+  manifest: PlanPackageManifest,
+  taskId: string,
+  title: string
+): PlanPackageTaskFieldEditMutation {
+  return taskFieldEditMutation(manifest, { taskId, title }, true);
+}
+
+function taskFieldEditMutation(
+  manifest: PlanPackageManifest,
+  input: PlanPackageTaskFieldEditInput,
+  restoreTitle = false
+): PlanPackageTaskFieldEditMutation {
   const task = requireTask(manifest, input.taskId);
   const updatedFields: string[] = [];
   let nextTask: ManifestTaskNode = task;
   if (input.title !== undefined) {
-    nextTask = { ...nextTask, title: nonEmpty(input.title, "title") };
+    const title = restoreTitle
+      ? manifestNodeSchema.shape.title.parse(input.title)
+      : nonEmpty(input.title, "title");
+    nextTask = { ...nextTask, title };
     updatedFields.push("title");
   }
   if (input.promptMarkdown !== undefined) {

@@ -1,9 +1,6 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
-import {
-  isCanvasDependencyReplayCommand,
-  isCanvasDependencyReplayPair
-} from "../canvasDependencyReplay.js";
+import { isCanvasGraphEditCommand, isCanvasGraphEditPair } from "../canvasGraphEdit.js";
 import { parsePlanGraphCommand } from "../commandSchema.js";
 import type { PlanGraph } from "../domain/types.js";
 import type {
@@ -143,10 +140,7 @@ function replayedHistory(
   const inverse = parsePlanGraphCommand(
     JSON.parse(stringColumn(operation, direction === "undo" ? "command_json" : "inverse_json"))
   );
-  if (
-    !isCanvasDependencyReplayCommand(command) ||
-    !isCanvasDependencyReplayPair(command, inverse)
-  ) {
+  if (!isCanvasGraphEditCommand(command) || !isCanvasGraphEditPair(command, inverse)) {
     return;
   }
   delete command.baseGraphVersion;

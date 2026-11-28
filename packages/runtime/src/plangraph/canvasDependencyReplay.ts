@@ -65,7 +65,7 @@ export function isCanvasDependencyReplayPair(
   );
 }
 
-export function matchesCanvasDependencyReplayTarget(
+export function matchesCanvasReplayTarget(
   replay: CanvasHistoryReplay,
   manifest: PlanPackageManifest
 ): boolean {
@@ -81,7 +81,7 @@ export function recoverLegacyCanvasReconnectOrder(
   command: ReconnectTaskDependencyCommand,
   mutation: PlanPackageGraphMutation
 ): PlanPackageGraphMutation {
-  if (matchesCanvasDependencyReplayTarget(replay, mutation.nextManifest)) return mutation;
+  if (matchesCanvasReplayTarget(replay, mutation.nextManifest)) return mutation;
 
   const { edges } = mutation.nextManifest;
   const replacementIndex = edges.findIndex(
@@ -104,13 +104,13 @@ export function recoverLegacyCanvasReconnectOrder(
       ...mutation.nextManifest,
       edges: [...otherEdges.slice(0, index), replacement, ...otherEdges.slice(index)]
     };
-    if (matchesCanvasDependencyReplayTarget(replay, candidate))
+    if (matchesCanvasReplayTarget(replay, candidate))
       return buildPlanPackageManifestChangeMutation(mutation.baseManifest, candidate);
   }
   return mutation;
 }
 
-export async function stageCanvasDependencyReplay(
+export async function stageCanvasReplay(
   { direction, targetVersion, loaded }: CanvasHistoryReplay,
   { entry, log, recovery }: CanvasReplaySettlement
 ): Promise<boolean> {

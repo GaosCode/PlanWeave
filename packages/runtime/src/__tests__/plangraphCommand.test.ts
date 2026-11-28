@@ -570,12 +570,11 @@ describe("PlanGraph SQLite index and commands", () => {
     expect(rebuild).not.toHaveBeenCalled();
   });
 
-  it("rebuilds the SQLite index for manifest-changing commands", async () => {
+  it("indexes manifest changes in SQLite", async () => {
     const { root } = await createTestWorkspace(basicManifest({ includeSecondTask: true }));
     const base = await loadPlanGraphPackage(root);
     const store = await createSqlitePlanGraphStore({ projectRoot: root });
-    const rebuild = vi.fn(store.rebuild);
-    const indexChangedPaths = vi.fn(store.indexChangedPaths);
+    await store.rebuild();
 
     const result = await executePlanGraphCommand({
       projectRoot: root,
@@ -584,20 +583,14 @@ describe("PlanGraph SQLite index and commands", () => {
         taskId: "T-001",
         fields: { title: "Updated task title" },
         baseGraphVersion: base.graph.graphVersion
-      },
-      dependencies: {
-        createIndexStore: async () => ({
-          ...store,
-          rebuild,
-          indexChangedPaths
-        })
       }
     });
 
     expect(result.ok).toBe(true);
     expect(result.affected.packageFiles).toEqual(["manifest.json"]);
-    expect(rebuild).toHaveBeenCalledOnce();
-    expect(indexChangedPaths).not.toHaveBeenCalled();
+    const indexed = await store.load();
+    expect(indexed?.graphVersion).toBe(result.graphVersion);
+    expect(indexed?.tasks.get("T-001")?.title).toBe("Updated task title");
   });
 
   it("updates and undoes task fields through the command history", async () => {

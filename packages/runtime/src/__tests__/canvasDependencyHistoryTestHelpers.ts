@@ -1,13 +1,21 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { expect } from "vitest";
 import { createTaskCanvas, duplicateTaskCanvas } from "../desktop/canvasApi.js";
 import {
   createSqlitePlanGraphStore,
   executePlanGraphCommand,
-  loadPlanGraphPackage
+  loadPlanGraphPackage,
+  undoPlanGraphCommand,
+  type PlanGraphCommand
 } from "../plangraph/index.js";
 import { openDatabase } from "../plangraph/sqlite/connection.js";
-import { resolveProjectCanvasWorkspace } from "../projectGraph/index.js";
+import {
+  loadProjectGraph,
+  projectGraphPath,
+  resolveProjectCanvasWorkspace
+} from "../projectGraph/index.js";
 import type { ProjectWorkspace } from "../types.js";
 import { basicManifest, createTestWorkspace } from "./promptTestHelpers.js";
 
@@ -75,4 +83,85 @@ export async function inspectCanvasHistory(canvas: ProjectWorkspace, id: number)
   } finally {
     db.close();
   }
+}
+
+export async function canvasWithRedoBranch(history: "canvas only" | "mixed", withPeer = false) {
+  const fixture = await canvasWithOrderedDependencies(history === "mixed", withPeer);
+  const { root, canvas } = fixture;
+  const sourceBytes = await readFile(canvas.manifestFile);
+  const project = await loadProjectGraph(root);
+  const graphPath = projectGraphPath(project.workspace);
+  const projectBytes = await readFile(graphPath);
+  const removed = await executePlanGraphCommand({ projectRoot: canvas, command: removeFirst });
+  if (!removed.ok || removed.operationId === undefined)
+    throw new Error("Expected old deletion history");
+  const restored = await undoPlanGraphCommand({ projectRoot: canvas });
+  if (!restored.ok) throw new Error("Expected old branch to be undone");
+  expect(await readFile(canvas.manifestFile)).toEqual(sourceBytes);
+  return {
+    ...fixture,
+    sourceBytes,
+    graphPath,
+    projectBytes,
+    sourceVersion: restored.graphVersion,
+    oldId: removed.operationId
+  };
+}
+
+const runInFreshProcess = promisify(execFile);
+
+export async function rejectAppend(canvas: ProjectWorkspace, command: PlanGraphCommand) {
+  const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+  const db = await openDatabase(indexPath);
+  try {
+    db.exec(`CREATE TRIGGER canvas_edit_append_failure BEFORE INSERT ON operation_log
+      BEGIN SELECT RAISE(ABORT, 'interrupted canvas edit append'); END`);
+    try {
+      await expect(executePlanGraphCommand({ projectRoot: canvas, command })).rejects.toThrow(
+        "interrupted canvas edit append"
+      );
+    } finally {
+      db.exec("DROP TRIGGER canvas_edit_append_failure");
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function runCanvasInFreshProcess(
+  root: string,
+  action: "edit",
+  command: PlanGraphCommand
+): Promise<unknown>;
+export async function runCanvasInFreshProcess(root: string, action: "redo"): Promise<unknown>;
+export async function runCanvasInFreshProcess(
+  root: string,
+  action: "edit" | "redo",
+  command?: PlanGraphCommand
+): Promise<unknown> {
+  const script = `
+    const { executePlanGraphCommand, redoPlanGraphCommand } = await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
+    const { resolveProjectCanvasWorkspace } = await import(${JSON.stringify(new URL("../projectGraph/index.ts", import.meta.url).href)});
+    const [root, action, command] = process.argv.slice(1);
+    const projectRoot = await resolveProjectCanvasWorkspace(root, "default");
+    const result = action === "edit"
+      ? await executePlanGraphCommand({ projectRoot, command: JSON.parse(command) })
+      : await redoPlanGraphCommand({ projectRoot });
+    process.stdout.write(JSON.stringify(result));
+  `;
+  const { stdout } = await runInFreshProcess(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      script,
+      root,
+      action,
+      JSON.stringify(command ?? null)
+    ],
+    { timeout: 10_000 }
+  );
+  return JSON.parse(stdout);
 }

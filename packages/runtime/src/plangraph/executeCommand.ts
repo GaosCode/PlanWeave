@@ -3,6 +3,7 @@ import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWork
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
+import { buildPlanPackageTaskTitleRestoreMutation } from "../graph/fieldEditMutation.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
 import { preparePromptReferenceSideEffects } from "../graph/promptRemoval.js";
 import { assertCurrentProjectWorkspace } from "../project.js";
@@ -11,13 +12,16 @@ import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { dirname } from "node:path";
 import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
-import { verifiedCanvasDependencyInverse } from "./canvasDependencyEdit.js";
 import {
-  isCanvasDependencyReplayCommand,
-  isCanvasDependencyReplayPair,
-  matchesCanvasDependencyReplayTarget,
+  isCanvasGraphEditCommand,
+  isCanvasGraphEditPair,
+  isCanvasTaskTitleEditCommand,
+  verifiedCanvasEditInverse
+} from "./canvasGraphEdit.js";
+import {
+  matchesCanvasReplayTarget,
   recoverLegacyCanvasReconnectOrder,
-  stageCanvasDependencyReplay,
+  stageCanvasReplay,
   type CanvasHistoryReplay
 } from "./canvasDependencyReplay.js";
 import {
@@ -448,14 +452,14 @@ async function executePlanGraphCommandLocked(
   const replaySettlement = canvasReplay?.settlement;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const editRecovery =
-    !historyReplay && recordOperation && isCanvasDependencyReplayCommand(options.command)
+    !historyReplay && recordOperation && isCanvasGraphEditCommand(options.command)
       ? { command: options.command, canvasWorkspace: loaded.workspace }
       : undefined;
   if (editRecovery) {
     try {
       const command = parsePlanGraphCommand(editRecovery.command);
-      if (!isCanvasDependencyReplayCommand(command))
-        throw new Error("Canvas dependency edit changed command type during validation.");
+      if (!isCanvasGraphEditCommand(command))
+        throw new Error("Canvas edit changed command type during validation.");
       editRecovery.command = command;
       options = { ...options, command };
     } catch (error) {
@@ -524,7 +528,14 @@ async function executePlanGraphCommandLocked(
   }
   let mutation: ReturnType<PlanGraphCommandHandler["mutation"]>;
   try {
-    mutation = handler.mutation(loaded, options.command);
+    mutation =
+      canvasReplay?.direction === "undo" && isCanvasTaskTitleEditCommand(options.command)
+        ? buildPlanPackageTaskTitleRestoreMutation(
+            loaded.manifest,
+            options.command.taskId,
+            options.command.fields.title
+          )
+        : handler.mutation(loaded, options.command);
     if (!isDiagnostic(mutation) && options.command.type === "updateReviewPipeline") {
       mutation = await prepareReviewPipelineMutation(
         options.command,
@@ -586,14 +597,14 @@ async function executePlanGraphCommandLocked(
       });
     }
     if (canvasReplay && replaySettlement?.recovery) {
-      if (!(await stageCanvasDependencyReplay(canvasReplay, replaySettlement))) {
+      if (!(await stageCanvasReplay(canvasReplay, replaySettlement))) {
         return pendingProjectGraphReplayConflict(
           options.command,
           loaded.graph.graphVersion,
           "canvas-replay"
         );
       }
-      return settleCanvasDependencyReplay(options.command, canvasReplay, replaySettlement);
+      return settleCanvasReplay(options.command, canvasReplay, replaySettlement);
     }
     return {
       ok: true,
@@ -641,16 +652,13 @@ async function executePlanGraphCommandLocked(
     ).log;
   const stage = canvasReplay
     ? (manifest: PlanPackageManifest) => {
-        if (!matchesCanvasDependencyReplayTarget(canvasReplay, manifest))
-          return canvasReplayTargetMismatch();
-        return replaySettlement
-          ? stageCanvasDependencyReplay(canvasReplay, replaySettlement)
-          : true;
+        if (!matchesCanvasReplayTarget(canvasReplay, manifest)) return canvasReplayTargetMismatch();
+        return replaySettlement ? stageCanvasReplay(canvasReplay, replaySettlement) : true;
       }
     : editRecovery && editLog
       ? async (manifest: PlanPackageManifest) => {
           const { promptMarkdownByPath } = loaded;
-          const historyInverse = verifiedCanvasDependencyInverse(
+          const historyInverse = verifiedCanvasEditInverse(
             editRecovery.command,
             inverse,
             { manifest, promptMarkdownByPath },
@@ -659,8 +667,10 @@ async function executePlanGraphCommandLocked(
           if (!historyInverse) {
             return diagnostic(
               "history_inverse_mismatch",
-              "The recorded dependency edit and its inverse would not reproduce the original and changed canvas versions.",
-              "edges"
+              "The recorded edit and its inverse would not reproduce the original and changed canvas versions.",
+              editRecovery.command.type === "updateTaskFields"
+                ? editRecovery.command.taskId
+                : "edges"
             );
           }
           try {
@@ -711,7 +721,7 @@ async function executePlanGraphCommandLocked(
   }
 
   if (canvasReplay && replaySettlement) {
-    return settleCanvasDependencyReplay(options.command, canvasReplay, replaySettlement);
+    return settleCanvasReplay(options.command, canvasReplay, replaySettlement);
   }
   if (editRecovery && editLog) {
     const recorded = await editLog.settleProjectGraphEdit(editRecovery);
@@ -754,7 +764,7 @@ async function executePlanGraphCommandLocked(
   return result;
 }
 
-async function settleCanvasDependencyReplay(
+async function settleCanvasReplay(
   command: PlanGraphCommand,
   replay: CanvasHistoryReplay,
   settlement: NonNullable<CanvasHistoryReplay["settlement"]>
@@ -791,6 +801,10 @@ function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPlanGraphC
     diagnostics: [],
     operationId: recorded.operationId
   };
+}
+
+function usesCanvasReplayDuringProjectHistoryCleanup(command: PlanGraphCommand): boolean {
+  return command.type === "reconnectTaskDependency" || isCanvasTaskTitleEditCommand(command);
 }
 
 async function applyHistoryCommand(
@@ -843,13 +857,14 @@ async function applyHistoryCommand(
     });
   }
   if (
-    isCanvasDependencyReplayCommand(projectReplay.entry.command) &&
-    (!projectReplay.recovery || projectReplay.entry.command.type === "reconnectTaskDependency")
+    isCanvasGraphEditCommand(projectReplay.entry.command) &&
+    (!projectReplay.recovery ||
+      usesCanvasReplayDuringProjectHistoryCleanup(projectReplay.entry.command))
   ) {
     if (
-      !isCanvasDependencyReplayPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
+      !isCanvasGraphEditPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
       Array.isArray(command) ||
-      !isCanvasDependencyReplayCommand(command)
+      !isCanvasGraphEditCommand(command)
     ) {
       return fail({
         command: projectReplay.entry.command,
@@ -858,7 +873,7 @@ async function applyHistoryCommand(
         diagnostics: [
           diagnostic(
             "history_command_invalid",
-            "Canvas dependency history has an incompatible inverse command.",
+            "Canvas history has an incompatible inverse command.",
             "operation_log"
           )
         ]
@@ -1115,7 +1130,7 @@ async function replayPlanGraphHistory(
     if (
       !selected ||
       (!isProjectGraphCommand(selected.command) &&
-        selected.command.type !== "reconnectTaskDependency")
+        !usesCanvasReplayDuringProjectHistoryCleanup(selected.command))
     ) {
       const staged = await log.stageProjectGraphCleanup({
         graphVersionAfter: result.graphVersion,

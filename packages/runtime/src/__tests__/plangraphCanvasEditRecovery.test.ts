@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { renameTaskCanvas } from "../desktop/canvasApi.js";
 import {
@@ -19,21 +17,18 @@ import {
   executePlanGraphCommand,
   loadPlanGraphPackage,
   redoPlanGraphCommand,
-  undoPlanGraphCommand,
-  type PlanGraphCommand
+  undoPlanGraphCommand
 } from "../plangraph/index.js";
 import { openDatabase } from "../plangraph/sqlite/connection.js";
-import {
-  loadProjectGraph,
-  projectGraphPath,
-  resolveProjectCanvasWorkspace
-} from "../projectGraph/index.js";
-import type { ProjectWorkspace } from "../types.js";
+import { loadProjectGraph, resolveProjectCanvasWorkspace } from "../projectGraph/index.js";
 import {
   canvasWithOrderedDependencies,
+  canvasWithRedoBranch,
   inspectCanvasHistory,
   originalEdges,
-  removeFirst
+  rejectAppend,
+  removeFirst,
+  runCanvasInFreshProcess
 } from "./canvasDependencyHistoryTestHelpers.js";
 
 const removeLast = { ...removeFirst, toTaskId: "T-003" } as const;
@@ -64,68 +59,11 @@ const canvasEdits = {
     duplicateDiagnostic: "edge_missing"
   }
 } as const;
-const runInFreshProcess = promisify(execFile);
 const conflict = {
   ok: false,
   changedPaths: [],
   diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
 };
-
-async function rejectAppend(canvas: ProjectWorkspace, command: PlanGraphCommand = removeLast) {
-  const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
-  const db = await openDatabase(indexPath);
-  try {
-    db.exec(`CREATE TRIGGER canvas_edit_append_failure BEFORE INSERT ON operation_log
-      BEGIN SELECT RAISE(ABORT, 'interrupted canvas edit append'); END`);
-    try {
-      await expect(executePlanGraphCommand({ projectRoot: canvas, command })).rejects.toThrow(
-        "interrupted canvas edit append"
-      );
-    } finally {
-      db.exec("DROP TRIGGER canvas_edit_append_failure");
-    }
-  } finally {
-    db.close();
-  }
-}
-
-async function runCanvasInFreshProcess(
-  root: string,
-  action: "edit",
-  command: PlanGraphCommand
-): Promise<unknown>;
-async function runCanvasInFreshProcess(root: string, action: "redo"): Promise<unknown>;
-async function runCanvasInFreshProcess(
-  root: string,
-  action: "edit" | "redo",
-  command?: PlanGraphCommand
-): Promise<unknown> {
-  const script = `
-    const { executePlanGraphCommand, redoPlanGraphCommand } = await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
-    const { resolveProjectCanvasWorkspace } = await import(${JSON.stringify(new URL("../projectGraph/index.ts", import.meta.url).href)});
-    const [root, action, command] = process.argv.slice(1);
-    const projectRoot = await resolveProjectCanvasWorkspace(root, "default");
-    const result = action === "edit"
-      ? await executePlanGraphCommand({ projectRoot, command: JSON.parse(command) })
-      : await redoPlanGraphCommand({ projectRoot });
-    process.stdout.write(JSON.stringify(result));
-  `;
-  const { stdout } = await runInFreshProcess(
-    process.execPath,
-    [
-      "--import",
-      "tsx",
-      "--input-type=module",
-      "-e",
-      script,
-      root,
-      action,
-      JSON.stringify(command ?? null)
-    ],
-    { timeout: 10_000 }
-  );
-  return JSON.parse(stdout);
-}
 
 describe("ordinary canvas dependency edit interrupted at the SQLite history insert", () => {
   it.each([
@@ -419,29 +357,6 @@ describe("ordinary canvas dependency edit interrupted at the SQLite history inse
     }
   });
 });
-
-async function canvasWithRedoBranch(history: "canvas only" | "mixed", withPeer = false) {
-  const fixture = await canvasWithOrderedDependencies(history === "mixed", withPeer);
-  const { root, canvas } = fixture;
-  const sourceBytes = await readFile(canvas.manifestFile);
-  const project = await loadProjectGraph(root);
-  const graphPath = projectGraphPath(project.workspace);
-  const projectBytes = await readFile(graphPath);
-  const removed = await executePlanGraphCommand({ projectRoot: canvas, command: removeFirst });
-  if (!removed.ok || removed.operationId === undefined)
-    throw new Error("Expected old deletion history");
-  const restored = await undoPlanGraphCommand({ projectRoot: canvas });
-  if (!restored.ok) throw new Error("Expected old branch to be undone");
-  expect(await readFile(canvas.manifestFile)).toEqual(sourceBytes);
-  return {
-    ...fixture,
-    sourceBytes,
-    graphPath,
-    projectBytes,
-    sourceVersion: restored.graphVersion,
-    oldId: removed.operationId
-  };
-}
 
 describe("interrupted new canvas edit with an existing redo branch", () => {
   it("rejects a command outside the persisted schema before writing and keeps the old redo usable", async () => {
@@ -745,7 +660,7 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
     ).resolves.toMatchObject({ ok: true });
     const siblingBytes = await readFile(sibling.manifestFile);
     await createDesktopPackageFileSnapshot(canvas);
-    await rejectAppend(canvas);
+    await rejectAppend(canvas, removeLast);
     const reopened = await resolveProjectCanvasWorkspace(root, "default");
     const { indexPath, log, load } = await createSqlitePlanGraphStore({ projectRoot: reopened });
     const db = await openDatabase(indexPath);
@@ -846,7 +761,7 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
     "redo cursor"
   ] as const)("preserves the interrupted edit on a changed %s", async (diverged) => {
     const { root, canvas, oldId, crossId } = await canvasWithRedoBranch("mixed");
-    await rejectAppend(canvas);
+    await rejectAppend(canvas, removeLast);
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
     const db = await openDatabase(indexPath);
     try {

@@ -5,7 +5,8 @@ import type {
   ProjectGraphCommand,
   AddTaskDependencyCommand,
   ReconnectTaskDependencyCommand,
-  RemoveTaskDependencyCommand
+  RemoveTaskDependencyCommand,
+  UpdateTaskFieldsCommand
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
@@ -98,6 +99,10 @@ export type CanvasDependencyReplayCommand =
   | RemoveTaskDependencyCommand
   | ReconnectTaskDependencyCommand;
 
+export type CanvasTaskTitleEditCommand = UpdateTaskFieldsCommand & { fields: { title: string } };
+
+export type CanvasGraphEditCommand = CanvasDependencyReplayCommand | CanvasTaskTitleEditCommand;
+
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }
   | ({
@@ -109,11 +114,11 @@ export type ProjectGraphHistorySettlement =
     } & (
       | { command: ProjectGraphCommand; canvas?: undefined }
       | {
-          command: CanvasDependencyReplayCommand;
+          command: CanvasGraphEditCommand;
           canvas: {
             packageFingerprint: string;
             manifestChanged: boolean;
-            inverse: CanvasDependencyReplayCommand;
+            inverse: CanvasGraphEditCommand;
             affected: PlanGraphAffectedRefs;
           };
         }
@@ -134,7 +139,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
   (
     | { command: ProjectGraphCommand; sourceBefore: ProjectGraphSource }
     | {
-        command: CanvasDependencyReplayCommand;
+        command: CanvasGraphEditCommand;
         sourceBefore: "canvas_package";
         workspaceRef: ProjectWorkspace;
       }
@@ -142,7 +147,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
 
 export type ProjectGraphEditRecovery =
   | { command: ProjectGraphCommand }
-  | { command: CanvasDependencyReplayCommand; canvasWorkspace: ProjectWorkspace }
+  | { command: CanvasGraphEditCommand; canvasWorkspace: ProjectWorkspace }
   | { history: true }
   | { observeCanvas: true };
 
@@ -152,8 +157,8 @@ export type RecordedCanvasGraphEdit = {
   operationId: number;
   canvas: {
     workspace: ProjectWorkspace;
-    command: CanvasDependencyReplayCommand;
-    inverse: CanvasDependencyReplayCommand;
+    command: CanvasGraphEditCommand;
+    inverse: CanvasGraphEditCommand;
     packageFingerprint: string;
     affected: PlanGraphAffectedRefs;
   };
