@@ -6,6 +6,7 @@ import { WORKSPACE_CANVAS_EXECUTION_CAPABILITY } from "@planweave-ai/agent-host-
 import { loadPlanGraphPackage } from "@planweave-ai/runtime";
 import type { WebSocket } from "ws";
 import type { Server } from "node:http";
+import type { Socket } from "node:net";
 import { setupServerCompositionFixture } from "../../../server/src/__tests__/support/serverCompositionFixture.js";
 import { connectPathlessCanvasRuntimeHost } from "../../../server/src/__tests__/support/workspaceExecutionPlaneGapCanvasRuntimeHost.js";
 import { ownHostRemoteAgents } from "../../../server/src/__tests__/support/remoteAgentOwnerFixture.js";
@@ -35,6 +36,7 @@ const httpServers: Server[] = [];
 const compositions: DistributedServerComposition[] = [];
 const databases: SqliteDatabase[] = [];
 const sockets: WebSocket[] = [];
+const httpConnections = new Set<Socket>();
 
 export function pauseStartAfterJournalPersisted(startRequestId: string) {
   let persisted!: () => void;
@@ -68,11 +70,11 @@ afterEach(async () => {
   await Promise.all(collaborations.splice(0).map((service) => service.shutdown()));
   for (const socket of sockets.splice(0)) socket.terminate();
   for (const composition of compositions.splice(0)) await composition.close();
-  await Promise.all(
-    httpServers
-      .splice(0)
-      .map((server) => new Promise<void>((resolve) => server.close(() => resolve())))
-  );
+  const listenersClosed = httpServers
+    .splice(0)
+    .map((server) => new Promise<void>((resolve) => server.close(() => resolve())));
+  for (const socket of httpConnections) socket.destroy();
+  await Promise.all(listenersClosed);
   for (const database of databases.splice(0)) database.close();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -82,6 +84,12 @@ export async function setupPreAdmissionStop() {
     directories: roots,
     httpServers,
     compositions
+  });
+  const httpServer = httpServers.at(-1);
+  if (!httpServer) throw new Error("pre_admission_http_server_required");
+  httpServer.on("connection", (socket) => {
+    httpConnections.add(socket);
+    socket.once("close", () => httpConnections.delete(socket));
   });
   const database = await openServerDatabase(composed.databasePath, 5_000);
   databases.push(database);
