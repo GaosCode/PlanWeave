@@ -460,8 +460,19 @@ it.each([
         log: {
           ...store.log,
           append: async (entry: Parameters<typeof store.log.append>[0]) => {
-            if (kind === "command" || kind === "layout") await pause();
+            if (kind === "layout") await pause();
             return store.log.append(entry);
+          },
+          settleProjectGraphEdit: async (
+            recovery: Parameters<typeof store.log.settleProjectGraphEdit>[0]
+          ) => {
+            if (
+              kind === "command" &&
+              (await loadPackage(workspace)).manifest.nodes[0]?.title === "Changed"
+            ) {
+              await pause();
+            }
+            return store.log.settleProjectGraphEdit(recovery);
           },
           settleProjectGraphCleanup: async (mode) => {
             if (kind === "undo" || kind === "redo") {
