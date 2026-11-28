@@ -478,13 +478,15 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
     ["canvas only", "no base"],
     ["mixed", "no base"],
     ["canvas only", "original base"],
-    ["mixed", "original base"]
-  ] as const)("records the edit once after reopening %s history with %s", async (history, base) => {
+    ["mixed", "original base"],
+    ["canvas only", "target base"],
+    ["mixed", "target base"]
+  ] as const)("records the edit once after reopening %s history with %s", async (history, retryBase) => {
     const { root, canvas, crossId, sourceBytes, sourceVersion, graphPath, projectBytes, oldId } =
       await canvasWithRedoBranch(history);
     const command = {
       ...removeLast,
-      ...(base === "original base" ? { baseGraphVersion: sourceVersion } : {})
+      ...(retryBase === "no base" ? {} : { baseGraphVersion: sourceVersion })
     };
     const before = await inspectCanvasHistory(canvas, oldId);
     expect(before).toMatchObject({
@@ -497,76 +499,115 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
     const { indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
     const db = await openDatabase(indexPath);
     const rows = () => db.prepare("SELECT * FROM operation_log ORDER BY id").all();
+    const pending = () => db.prepare("SELECT * FROM pending_project_graph_edit").get();
     try {
       const oldRows = rows();
-      db.exec(`CREATE TRIGGER canvas_edit_append_failure BEFORE INSERT ON operation_log
-        BEGIN SELECT RAISE(ABORT, 'interrupted canvas edit append'); END`);
-      await expect(executePlanGraphCommand({ projectRoot: canvas, command })).rejects.toThrow(
-        "interrupted canvas edit append"
-      );
-      db.exec("DROP TRIGGER canvas_edit_append_failure");
+      await rejectAppend(canvas, command);
       const targetBytes = await readFile(canvas.manifestFile);
       expect(targetBytes).not.toEqual(sourceBytes);
       expect(rows()).toEqual(oldRows);
-      expect(await inspectCanvasHistory(canvas, oldId)).toEqual({
+      const interruptedHistory = {
         ...before,
         bytes: targetBytes,
         edges: originalEdges.slice(0, 1)
-      });
+      };
+      expect(await inspectCanvasHistory(canvas, oldId)).toEqual(interruptedHistory);
       const reopened = await resolveProjectCanvasWorkspace(root, "default");
       const options = { projectRoot: reopened };
-      const recovered = await executePlanGraphCommand({ ...options, command });
-      const oldRedo = await redoPlanGraphCommand(options);
-      expect({ recovered, oldRedo }).toMatchObject({
-        recovered: {
-          ok: true,
-          operationId: expect.any(Number),
-          changedPaths: [canvas.manifestFile]
-        },
-        oldRedo: { ok: false, diagnostics: [expect.objectContaining({ code: "history_empty" })] }
+      const targetVersion = (await loadPlanGraphPackage(reopened)).graph.graphVersion;
+      const staged = pending();
+      expect(staged).toMatchObject({
+        graph_version_before: sourceVersion,
+        graph_version_after: targetVersion,
+        source_before: "canvas_package"
       });
-      if (!recovered.ok || recovered.operationId === undefined)
-        throw new Error("Expected recovered history");
-      const id = recovered.operationId;
+      if (history === "mixed" && retryBase === "target base") {
+        for (const unrelated of [
+          { ...command, baseGraphVersion: `pgv-pkg-${"9".repeat(64)}` },
+          { ...removeFirst, baseGraphVersion: targetVersion }
+        ]) {
+          await expect(runCanvasInFreshProcess(root, "edit", unrelated)).resolves.toMatchObject(
+            conflict
+          );
+          expect(await inspectCanvasHistory(reopened, oldId)).toEqual(interruptedHistory);
+          expect(rows()).toEqual(oldRows);
+          expect(pending()).toEqual(staged);
+          expect(await readFile(graphPath)).toEqual(projectBytes);
+        }
+      }
+      const retry =
+        retryBase === "target base" ? { ...command, baseGraphVersion: targetVersion } : command;
+      const recovered = await runCanvasInFreshProcess(root, "edit", retry);
+      expect(recovered).toMatchObject({
+        ok: true,
+        operationId: expect.any(Number),
+        graphVersion: targetVersion,
+        changedPaths: [canvas.manifestFile]
+      });
+      await expect(redoPlanGraphCommand(options)).resolves.toMatchObject({
+        ok: false,
+        diagnostics: [expect.objectContaining({ code: "history_empty" })]
+      });
+      const { log } = await createSqlitePlanGraphStore(options);
+      const entry = await log.latestUndoable();
+      if (!entry) throw new Error("Expected recovered history");
+      const { id } = entry;
+      expect(recovered).toMatchObject({ operationId: id });
       expect(id).toBeGreaterThan(oldId);
+      expect(entry).toMatchObject({
+        command,
+        graphVersionBefore: sourceVersion,
+        graphVersionAfter: targetVersion
+      });
       const newRows = rows();
       expect(newRows).toEqual([
         ...oldRows.filter(({ id }) => id !== oldId),
         expect.objectContaining({ id, undone_at: null })
       ]);
-      expect(await inspectCanvasHistory(reopened, id)).toMatchObject({
+      expect(pending()).toBeUndefined();
+      const recorded = await inspectCanvasHistory(reopened, id);
+      expect(recorded).toMatchObject({
         bytes: targetBytes,
         edges: originalEdges.slice(0, 1),
         undo: id,
         redo: undefined
       });
-      await expect(executePlanGraphCommand({ ...options, command })).resolves.toMatchObject({
-        ok: false,
-        changedPaths: []
-      });
-      expect(rows()).toEqual(newRows);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(
+          executePlanGraphCommand({
+            ...options,
+            command: { ...command, baseGraphVersion: targetVersion }
+          })
+        ).resolves.toMatchObject({
+          ok: false,
+          changedPaths: [],
+          diagnostics: [expect.objectContaining({ code: "edge_missing" })]
+        });
+        expect(rows()).toEqual(newRows);
+        expect(pending()).toBeUndefined();
+        expect(await inspectCanvasHistory(reopened, id)).toEqual(recorded);
+      }
       await expect(undoPlanGraphCommand(options)).resolves.toMatchObject({
         ok: true,
-        operationId: id
+        operationId: id,
+        graphVersion: sourceVersion
       });
-      expect(await inspectCanvasHistory(reopened, id)).toMatchObject({
+      expect(await inspectCanvasHistory(reopened, id)).toEqual({
         bytes: sourceBytes,
         edges: originalEdges,
         undo: crossId,
         redo: id,
-        row: { undone_at: expect.any(String) }
+        row: { ...recorded.row, undone_at: expect.any(String) }
       });
+      expect(pending()).toBeUndefined();
       await expect(redoPlanGraphCommand(options)).resolves.toMatchObject({
         ok: true,
-        operationId: id
+        operationId: id,
+        graphVersion: targetVersion
       });
-      expect(await inspectCanvasHistory(reopened, id)).toMatchObject({
-        bytes: targetBytes,
-        edges: originalEdges.slice(0, 1),
-        undo: id,
-        redo: undefined,
-        row: { undone_at: null }
-      });
+      expect(await inspectCanvasHistory(reopened, id)).toEqual(recorded);
+      expect(rows()).toEqual(newRows);
+      expect(pending()).toBeUndefined();
       expect(await readFile(graphPath)).toEqual(projectBytes);
       if (crossId !== undefined) {
         await expect(undoPlanGraphCommand(options)).resolves.toMatchObject({
@@ -787,6 +828,7 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
       }
       const reopened = await resolveProjectCanvasWorkspace(root, "default");
       const before = await inspectCanvasHistory(reopened, oldId);
+      const currentVersion = (await loadPlanGraphPackage(reopened)).graph.graphVersion;
       if (diverged === "undo cursor") {
         expect(before.undo).toBeGreaterThan(oldId);
         expect(before.redo).toBe(oldId);
@@ -798,7 +840,7 @@ describe("interrupted new canvas edit with an existing redo branch", () => {
       const readRows = () => db.prepare("SELECT * FROM operation_log ORDER BY id").all();
       const rows = readRows();
       await expect(
-        executePlanGraphCommand({ projectRoot: reopened, command: removeLast })
+        runCanvasInFreshProcess(root, "edit", { ...removeLast, baseGraphVersion: currentVersion })
       ).resolves.toMatchObject(conflict);
       await expect(undoPlanGraphCommand({ projectRoot: reopened })).resolves.toMatchObject(
         conflict

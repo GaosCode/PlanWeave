@@ -81,12 +81,7 @@ function matchesEditRetry(
   targetVersion: string
 ): boolean {
   if (command.type !== retry.type) return false;
-  if (
-    command.type !== "addTaskDependency" &&
-    command.type !== "reconnectTaskDependency" &&
-    command.type !== "updateTaskFields"
-  )
-    return commandKey(command) === commandKey(retry);
+  if (!isCanvasGraphEditCommand(command)) return commandKey(command) === commandKey(retry);
   const { baseGraphVersion: originalBase, ...recorded } = command;
   const { baseGraphVersion: retryBase, ...requested } = retry;
   if (originalBase && originalBase !== sourceVersion) return false;
