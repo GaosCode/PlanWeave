@@ -30,7 +30,7 @@ const noop = vi.fn();
 const runtimeAvailability = { kind: "not_applicable" as const };
 const agentEndpoints: [] = [];
 const flow: Omit<Parameters<typeof useGraphFlowModel>[0], "source" | "flowState"> = {
-  drafts: { promptDrafts: {}, titleDrafts: {}, saveStates: {} },
+  drafts: { promptDrafts: {}, titleDrafts: {}, titleSaveErrors: {}, saveStates: {} },
   taskActions: {
     handleDeleteBlock: noop,
     handleDeleteTaskNode: noop,

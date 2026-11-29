@@ -110,6 +110,7 @@ async function conflictedHook(workspaceCanvas: WorkspaceCanvasCommandsResult | n
     ({ currentGraph, canvasId, selectedProject }) =>
       usePromptDrafts({
         graph: currentGraph,
+        graphReadSequence: 1,
         selectedCanvasId: canvasId,
         selectedProject,
         refreshGraph,

@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { type CSSProperties, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import {
   ClipboardIcon,
   FolderOpenIcon,
@@ -60,6 +60,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
   const {
     task,
     titleDraft,
+    titleSaveError,
     promptDraft,
     saveState,
     agentEndpoints,
@@ -150,6 +151,9 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
     void (isUndo ? onPromptHistoryUndo() : onPromptHistoryRedo());
   };
 
+  const titleErrorId = useId();
+  const titleNotSaved = titleSaveError !== undefined;
+
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -184,19 +188,33 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
             style={taskDependencyHandleStyle(taskDependencyTargetHandleTopPercent)}
           />
           <CardHeader className="min-h-12">
-            <CardTitle className="flex min-w-0 items-center justify-between gap-2">
-              <Input
-                aria-label={`${task.taskId} title`}
-                className="h-8 min-w-0 flex-1 border-transparent bg-transparent px-1 font-semibold text-text-strong shadow-none placeholder:text-text-faint focus-visible:border-state-selected/40 focus-visible:bg-surface-base"
-                value={titleDraft}
-                onChange={(event) => onTitleChange(task.taskId, event.target.value)}
-                onBlur={() => onTitleSave(task.taskId)}
-              />
-              <TaskNodeStatusMarker
-                hasException={runtimeStatusKnown && hasException}
-                label={statusLabel}
-                status={runtimeStatusKnown ? displayStatus : "unknown"}
-              />
+            <CardTitle className="min-w-0">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <Input
+                  aria-label={`${task.taskId} title`}
+                  aria-invalid={titleNotSaved || undefined}
+                  aria-describedby={titleNotSaved ? titleErrorId : undefined}
+                  className="h-8 min-w-0 flex-1 border-transparent bg-transparent px-1 font-semibold text-text-strong shadow-none placeholder:text-text-faint focus-visible:border-state-selected/40 focus-visible:bg-surface-base"
+                  value={titleDraft}
+                  onChange={(event) => onTitleChange(task.taskId, event.target.value)}
+                  onBlur={() => onTitleSave(task.taskId)}
+                />
+                <TaskNodeStatusMarker
+                  hasException={runtimeStatusKnown && hasException}
+                  label={statusLabel}
+                  status={runtimeStatusKnown ? displayStatus : "unknown"}
+                />
+              </div>
+              {titleNotSaved ? (
+                <p
+                  className="px-1 text-xs font-normal text-destructive"
+                  id={titleErrorId}
+                  role="alert"
+                  title={titleSaveError}
+                >
+                  {labels.titleNotSaved}
+                </p>
+              ) : null}
             </CardTitle>
             <CardDescription className="flex flex-wrap items-center gap-2">
               <div className="flex min-w-0 flex-col gap-1">

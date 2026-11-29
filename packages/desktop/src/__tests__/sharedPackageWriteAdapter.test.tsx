@@ -102,6 +102,7 @@ describe("shared-mode package write gate", () => {
     const { result } = renderHook(() =>
       usePromptDrafts({
         graph,
+        graphReadSequence: 1,
         refreshGraph,
         selectedCanvasId: "canvas-main",
         selectedProject: project,

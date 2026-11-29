@@ -657,9 +657,11 @@ export function ProjectWorkspaceProvider({
     promptConflicts,
     reloadPromptConflicts,
     saveStates,
-    titleDrafts
+    titleDrafts,
+    titleSaveErrors
   } = usePromptDrafts({
     graph,
+    graphReadSequence: desktopProject.graphReadSequence,
     refreshGraph,
     selectedCanvasId,
     selectedProject,
@@ -859,7 +861,8 @@ export function ProjectWorkspaceProvider({
     drafts: {
       promptDrafts,
       saveStates,
-      titleDrafts
+      titleDrafts,
+      titleSaveErrors
     },
     flowState: {
       setEdges,

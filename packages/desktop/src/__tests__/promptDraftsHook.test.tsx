@@ -42,6 +42,7 @@ describe("desktop renderer hook interfaces", () => {
       ({ currentGraph }) =>
         usePromptDrafts({
           graph: currentGraph,
+          graphReadSequence: 1,
           refreshGraph: vi.fn().mockResolvedValue(undefined),
           selectedCanvasId: "canvas-main",
           selectedProject: project,
@@ -121,6 +122,7 @@ describe("desktop renderer hook interfaces", () => {
       ({ currentGraph }) =>
         usePromptDrafts({
           graph: currentGraph,
+          graphReadSequence: 1,
           refreshGraph: vi.fn().mockResolvedValue(undefined),
           selectedCanvasId: "canvas-main",
           selectedProject: project,
@@ -176,6 +178,7 @@ describe("desktop renderer hook interfaces", () => {
       ({ currentGraph }) =>
         usePromptDrafts({
           graph: currentGraph,
+          graphReadSequence: 1,
           refreshGraph: vi.fn().mockResolvedValue(undefined),
           selectedCanvasId: "canvas-main",
           selectedProject: project,
@@ -247,6 +250,7 @@ describe("desktop renderer hook interfaces", () => {
       ({ currentGraph }) =>
         usePromptDrafts({
           graph: currentGraph,
+          graphReadSequence: 1,
           refreshGraph: vi.fn().mockResolvedValue(undefined),
           selectedCanvasId: "canvas-main",
           selectedProject: project,

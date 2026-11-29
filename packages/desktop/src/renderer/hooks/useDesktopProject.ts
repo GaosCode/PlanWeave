@@ -46,7 +46,13 @@ export function useDesktopProject({
   const [selectedProject, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
   const [selectedCanvasId, setSelectedCanvasIdState] = useState<string | null>(null);
   const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
-  const [graph, setGraph] = useState<DesktopGraphViewModel | null>(null);
+  const [{ graph, graphReadSequence }, setGraphPublication] = useState<{
+    graph: DesktopGraphViewModel | null;
+    graphReadSequence: number;
+  }>({ graph: null, graphReadSequence: 0 });
+  const setGraph = useCallback((nextGraph: DesktopGraphViewModel | null, readSequence: number) => {
+    setGraphPublication({ graph: nextGraph, graphReadSequence: readSequence });
+  }, []);
   const [layout, setLayout] = useState<DesktopLayout | null>(null);
   const [todoGroups, setTodoGroups] = useState<DesktopTodoGroups | null>(null);
   const [executionPlan, setExecutionPlan] = useState<DesktopProjectExecutionPlan | null>(null);
@@ -251,6 +257,7 @@ export function useDesktopProject({
     executionPlan,
     graph,
     graphDiagnostics,
+    graphReadSequence,
     handleOpenProject,
     layout,
     loadProject,

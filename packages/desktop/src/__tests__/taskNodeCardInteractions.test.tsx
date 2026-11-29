@@ -4,9 +4,13 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
 import userEvent from "@testing-library/user-event";
-import type { DesktopGraphViewModel } from "@planweave-ai/runtime";
+import type {
+  DesktopBridgeApi,
+  DesktopGraphEditResult,
+  DesktopGraphViewModel
+} from "@planweave-ai/runtime";
 import type { CSSProperties, MouseEventHandler } from "react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TaskNodeCard } from "../renderer/graph/TaskNodeCard";
 import { nodeTypes } from "../renderer/graph/flowModel";
@@ -14,6 +18,8 @@ import { useGraphFlowModel } from "../renderer/hooks/useGraphFlowModel";
 import { taskNodeLabels } from "../renderer/graph/taskNodeLabels";
 import { createTranslator } from "../renderer/i18n";
 import type { AppFlowNode, TaskNodeData } from "../renderer/types";
+import { createDesktopBridgeMock } from "./desktopBridgeMock";
+import { deferred, project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 
 vi.mock("@xyflow/react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@xyflow/react")>()),
@@ -62,6 +68,7 @@ vi.mock("../renderer/team/WorkItemCollaborationPanel", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 function stubSelectLayoutApis() {
@@ -156,6 +163,293 @@ function renderTaskNode(data: TaskNodeData) {
   render(<TaskNodeCard {...({ data, selected: false } as Parameters<typeof TaskNodeCard>[0])} />);
 }
 
+function graphTaskActions(data: TaskNodeData) {
+  return {
+    handleDeleteBlock: data.onBlockDelete,
+    handleDeleteTaskNode: data.onTaskDelete,
+    handleOpenBlockInspector: data.onBlockSelect,
+    handleOpenBlockWorkspace: data.onBlockWorkspaceOpen,
+    handleOpenRunRecord: data.onOpenRunRecord,
+    handleOpenTaskInspector: data.onTaskOpen,
+    handleOpenTaskWorkspace: data.onTaskWorkspaceOpen,
+    handleCopyAgentPrompt: data.onAgentPromptCopy,
+    handleRevealTaskInFinder: data.onRevealTaskInFinder,
+    handlePromptChange: data.onPromptChange,
+    handlePromptHistoryRedo: data.onPromptHistoryRedo,
+    handlePromptHistoryUndo: data.onPromptHistoryUndo,
+    handlePromptSave: data.onPromptSave,
+    handleTaskAgentEndpointChange: data.onAgentEndpointChange,
+    handleTitleChange: data.onTitleChange,
+    handleTitleSave: data.onTitleSave,
+    startAutoRunWithScope: data.onAutoRunScopeStart
+  };
+}
+
+const titleConflict: DesktopGraphEditResult = {
+  ok: false,
+  affectedTasks: [],
+  diagnostics: [{ code: "graph_version_conflict", message: "The canvas has changed." }]
+};
+
+const titleSaved: DesktopGraphEditResult = {
+  ok: true,
+  affectedTasks: ["T-001"],
+  diagnostics: []
+};
+
+const titleGraph: DesktopGraphViewModel = {
+  projectId: project.projectId,
+  projectTitle: project.name,
+  graphVersion: "title-a",
+  packageFingerprint: "title-a",
+  executorOptions: ["manual"],
+  tasks: [
+    { ...task("# Prompt"), title: "A" },
+    { ...task("# Prompt"), taskId: "T-002", title: "Second" }
+  ],
+  edges: [],
+  sharedResourceGroups: [],
+  diagnostics: [],
+  dirtyPromptRefs: []
+};
+
+async function renderTitleDraftCard(
+  updateTaskTitle: DesktopBridgeApi["updateTaskTitle"],
+  getGraphViewModel: DesktopBridgeApi["getGraphViewModel"]
+) {
+  const getDesktopProjectSnapshot = vi
+    .fn()
+    .mockResolvedValue(projectSnapshot({ graph: titleGraph }));
+  vi.stubGlobal(
+    "planweave",
+    createDesktopBridgeMock({
+      listProjects: vi.fn().mockResolvedValue([project]),
+      getDesktopProjectSnapshot,
+      getGraphViewModel,
+      updateTaskTitle
+    })
+  );
+  vi.resetModules();
+  const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
+  const { usePromptDrafts } = await import("../renderer/hooks/usePromptDrafts");
+  const data = nodeData();
+  const actions = graphTaskActions(data);
+  const t = createTranslator("zh-CN");
+  const selectedEndpoint = () => "local:manual";
+  const runtimeAvailability = { kind: "not_applicable" } as const;
+  const setError = vi.fn();
+  const updateSettings = vi.fn();
+  function TitleDraftCards() {
+    const [nodes, setNodes] = useState<AppFlowNode[]>([]);
+    const [, setEdges] = useEdgesState([]);
+    const live = useDesktopProject({ planweaveHome: "", setError, t, updateSettings });
+    const drafts = usePromptDrafts({ ...live, setError });
+    useGraphFlowModel({
+      source: {
+        agentEndpoints: data.agentEndpoints,
+        selectedAgentEndpointIdForTask: selectedEndpoint,
+        graph: live.graph,
+        layout: live.layout,
+        selectedBlock: null,
+        runtimeAvailability,
+        t
+      },
+      drafts,
+      flowState: { setNodes, setEdges, setSelectedBlock: data.onSelectedBlockChange },
+      taskActions: {
+        ...actions,
+        handleTitleChange: drafts.handleTitleChange,
+        handleTitleSave: drafts.handleTitleSave
+      },
+      blockActions: {
+        saveSelectedBlockTitle: data.onBlockTitleSave,
+        saveSelectedBlockPrompt: data.onBlockPromptSave
+      }
+    });
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => void live.loadProject({ ...project, rootPath: "/tmp/other-project" })}
+        >
+          Open another project
+        </button>
+        <button type="button" onClick={() => void live.refreshProjectDerivedState()}>
+          Refresh project snapshot
+        </button>
+        <output aria-label="graph version">{live.graph?.graphVersion}</output>
+        {nodes
+          .filter((node) => node.type === "task")
+          .map((node) => (
+            <TaskNodeCard
+              key={node.id}
+              {...({ data: node.data, selected: false } as Parameters<typeof TaskNodeCard>[0])}
+            />
+          ))}
+      </>
+    );
+  }
+  render(<TitleDraftCards />);
+  const user = userEvent.setup();
+  const title = (id = "T-001") => screen.getByRole("textbox", { name: `${id} title` });
+  await screen.findByRole("textbox", { name: "T-001 title" });
+  return {
+    user,
+    title,
+    switchProject: () => user.click(screen.getByRole("button", { name: "Open another project" })),
+    refreshSnapshot: (graph: DesktopGraphViewModel) => {
+      getDesktopProjectSnapshot.mockResolvedValueOnce(projectSnapshot({ graph }));
+      return user.click(screen.getByRole("button", { name: "Refresh project snapshot" }));
+    },
+    version: () => screen.getByRole("status", { name: "graph version" }),
+    setError,
+    submit: async (id: string, value: string) => {
+      await user.clear(title(id));
+      await user.type(title(id), value);
+      await user.tab();
+    }
+  };
+}
+
+describe("TaskNodeCard title saves", () => {
+  it("keeps the rejected draft and warns until the original title is saved and refreshed", async () => {
+    const updateTaskTitle = vi
+      .fn<DesktopBridgeApi["updateTaskTitle"]>()
+      .mockResolvedValueOnce(titleConflict)
+      .mockResolvedValueOnce(titleSaved);
+    const refresh = deferred<DesktopGraphViewModel>();
+    const getGraphViewModel = vi.fn(() => refresh.promise);
+    const { submit, title } = await renderTitleDraftCard(updateTaskTitle, getGraphViewModel);
+
+    expect(title()).toHaveValue("A");
+    await submit("T-001", "B");
+
+    expect(updateTaskTitle).toHaveBeenNthCalledWith(
+      1,
+      { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+      "T-001",
+      "B"
+    );
+    expect(title()).toHaveValue("B");
+    expect(await screen.findByRole("alert")).toHaveTextContent("标题未保存");
+    expect(title()).toHaveAccessibleDescription("标题未保存");
+    expect(getGraphViewModel).not.toHaveBeenCalled();
+
+    await submit("T-001", "A");
+
+    expect(updateTaskTitle).toHaveBeenNthCalledWith(
+      2,
+      { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+      "T-001",
+      "A"
+    );
+    expect(getGraphViewModel).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("标题未保存");
+    await act(async () => refresh.resolve(titleGraph));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(title()).toHaveValue("A");
+  });
+
+  it("ignores a late title rejection after replacing the project with the same canvas and task IDs", async () => {
+    const previousSave = deferred<DesktopGraphEditResult>();
+    const updateTaskTitle = vi.fn<DesktopBridgeApi["updateTaskTitle"]>(() => previousSave.promise);
+    const getGraphViewModel = vi.fn().mockResolvedValue(titleGraph);
+    const { submit, switchProject, title, user } = await renderTitleDraftCard(
+      updateTaskTitle,
+      getGraphViewModel
+    );
+
+    await submit("T-001", "B");
+    expect(updateTaskTitle).toHaveBeenCalledTimes(1);
+
+    await switchProject();
+    expect(title()).toHaveValue("A");
+    await user.clear(title());
+    await user.type(title(), "Current draft");
+    await act(async () => previousSave.resolve(titleConflict));
+
+    expect(title()).toHaveValue("Current draft");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(getGraphViewModel).not.toHaveBeenCalled();
+  });
+
+  it("retains the warning from a newer submission when a previous title refresh completes", async () => {
+    const updateTaskTitle = vi
+      .fn<DesktopBridgeApi["updateTaskTitle"]>()
+      .mockResolvedValueOnce(titleSaved)
+      .mockResolvedValueOnce(titleConflict);
+    const previousRefresh = deferred<DesktopGraphViewModel>();
+    const getGraphViewModel = vi.fn(() => previousRefresh.promise);
+    const { submit, title, version } = await renderTitleDraftCard(
+      updateTaskTitle,
+      getGraphViewModel
+    );
+
+    await submit("T-001", "B");
+    expect(getGraphViewModel).toHaveBeenCalledTimes(1);
+
+    await submit("T-001", "C");
+    expect(updateTaskTitle).toHaveBeenCalledTimes(2);
+    await act(async () => previousRefresh.resolve({ ...titleGraph, graphVersion: "stale" }));
+
+    expect(title()).toHaveValue("C");
+    expect(version()).toHaveTextContent("title-a");
+    expect(getGraphViewModel).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("标题未保存");
+  });
+
+  it.each([
+    "publishes",
+    "fails"
+  ] as const)("keeps the warning when its graph read is discarded, then a newer read %s", async (newerOutcome) => {
+    const updateTaskTitle = vi
+      .fn<DesktopBridgeApi["updateTaskTitle"]>()
+      .mockResolvedValueOnce(titleConflict)
+      .mockResolvedValue(titleSaved);
+    const olderRead = deferred<DesktopGraphViewModel>();
+    const newerRead = deferred<DesktopGraphViewModel>();
+    const getGraphViewModel = vi
+      .fn<DesktopBridgeApi["getGraphViewModel"]>()
+      .mockReturnValueOnce(olderRead.promise)
+      .mockReturnValueOnce(newerRead.promise);
+    const { submit, refreshSnapshot, version, setError } = await renderTitleDraftCard(
+      updateTaskTitle,
+      getGraphViewModel
+    );
+
+    await submit("T-001", "B");
+    expect(await screen.findByRole("alert")).toHaveTextContent("标题未保存");
+    await submit("T-001", "A");
+    expect(getGraphViewModel).toHaveBeenCalledTimes(1);
+    await submit("T-002", "C");
+    expect(getGraphViewModel).toHaveBeenCalledTimes(2);
+    expect(updateTaskTitle.mock.calls.map(([, id, title]) => [id, title])).toEqual([
+      ["T-001", "B"],
+      ["T-001", "A"],
+      ["T-002", "C"]
+    ]);
+
+    await act(async () => olderRead.resolve({ ...titleGraph, graphVersion: "discarded" }));
+    expect(version()).toHaveTextContent("title-a");
+    expect.soft(screen.queryByRole("alert")).toHaveTextContent("标题未保存");
+
+    const published = { ...titleGraph, graphVersion: "after-save" };
+    if (newerOutcome === "fails") {
+      await act(async () => newerRead.reject(new Error("newer read failed")));
+      expect(setError).toHaveBeenLastCalledWith("newer read failed");
+      expect(version()).toHaveTextContent("title-a");
+      expect.soft(screen.queryByRole("alert")).toHaveTextContent("标题未保存");
+      await refreshSnapshot(published);
+      expect(getGraphViewModel).toHaveBeenCalledTimes(2);
+      expect(setError).toHaveBeenLastCalledWith("newer read failed");
+    } else {
+      await act(async () => newerRead.resolve(published));
+    }
+    expect(version()).toHaveTextContent("after-save");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
 describe("TaskNodeCard prompt history shortcuts", () => {
   it("lets wheel events scroll the prompt without being consumed by canvas zoom", () => {
     const originalResizeObserver = globalThis.ResizeObserver;
@@ -215,25 +509,7 @@ describe("TaskNodeCard prompt history shortcuts", () => {
       diagnostics: [],
       dirtyPromptRefs: []
     };
-    const taskActions = {
-      handleDeleteBlock: data.onBlockDelete,
-      handleDeleteTaskNode: data.onTaskDelete,
-      handleOpenBlockInspector: data.onBlockSelect,
-      handleOpenBlockWorkspace: data.onBlockWorkspaceOpen,
-      handleOpenRunRecord: data.onOpenRunRecord,
-      handleOpenTaskInspector: data.onTaskOpen,
-      handleOpenTaskWorkspace: data.onTaskWorkspaceOpen,
-      handleCopyAgentPrompt: data.onAgentPromptCopy,
-      handleRevealTaskInFinder: data.onRevealTaskInFinder,
-      handlePromptChange: data.onPromptChange,
-      handlePromptHistoryRedo: data.onPromptHistoryRedo,
-      handlePromptHistoryUndo: data.onPromptHistoryUndo,
-      handlePromptSave: data.onPromptSave,
-      handleTaskAgentEndpointChange: data.onAgentEndpointChange,
-      handleTitleChange: data.onTitleChange,
-      handleTitleSave: data.onTitleSave,
-      startAutoRunWithScope: data.onAutoRunScopeStart
-    };
+    const taskActions = graphTaskActions(data);
     const selectedEndpoint = () => "local:manual";
     const runtimeAvailability = { kind: "not_applicable" } as const;
     let measureNodes!: () => void;
@@ -252,7 +528,8 @@ describe("TaskNodeCard prompt history shortcuts", () => {
         () => ({
           promptDrafts: { "T-001": draft },
           saveStates: { "T-001": saveState },
-          titleDrafts: {}
+          titleDrafts: {},
+          titleSaveErrors: {}
         }),
         [draft, saveState]
       );

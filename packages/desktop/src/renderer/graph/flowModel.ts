@@ -77,6 +77,7 @@ export function graphNodes(
   agentEndpointFleetCatalogError: string | null,
   selectedAgentEndpointIdForTask: (taskId: string, executorName: string) => string,
   titleDrafts: Record<string, string>,
+  titleSaveErrors: Record<string, string>,
   promptDrafts: Record<string, string>,
   saveStates: Record<string, TaskNodeData["saveState"]>,
   labels: TaskNodeData["labels"],
@@ -152,6 +153,7 @@ export function graphNodes(
       data: {
         task,
         titleDraft: titleDrafts[task.taskId] ?? task.title,
+        titleSaveError: titleSaveErrors[task.taskId],
         promptDraft: promptDrafts[task.taskId] ?? task.promptMarkdown,
         saveState: saveStates[task.taskId] ?? "idle",
         agentEndpoints: applyAgentEndpointRequirements(agentEndpoints, requiredCapabilities),

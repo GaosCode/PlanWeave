@@ -251,7 +251,8 @@ vi.mock("../../renderer/hooks/usePromptDrafts", () => ({
     promptConflicts: [],
     reloadPromptConflicts: stubs.asyncCall,
     saveStates: stableSurface.emptyMap,
-    titleDrafts: stableSurface.emptyMap
+    titleDrafts: stableSurface.emptyMap,
+    titleSaveErrors: stableSurface.emptyMap
   })
 }));
 vi.mock("../../renderer/hooks/useSharedResourceHighlight", () => ({

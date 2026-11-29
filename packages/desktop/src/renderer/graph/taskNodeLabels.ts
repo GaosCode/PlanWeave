@@ -23,6 +23,7 @@ export function taskNodeLabels(t: ReturnType<typeof createTranslator>): TaskNode
     taskException: t("taskException"),
     taskPrompt: t("taskPrompt"),
     title: t("title"),
+    titleNotSaved: t("taskTitleNotSaved"),
     agent: t("agent"),
     agentEndpointSelectionRequired: t("agentEndpointSelectionRequired"),
     agentEndpointSelectionUnavailable: t("agentEndpointSelectionUnavailable"),

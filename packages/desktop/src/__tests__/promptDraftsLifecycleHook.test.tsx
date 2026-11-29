@@ -74,6 +74,7 @@ async function promptHarness(
     ({ currentGraph, canvasId, selectedProject }) =>
       usePromptDrafts({
         graph: currentGraph,
+        graphReadSequence: 1,
         refreshGraph,
         selectedCanvasId: canvasId,
         selectedProject,
@@ -118,6 +119,7 @@ describe("desktop renderer hook interfaces", () => {
       ({ currentGraph }) =>
         usePromptDrafts({
           graph: currentGraph,
+          graphReadSequence: 1,
           refreshGraph,
           selectedCanvasId: "canvas-main",
           selectedProject: project,

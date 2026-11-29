@@ -58,7 +58,7 @@ type UseDesktopProjectSnapshotArgs = {
   selectedCanvasId: string | null;
   selectedProjectRoot: string | null;
   setExecutionPlan: (value: DesktopProjectExecutionPlan | null) => void;
-  setGraph: (value: DesktopGraphViewModel | null) => void;
+  setGraph: (value: DesktopGraphViewModel | null, readSequence: number) => void;
   setGraphDiagnostics: (value: ValidationIssue[]) => void;
   setLayout: (value: DesktopLayout | null) => void;
   setPendingImportRecoveries: (value: PendingImportTransaction[]) => void;
@@ -196,6 +196,7 @@ export function useDesktopProjectSnapshot({
         currentCanvasRef.current.projectRoot === canvas.projectRoot &&
         currentCanvasRef.current.canvasId === canvas.canvasId;
       return {
+        graphSequence,
         isSelectionCurrent,
         isAutoRunCurrent: () =>
           isSelectionCurrent() && lifecycle.current.autoRun === autoRunSequence,
@@ -237,7 +238,7 @@ export function useDesktopProjectSnapshot({
     invalidateProjectRequests();
     snapshotDiagnostics.current = [];
     currentCanvasRef.current.hasGraph = false;
-    setGraph(null);
+    setGraph(null, 0);
     setLayout(null);
     setTodoGroups(null);
     setExecutionPlan(null);
@@ -266,8 +267,8 @@ export function useDesktopProjectSnapshot({
   ]);
 
   const applyDesktopGraph = useCallback(
-    (value: DesktopGraphViewModel | null) => {
-      setGraph(value);
+    (value: DesktopGraphViewModel | null, readSequence: number) => {
+      setGraph(value, readSequence);
       setGraphDiagnostics([]);
       if (
         snapshotDiagnostics.current.some((issue) => snapshotDiagnosticDomain(issue) === "graph")
@@ -282,14 +283,18 @@ export function useDesktopProjectSnapshot({
   );
 
   const applyDesktopProjectSnapshot = useCallback(
-    (snapshot: DesktopProjectSnapshot, getScope: () => SnapshotWriteScope) => {
+    (
+      snapshot: DesktopProjectSnapshot,
+      graphReadSequence: number,
+      getScope: () => SnapshotWriteScope
+    ) => {
       const scope = getScope();
       if (scope.prompt) {
         setProjectPromptMarkdown(snapshot.projectPromptMarkdown);
         setProjectPromptPolicy(snapshot.projectPromptPolicy);
       }
       if (scope.graph) {
-        applyDesktopGraph(snapshot.graph);
+        applyDesktopGraph(snapshot.graph, graphReadSequence);
       }
       if (scope.layout) {
         setLayout(snapshot.layout);

@@ -38,6 +38,7 @@ type GraphFlowDrafts = {
   promptDrafts: Record<string, string>;
   saveStates: Record<string, TaskNodeData["saveState"]>;
   titleDrafts: Record<string, string>;
+  titleSaveErrors: Record<string, string>;
 };
 
 type GraphFlowTaskActions = {
@@ -99,7 +100,7 @@ export function useGraphFlowModel({
     commentUi,
     runtimeAvailability
   } = source;
-  const { promptDrafts, saveStates, titleDrafts } = drafts;
+  const { promptDrafts, saveStates, titleDrafts, titleSaveErrors } = drafts;
   const activeResource = resourceUi?.activeResource ?? null;
   const transitionEpochByResource = resourceUi?.transitionEpochByResource;
   const onResourceHover = resourceUi?.onResourceHover;
@@ -150,6 +151,7 @@ export function useGraphFlowModel({
         agentEndpointFleetCatalogError,
         selectedAgentEndpointIdForTask,
         titleDrafts,
+        titleSaveErrors,
         promptDrafts,
         saveStates,
         taskNodeLabels(t),
@@ -227,6 +229,7 @@ export function useGraphFlowModel({
     setSelectedBlock,
     startAutoRunWithScope,
     t,
-    titleDrafts
+    titleDrafts,
+    titleSaveErrors
   ]);
 }

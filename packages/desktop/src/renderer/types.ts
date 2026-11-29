@@ -53,6 +53,7 @@ export type TaskNodeLabels = {
   taskException: string;
   taskPrompt: string;
   title: string;
+  titleNotSaved: string;
   agent: string;
   agentEndpointSelectionRequired: string;
   agentEndpointSelectionUnavailable: string;
@@ -82,6 +83,7 @@ export type TaskNodeLabels = {
 export type TaskNodeData = {
   task: DesktopTaskNodeViewModel;
   titleDraft: string;
+  titleSaveError?: string;
   promptDraft: string;
   saveState: "idle" | "saving" | "saved" | "error";
   agentEndpoints: AvailableAgentEndpoint[];
