@@ -100,9 +100,9 @@ export type CanvasDependencyReplayCommand =
   | RemoveTaskDependencyCommand
   | ReconnectTaskDependencyCommand;
 
-export type CanvasFieldEditCommand = (UpdateTaskFieldsCommand | UpdateBlockFieldsCommand) & {
-  fields: { title: string };
-};
+export type CanvasFieldEditCommand =
+  | (UpdateTaskFieldsCommand & { fields: { title: string } | { acceptance: string[] } })
+  | (UpdateBlockFieldsCommand & { fields: { title: string } });
 
 export type CanvasGraphEditCommand = CanvasDependencyReplayCommand | CanvasFieldEditCommand;
 

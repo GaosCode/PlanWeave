@@ -40,6 +40,17 @@ const edits = {
       taskTitle: "Updated task title",
       acceptance: ["New acceptance criterion", "Second criterion"]
     }
+  },
+  acceptance: {
+    command: {
+      type: "updateTaskFields",
+      taskId: "T-001",
+      fields: {
+        acceptance: ["  Standalone first criterion ", "Standalone second criterion"],
+        basePromptHash: undefined
+      }
+    },
+    expected: { acceptance: ["Standalone first criterion", "Standalone second criterion"] }
   }
 } satisfies Record<string, { command: PlanGraphCommand; expected: object }>;
 
@@ -47,10 +58,13 @@ describe("canvas manifest field edit history", () => {
   it.each([
     ["block", "failed insert"],
     ["task", "failed insert"],
+    ["acceptance", "failed insert"],
     ["block", "no fault"],
     ["task", "no fault"],
+    ["acceptance", "no fault"],
     ["block", "legacy values"],
-    ["task", "legacy values"]
+    ["task", "legacy values"],
+    ["acceptance", "legacy values"]
   ] as const)("recovers the %s edit and its exact source and target after %s", async (kind, scenario) => {
     const { root, canvas } = await canvasWithOrderedDependencies(false);
     const options = { projectRoot: canvas };

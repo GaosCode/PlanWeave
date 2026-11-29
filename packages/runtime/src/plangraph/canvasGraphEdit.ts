@@ -22,7 +22,8 @@ export function isCanvasFieldEditCommand(
 ): command is CanvasFieldEditCommand {
   if (command.type !== "updateTaskFields" && command.type !== "updateBlockFields") return false;
   return (
-    typeof command.fields.title === "string" &&
+    (typeof command.fields.title === "string" ||
+      (command.type === "updateTaskFields" && Array.isArray(command.fields.acceptance))) &&
     Object.entries(command.fields).every(
       ([field, value]) =>
         value === undefined ||
@@ -61,10 +62,12 @@ export function isCanvasGraphEditPair(
     Array.isArray(inverse) ||
     !isCanvasFieldEditCommand(inverse) ||
     command.type !== inverse.type ||
-    canvasFieldEditRef(command) !== canvasFieldEditRef(inverse) ||
-    !command.fields.title ||
-    !inverse.fields.title
+    canvasFieldEditRef(command) !== canvasFieldEditRef(inverse)
   )
+    return false;
+  const { title } = command.fields;
+  const { title: inverseTitle } = inverse.fields;
+  if ((title === undefined) !== (inverseTitle === undefined) || title === "" || inverseTitle === "")
     return false;
   if (command.type === "updateTaskFields" && inverse.type === "updateTaskFields") {
     const acceptance = command.fields.acceptance;
@@ -95,7 +98,7 @@ export function verifiedCanvasEditInverse(
     if (
       !isCanvasGraphEditPair(command, inverse) ||
       !isCanvasFieldEditCommand(inverse) ||
-      !command.fields.title.trim() ||
+      command.fields.title?.trim() === "" ||
       !task ||
       (command.type === "updateBlockFields" &&
         !task.blocks.some((block) => `${task.id}#${block.id}` === command.blockRef)) ||
