@@ -893,6 +893,7 @@ export {
   desktopCanvasReferenceSchema,
   desktopWatchRegistrationSchema,
   desktopPromptSaveOptionsSchema,
+  desktopTaskTitleSaveOptionsSchema,
   desktopLayoutFileSchema,
   desktopLayoutNodeSchema,
   desktopAddBlockInputSchema,

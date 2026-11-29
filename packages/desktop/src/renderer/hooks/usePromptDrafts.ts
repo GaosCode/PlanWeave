@@ -23,6 +23,13 @@ type TitleSaveRequest = {
   settled: boolean;
 };
 
+type TitleEdit = {
+  title: string;
+  baseTitle: string;
+  acknowledgedTitle?: string;
+  phase: "editing" | "submitted" | "failed";
+};
+
 export function usePromptDrafts({
   graph,
   graphReadSequence,
@@ -36,18 +43,13 @@ export function usePromptDrafts({
     graph && selectedProject
       ? JSON.stringify([selectedProject.projectId, selectedProject.rootPath, selectedCanvasId])
       : null;
-  const draftScopeId = useRef<string | null>(null);
   const titleWrites = useRef<{
     scopeId: string;
+    edits: Map<string, TitleEdit>;
     pending: Map<string, TitleSaveRequest>;
   } | null>(null);
   const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
   const [titleSaveErrors, setTitleSaveErrors] = useState<Record<string, string>>({});
-  const [titleBase, setTitleBase] = useState<
-    Record<string, { graphVersion: string; title: string }>
-  >({});
-  const titleDraftsRef = useRef(titleDrafts);
-  const titleBaseRef = useRef(titleBase);
   const prompts = useTaskPromptDrafts({
     graph,
     refreshGraph,
@@ -60,23 +62,31 @@ export function usePromptDrafts({
   useLayoutEffect(() => {
     const scope = titleWrites.current;
     if (!graph || scope?.scopeId !== titleScopeId) {
-      titleWrites.current = titleScopeId ? { scopeId: titleScopeId, pending: new Map() } : null;
+      titleWrites.current = titleScopeId
+        ? { scopeId: titleScopeId, edits: new Map(), pending: new Map() }
+        : null;
       setTitleSaveErrors((current) => (Object.keys(current).length ? {} : current));
       return;
     }
-    if (scope.pending.size === 0) return;
-    const taskIds = new Set(graph.tasks.map((task) => task.taskId));
-    const confirmedTasks = new Set<string>();
+    if (scope.edits.size === 0 && scope.pending.size === 0) return;
+    const titles = new Map(graph.tasks.map((task) => [task.taskId, task.title]));
+    for (const taskId of scope.edits.keys()) {
+      if (!titles.has(taskId)) scope.edits.delete(taskId);
+    }
+    const confirmedTasks = new Map<string, string>();
     for (const [taskId, request] of scope.pending) {
-      if (!taskIds.has(taskId)) {
+      const title = titles.get(taskId);
+      if (title === undefined) {
         scope.pending.delete(taskId);
       } else if (request.readSequence !== null && graphReadSequence >= request.readSequence) {
         request.readSequence = null;
         if (request.settled) scope.pending.delete(taskId);
-        confirmedTasks.add(taskId);
+        scope.edits.delete(taskId);
+        confirmedTasks.set(taskId, title);
       }
     }
     if (confirmedTasks.size > 0) {
+      setTitleDrafts((current) => ({ ...current, ...Object.fromEntries(confirmedTasks) }));
       setTitleSaveErrors((current) => {
         if (!Object.keys(current).some((taskId) => confirmedTasks.has(taskId))) return current;
         return Object.fromEntries(
@@ -94,60 +104,16 @@ export function usePromptDrafts({
   );
 
   useEffect(() => {
-    titleDraftsRef.current = titleDrafts;
-  }, [titleDrafts]);
-
-  useEffect(() => {
-    titleBaseRef.current = titleBase;
-  }, [titleBase]);
-
-  useEffect(() => {
-    if (!graph || !titleScopeId) {
+    const scope = titleWrites.current;
+    if (!graph || !scope || scope.scopeId !== titleScopeId) {
       setTitleDrafts({});
-      setTitleBase({});
-      draftScopeId.current = null;
       return;
     }
 
-    const scopeChanged = draftScopeId.current !== titleScopeId;
-    draftScopeId.current = titleScopeId;
-    const currentTitleDrafts = titleDraftsRef.current;
-    const currentTitleBase = titleBaseRef.current;
-
-    setTitleDrafts((current) =>
-      scopeChanged
-        ? Object.fromEntries(graph.tasks.map((task) => [task.taskId, task.title]))
-        : Object.fromEntries(
-            graph.tasks.map((task) => {
-              const base = currentTitleBase[task.taskId];
-              const draft = current[task.taskId];
-              const dirty = draft !== undefined && base && draft !== base.title;
-              if (dirty && task.title !== draft) {
-                return [task.taskId, draft];
-              }
-              return [task.taskId, task.title];
-            })
-          )
-    );
-    setTitleBase((current) =>
-      scopeChanged
-        ? Object.fromEntries(
-            graph.tasks.map((task) => [
-              task.taskId,
-              { graphVersion: graph.graphVersion, title: task.title }
-            ])
-          )
-        : Object.fromEntries(
-            graph.tasks.map((task) => {
-              const base = current[task.taskId];
-              const draft = currentTitleDrafts[task.taskId];
-              const dirty = draft !== undefined && base && draft !== base.title;
-              if (dirty && task.title !== draft) {
-                return [task.taskId, base];
-              }
-              return [task.taskId, { graphVersion: graph.graphVersion, title: task.title }];
-            })
-          )
+    setTitleDrafts(
+      Object.fromEntries(
+        graph.tasks.map((task) => [task.taskId, scope.edits.get(task.taskId)?.title ?? task.title])
+      )
     );
     setTitleSaveErrors((current) => {
       const failedTasks = Object.keys(current);
@@ -161,21 +127,35 @@ export function usePromptDrafts({
   }, [graph, titleScopeId]);
 
   const handleTitleChange = useCallback(
-    (taskId: string, value: string) => {
+    (taskId: string, value: string, displayedTitle: string) => {
       const scope = titleWrites.current;
       if (!scope || scope.scopeId !== titleScopeId) return;
+      const savedTitle = graph?.tasks.find((task) => task.taskId === taskId)?.title;
+      if (savedTitle === undefined) return;
+      const previous = scope.edits.get(taskId);
+      if (value === (previous?.title ?? displayedTitle)) return;
       scope.pending.delete(taskId);
+      scope.edits.set(taskId, {
+        title: value,
+        baseTitle:
+          previous?.phase === "failed"
+            ? savedTitle
+            : (previous?.acknowledgedTitle ?? previous?.baseTitle ?? displayedTitle),
+        phase: "editing"
+      });
       setTitleDrafts((current) => ({ ...current, [taskId]: value }));
     },
-    [titleScopeId]
+    [graph, titleScopeId]
   );
 
   const handleTitleSave = useCallback(
     async (taskId: string) => {
       const scope = titleWrites.current;
-      const title = titleDrafts[taskId];
-      if (!selectedProject || !scope || scope.scopeId !== titleScopeId || title === undefined)
+      const edit = scope?.edits.get(taskId);
+      if (!selectedProject || !scope || scope.scopeId !== titleScopeId || edit?.phase !== "editing")
         return;
+      edit.phase = "submitted";
+      const { title, baseTitle } = edit;
       const request: TitleSaveRequest = { readSequence: null, settled: false };
       scope.pending.set(taskId, request);
       const isCurrent = () =>
@@ -197,12 +177,17 @@ export function usePromptDrafts({
             const result = await bridge.updateTaskTitle(
               desktopCanvasReference(selectedProject, selectedCanvasId),
               taskId,
-              title
+              title,
+              { baseTitle }
             );
             if (!result.ok) {
               throw new Error(
                 result.diagnostics.map((diagnostic) => diagnostic.message).join("\n")
               );
+            }
+            const acknowledgedTitle = result.committed?.taskTitle;
+            if (isCurrent() && acknowledgedTitle !== undefined) {
+              edit.acknowledgedTitle = acknowledgedTitle;
             }
           }
         });
@@ -217,22 +202,18 @@ export function usePromptDrafts({
       } catch (caught) {
         if (!isCurrent()) return;
         const message = caught instanceof Error ? caught.message : String(caught);
-        if (saved) setError(message);
-        else setTitleSaveErrors((current) => ({ ...current, [taskId]: message }));
+        if (saved) {
+          setError(message);
+        } else {
+          edit.phase = "failed";
+          setTitleSaveErrors((current) => ({ ...current, [taskId]: message }));
+        }
       } finally {
         request.settled = true;
         if (isCurrent() && request.readSequence === null) scope.pending.delete(taskId);
       }
     },
-    [
-      refreshGraph,
-      selectedCanvasId,
-      selectedProject,
-      setError,
-      workspaceCanvas,
-      titleDrafts,
-      titleScopeId
-    ]
+    [refreshGraph, selectedCanvasId, selectedProject, setError, workspaceCanvas, titleScopeId]
   );
 
   return {

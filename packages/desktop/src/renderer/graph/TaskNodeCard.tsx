@@ -196,7 +196,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
                   aria-describedby={titleNotSaved ? titleErrorId : undefined}
                   className="h-8 min-w-0 flex-1 border-transparent bg-transparent px-1 font-semibold text-text-strong shadow-none placeholder:text-text-faint focus-visible:border-state-selected/40 focus-visible:bg-surface-base"
                   value={titleDraft}
-                  onChange={(event) => onTitleChange(task.taskId, event.target.value)}
+                  onChange={(event) => onTitleChange(task.taskId, event.target.value, titleDraft)}
                   onBlur={() => onTitleSave(task.taskId)}
                 />
                 <TaskNodeStatusMarker

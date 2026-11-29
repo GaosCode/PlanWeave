@@ -11,6 +11,7 @@ import {
   desktopGraphEditValidationInputSchema,
   desktopLayoutFileSchema,
   desktopPromptSaveOptionsSchema,
+  desktopTaskTitleSaveOptionsSchema,
   desktopUpdateReviewPipelineInputSchema,
   getDesktopGraphDiagnostics,
   getDesktopLayout,
@@ -91,8 +92,15 @@ export const runtimeBridgeGraphHandlers = {
         desktopGraphEditValidationInputSchema.parse(input)
       )
     ),
-  updateTaskTitle: async (_event, ref, taskId, title) =>
-    invokeGraphEdit(updateTaskTitle(await resolveDesktopCanvasReference(ref), taskId, title)),
+  updateTaskTitle: async (_event, ref, taskId, title, options) =>
+    invokeGraphEdit(
+      updateTaskTitle(
+        await resolveDesktopCanvasReference(ref),
+        taskId,
+        title,
+        options === undefined ? undefined : desktopTaskTitleSaveOptionsSchema.parse(options)
+      )
+    ),
   updateTaskPrompt: async (_event, ref, taskId, markdown, options) =>
     invokeGraphEdit(
       updateTaskPrompt(

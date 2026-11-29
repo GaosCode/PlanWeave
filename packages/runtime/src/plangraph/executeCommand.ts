@@ -32,7 +32,11 @@ import {
 } from "./commandSchema.js";
 import { handlerForCommand, type PlanGraphCommandHandler } from "./commandHandlers/index.js";
 import { dependencyCommandHandler } from "./commandHandlers/dependencyCommands.js";
-import { diagnostic, isPlanGraphCommandDiagnostic } from "./commandHandlers/types.js";
+import {
+  diagnostic,
+  isPlanGraphCommandDiagnostic,
+  taskFromManifest
+} from "./commandHandlers/types.js";
 import {
   reviewPipelinePromptSideEffects,
   reviewPipelineSnapshotCommand,
@@ -79,6 +83,7 @@ import type {
 export type ExecutePlanGraphCommandOptions = {
   projectRoot: PackageWorkspaceRef;
   command: PlanGraphCommand;
+  baseTaskTitle?: string;
   indexPath?: string;
   recordOperation?: boolean;
   dependencies?: Partial<PlanGraphCommandDependencies>;
@@ -483,10 +488,35 @@ async function executePlanGraphCommandLocked(
       });
     }
   }
+  const titleCommand =
+    options.baseTaskTitle !== undefined && options.command.type === "updateTaskFields"
+      ? options.command
+      : undefined;
+  const currentTitle =
+    titleCommand && taskFromManifest(loaded.manifest, titleCommand.taskId)?.title;
+  const staleTitle = currentTitle !== undefined && currentTitle !== options.baseTaskTitle;
+  const rejectStaleTitle = () =>
+    fail({
+      command: options.command,
+      diagnostics: [
+        diagnostic(
+          "graph_version_conflict",
+          "The task title changed since editing began.",
+          titleCommand?.taskId
+        )
+      ],
+      graphVersion: loaded.graph.graphVersion,
+      packageFingerprint: loaded.graph.packageFingerprint
+    });
+  if (staleTitle && (!editRecovery || titleCommand?.fields.title !== currentTitle))
+    return rejectStaleTitle();
   const priorEditStore =
     editRecovery && (await existingHistoryStoreForWrite(options, loaded.workspace, dependencies));
   if (editRecovery && priorEditStore) {
-    const pending = await priorEditStore.log.settleProjectGraphEdit(editRecovery);
+    const pending = await priorEditStore.log.settleProjectGraphEdit({
+      ...editRecovery,
+      retrySourceTaskTitle: staleTitle ? options.baseTaskTitle : undefined
+    });
     if (pending?.kind === "conflict")
       return pendingProjectGraphReplayConflict(
         options.command,
@@ -495,6 +525,7 @@ async function executePlanGraphCommandLocked(
       );
     if (pending?.kind === "recorded" && pending.canvas) return appliedCanvasEdit(pending);
   }
+  if (staleTitle) return rejectStaleTitle();
   const handler = handlerForCommand(options.command);
   if (!handler) {
     return fail({

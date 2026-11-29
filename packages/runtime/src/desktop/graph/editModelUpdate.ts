@@ -10,6 +10,7 @@ import {
 import { loadPackage } from "../../package/loadPackage.js";
 import type { GraphEditResult, PackageWorkspaceRef, ReviewHookDefinition } from "../../types.js";
 import type { DesktopPromptSaveOptions } from "../types.js";
+import type { DesktopTaskTitleSaveOptions } from "../types/desktopBridgeInputSchemas.js";
 import { invalidateDesktopProjectProjection } from "./projectProjectionModel.js";
 import { executeDesktopPlanGraphCommand } from "./editModelCommand.js";
 import type {
@@ -54,9 +55,18 @@ export async function updateTaskFields(
 export async function updateTaskTitle(
   projectRoot: PackageWorkspaceRef,
   taskId: string,
-  title: string
+  title: string,
+  options?: DesktopTaskTitleSaveOptions
 ): Promise<GraphEditResult> {
-  return updateTaskFields(projectRoot, taskId, { title });
+  const taskTitle = requireNonEmptyTitle(title);
+  const result = await executeDesktopPlanGraphCommand(
+    projectRoot,
+    { type: "updateTaskFields", taskId, fields: { title: taskTitle } },
+    { baseTaskTitle: options?.baseTitle }
+  );
+  return result.ok && result.committed
+    ? { ...result, committed: { ...result.committed, taskTitle } }
+    : result;
 }
 
 export async function updateTaskPrompt(

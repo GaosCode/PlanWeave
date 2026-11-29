@@ -68,10 +68,14 @@ async function finishDesktopCommand(
 export async function executeDesktopPlanGraphCommand(
   projectRoot: PackageWorkspaceRef,
   command: Parameters<typeof executePlanGraphCommand>[0]["command"],
-  options: { layoutSnapshot?: DesktopLayout | null } = {}
+  options: { layoutSnapshot?: DesktopLayout | null; baseTaskTitle?: string } = {}
 ): Promise<GraphEditResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
-  const result = await executePlanGraphCommand({ projectRoot: workspace, command });
+  const result = await executePlanGraphCommand({
+    projectRoot: workspace,
+    command,
+    baseTaskTitle: options.baseTaskTitle
+  });
   return finishDesktopCommand(workspace, result, options.layoutSnapshot);
 }
 

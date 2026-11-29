@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { updateTaskFields } from "../desktop/graph/editModelUpdate.js";
+import { updateTaskFields, updateTaskTitle } from "../desktop/graphApi.js";
 import { writeJsonFile } from "../json.js";
 import {
   createSqlitePlanGraphStore,
@@ -26,7 +28,160 @@ const conflict = {
   diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
 };
 
+async function retryTitleInFreshProcess(root: string, title: string, baseTitle: string) {
+  const script = `
+    const { updateTaskTitle } = await import(${JSON.stringify(new URL("../desktop/graphApi.ts", import.meta.url).href)});
+    const [root, title, baseTitle] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify(await updateTaskTitle(root, "T-001", title, { baseTitle })));
+  `;
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", script, root, title, baseTitle],
+    { timeout: 10_000 }
+  );
+  return JSON.parse(stdout);
+}
+
 describe("canvas task title history", () => {
+  it("rejects a stale base title even when the requested value matches the peer title", async () => {
+    const { canvas } = await canvasWithOrderedDependencies(false);
+    const { manifest } = await loadPlanGraphPackage(canvas);
+    const baseTitle = manifest.nodes[0].title;
+    await expect(updateTaskTitle(canvas, "T-001", "Peer title")).resolves.toMatchObject({
+      ok: true
+    });
+    const { log, indexPath } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const peer = await log.latestUndoable();
+    if (!peer) throw new Error("Expected peer history");
+    const db = await openDatabase(indexPath);
+    try {
+      const rows = () => db.prepare("SELECT * FROM operation_log ORDER BY id").all();
+      const before = await inspectCanvasHistory(canvas, peer.id);
+      const peerRows = rows();
+      expect(before).toMatchObject({ edges: originalEdges, undo: peer.id, redo: undefined });
+      for (const title of ["Local draft", "Peer title"]) {
+        await expect(updateTaskTitle(canvas, "T-001", title, { baseTitle })).resolves.toMatchObject(
+          {
+            ok: false,
+            diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+          }
+        );
+        expect(await inspectCanvasHistory(canvas, peer.id)).toEqual(before);
+        expect(rows()).toEqual(peerRows);
+      }
+      await expect(
+        updateTaskTitle(canvas, "T-001", "Local retry", { baseTitle: "Peer title" })
+      ).resolves.toMatchObject({ ok: true });
+      expect(rows()).toHaveLength(2);
+      expect((await loadPlanGraphPackage(canvas)).manifest.nodes[0].title).toBe("Local retry");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("accepts the exact original title after other task and field edits", async () => {
+    const { canvas } = await canvasWithOrderedDependencies(false);
+    const { manifest } = await loadPlanGraphPackage(canvas);
+    const baseTitle = "  Original task \t";
+    manifest.nodes[0].title = baseTitle;
+    await writeJsonFile(canvas.manifestFile, manifest);
+    await expect(updateTaskTitle(canvas, "T-002", "Peer task title")).resolves.toMatchObject({
+      ok: true
+    });
+    await expect(
+      updateTaskFields(canvas, "T-001", { acceptance: ["Peer criterion"] })
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      updateTaskTitle(canvas, "T-001", "Wrong", { baseTitle: baseTitle.trim() })
+    ).resolves.toMatchObject({
+      ok: false,
+      diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+    });
+    await expect(
+      updateTaskTitle(canvas, "T-001", "Local title", { baseTitle })
+    ).resolves.toMatchObject({ ok: true });
+    const { manifest: saved } = await loadPlanGraphPackage(canvas);
+    expect(saved.nodes[0]).toMatchObject({ title: "Local title", acceptance: ["Peer criterion"] });
+    expect(saved.nodes[1].title).toBe("Peer task title");
+    expect(saved.edges).toEqual(originalEdges);
+  });
+
+  it.each([
+    "source",
+    "target"
+  ] as const)("recovers an exact same-value pending rename with the %s title", async (retryBase) => {
+    const { root, canvas, oldId } = await canvasWithRedoBranch("canvas only");
+    const { indexPath, log } = await createSqlitePlanGraphStore({ projectRoot: canvas });
+    const db = await openDatabase(indexPath);
+    const title = "Interrupted rename";
+    try {
+      const originalTitle = (await loadPlanGraphPackage(canvas)).manifest.nodes[0].title;
+      const state = async () => ({
+        ...(await inspectCanvasHistory(canvas, oldId)),
+        rows: db.prepare("SELECT * FROM operation_log ORDER BY id").all(),
+        pending: db.prepare("SELECT * FROM pending_project_graph_edit").get()
+      });
+      const before = await state();
+      db.exec(`CREATE TRIGGER title_append_failure BEFORE INSERT ON operation_log
+        BEGIN SELECT RAISE(ABORT, 'interrupted title append'); END`);
+      try {
+        await expect(
+          updateTaskTitle(canvas, "T-001", title, { baseTitle: originalTitle })
+        ).rejects.toThrow("interrupted title append");
+      } finally {
+        db.exec("DROP TRIGGER title_append_failure");
+      }
+      const interrupted = await state();
+      expect(interrupted).toMatchObject({
+        rows: before.rows,
+        undo: undefined,
+        redo: oldId,
+        edges: originalEdges
+      });
+      expect(interrupted.pending).toBeDefined();
+      expect(interrupted.bytes).not.toEqual(before.bytes);
+      await expect(retryTitleInFreshProcess(root, title, "Unrelated title")).resolves.toMatchObject(
+        { ok: false, diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })] }
+      );
+      expect(await state()).toEqual(interrupted);
+      const baseTitle = retryBase === "source" ? originalTitle : title;
+      await expect(retryTitleInFreshProcess(root, title, baseTitle)).resolves.toMatchObject({
+        ok: true
+      });
+      const latest = await log.latestUndoable();
+      if (!latest) throw new Error("Expected recovered title history");
+      const after = await state();
+      expect(after).toMatchObject({
+        bytes: interrupted.bytes,
+        edges: originalEdges,
+        undo: latest.id,
+        redo: undefined
+      });
+      expect(after.rows).toHaveLength(1);
+      expect(after.rows[0]).toMatchObject({ id: latest.id, undone_at: null });
+      expect(after.pending).toBeUndefined();
+      await expect(retryTitleInFreshProcess(root, title, title)).resolves.toMatchObject({
+        ok: true
+      });
+      expect(await state()).toEqual(after);
+      await expect(undoPlanGraphCommand({ projectRoot: canvas })).resolves.toMatchObject({
+        ok: true
+      });
+      expect(await state()).toMatchObject({
+        bytes: before.bytes,
+        edges: originalEdges,
+        undo: undefined,
+        redo: latest.id
+      });
+      await expect(redoPlanGraphCommand({ projectRoot: canvas })).resolves.toMatchObject({
+        ok: true
+      });
+      expect(await state()).toEqual(after);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each([
     ["surrounding whitespace", "  Original task \t"],
     ["only whitespace", " \t "]

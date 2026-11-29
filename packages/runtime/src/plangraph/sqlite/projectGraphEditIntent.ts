@@ -176,6 +176,8 @@ export async function settleProjectGraphEdit(
   const initial = pendingProjectGraphEdit(db, root);
   if (!initial) return;
   const observe = recovery && "observeCanvas" in recovery;
+  const retrySourceTaskTitle =
+    recovery && "retrySourceTaskTitle" in recovery ? recovery.retrySourceTaskTitle : undefined;
   const isCanvas = initial.source_before === "canvas_package";
   if (observe && !isCanvas) return;
   const target = await loadEditTarget(workspace, initial);
@@ -203,6 +205,7 @@ export async function settleProjectGraphEdit(
       pending.graph_version_after === graphVersion;
     if (observe) return atSource || atTarget ? { kind: "observed", graphVersion } : conflict;
     if (atSource) {
+      if (retrySourceTaskTitle !== undefined) return conflict;
       deleteIntent(db, root);
       return;
     }
@@ -240,6 +243,11 @@ export async function settleProjectGraphEdit(
         sourceVersion
       );
       if (!inverse) return conflict;
+      if (
+        retrySourceTaskTitle !== undefined &&
+        (inverse.type !== "updateTaskFields" || inverse.fields.title !== retrySourceTaskTitle)
+      )
+        return conflict;
       canvasReceipt = {
         workspace: target.workspace,
         command,

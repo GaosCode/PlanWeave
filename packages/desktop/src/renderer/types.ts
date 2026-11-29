@@ -110,7 +110,7 @@ export type TaskNodeData = {
   } | null;
   runtimeOperationsAllowed: boolean;
   runtimeStatusKnown: boolean;
-  onTitleChange: (taskId: string, value: string) => void;
+  onTitleChange: (taskId: string, value: string, displayedTitle: string) => void;
   onTitleSave: (taskId: string) => void;
   onAgentEndpointChange: (taskId: string, endpointId: string) => void;
   onPromptChange: (taskId: string, value: string, options?: { isComposing: boolean }) => void;

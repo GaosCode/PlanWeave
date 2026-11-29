@@ -486,7 +486,7 @@ describe("desktop IPC contract", () => {
     const result: GraphEditResult = {
       ok: true,
       graphVersion: "pgv-command",
-      committed: { graphVersion: "pgv-command" },
+      committed: { graphVersion: "pgv-command", taskTitle: "Saved title" },
       affectedTasks: ["T-001"],
       diagnostics: [],
       graph: { indexes: "not cloneable over IPC" } as never
@@ -495,7 +495,7 @@ describe("desktop IPC contract", () => {
     expect(cloneDesktopGraphEditResult(result)).toEqual({
       ok: true,
       graphVersion: "pgv-command",
-      committed: { graphVersion: "pgv-command" },
+      committed: { graphVersion: "pgv-command", taskTitle: "Saved title" },
       affectedTasks: ["T-001"],
       diagnostics: []
     });

@@ -3,6 +3,7 @@
 import { act, renderHook } from "@testing-library/react";
 import type { DesktopBlockDetail, DesktopTaskDetail } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopGraphRefreshOptions } from "../renderer/hooks/useDesktopProjectLoader";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
 import { project } from "./helpers/desktopProjectFixtures";
 import { graph } from "./helpers/graphFixtures";
@@ -246,38 +247,41 @@ describe("desktop renderer hook interfaces", () => {
           : task
       )
     };
+    const refreshGraph = vi.fn(async (options?: DesktopGraphRefreshOptions) => {
+      options?.onReadStarted?.(2);
+    });
     const { result, rerender } = renderHook(
-      ({ currentGraph }) =>
+      ({ currentGraph, graphReadSequence }) =>
         usePromptDrafts({
           graph: currentGraph,
-          graphReadSequence: 1,
-          refreshGraph: vi.fn().mockResolvedValue(undefined),
+          graphReadSequence,
+          refreshGraph,
           selectedCanvasId: "canvas-main",
           selectedProject: project,
           setError: vi.fn()
         }),
       {
-        initialProps: { currentGraph: baseGraph }
+        initialProps: { currentGraph: baseGraph, graphReadSequence: 1 }
       }
     );
 
     act(() => {
       result.current.handlePromptChange("T-ALPHA", "# Local alpha");
-      result.current.handleTitleChange("T-ALPHA", "Saved title");
+      result.current.handleTitleChange("T-ALPHA", "Saved title", "Alpha task");
     });
     await act(async () => {
       await result.current.handlePromptSave("T-ALPHA");
       await result.current.handleTitleSave("T-ALPHA");
     });
     await act(async () => {
-      rerender({ currentGraph: savedGraph });
+      rerender({ currentGraph: savedGraph, graphReadSequence: 2 });
       await Promise.resolve();
     });
     expect(result.current.promptDrafts["T-ALPHA"]).toBe("# Local alpha");
     expect(result.current.titleDrafts["T-ALPHA"]).toBe("Saved title");
 
     await act(async () => {
-      rerender({ currentGraph: undoneGraph });
+      rerender({ currentGraph: undoneGraph, graphReadSequence: 3 });
       await Promise.resolve();
     });
 

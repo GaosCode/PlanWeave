@@ -111,6 +111,7 @@ describe("shared-mode package write gate", () => {
       })
     );
 
+    act(() => result.current.handleTitleChange("T-ALPHA", "Shared title", "Alpha task"));
     await act(async () => {
       await result.current.handleTitleSave("T-ALPHA");
     });

@@ -150,7 +150,11 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
 
 export type ProjectGraphEditRecovery =
   | { command: ProjectGraphCommand }
-  | { command: CanvasGraphEditCommand; canvasWorkspace: ProjectWorkspace }
+  | {
+      command: CanvasGraphEditCommand;
+      canvasWorkspace: ProjectWorkspace;
+      retrySourceTaskTitle?: string;
+    }
   | { history: true }
   | { observeCanvas: true };
 

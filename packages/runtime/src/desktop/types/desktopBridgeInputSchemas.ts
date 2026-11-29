@@ -71,3 +71,7 @@ export const desktopPromptSaveOptionsSchema = z
   .strict();
 
 export type DesktopPromptSaveOptionsInput = z.infer<typeof desktopPromptSaveOptionsSchema>;
+
+export const desktopTaskTitleSaveOptionsSchema = z.object({ baseTitle: z.string() }).strict();
+
+export type DesktopTaskTitleSaveOptions = z.infer<typeof desktopTaskTitleSaveOptionsSchema>;

@@ -24,6 +24,7 @@ import type { ProjectDoctorReport } from "../../types.js";
 import type {
   DesktopProjectDoctorRepairConfirmation,
   DesktopProjectReference,
+  DesktopTaskTitleSaveOptions,
   DesktopWatchRegistration
 } from "./desktopBridgeInputSchemas.js";
 import type { ProjectPromptPolicy } from "../../projectPromptPolicy.js";
@@ -418,7 +419,8 @@ export type DesktopBridgeApi = {
   updateTaskTitle(
     ref: DesktopCanvasReference,
     taskId: string,
-    title: string
+    title: string,
+    options?: DesktopTaskTitleSaveOptions
   ): Promise<DesktopGraphEditResult>;
   updateTaskPrompt(
     ref: DesktopCanvasReference,

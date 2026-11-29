@@ -83,7 +83,7 @@ export type GraphEditResult = {
   /** Present for versioned PlanGraph command results. */
   graphVersion?: string;
   /** Authoritative receipt retained even when Desktop post-commit work fails. */
-  committed?: { graphVersion: string };
+  committed?: { graphVersion: string; taskTitle?: string };
   affectedTasks: string[];
   diagnostics: ValidationIssue[];
   graph?: CompiledExecutionGraph;

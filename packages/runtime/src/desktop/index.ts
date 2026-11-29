@@ -71,13 +71,15 @@ export {
   desktopProjectDoctorRepairConfirmationSchema,
   desktopRegisteredProjectIdSchema,
   desktopProjectReferenceSchema,
-  desktopPromptSaveOptionsSchema
+  desktopPromptSaveOptionsSchema,
+  desktopTaskTitleSaveOptionsSchema
 } from "./types/desktopBridgeInputSchemas.js";
 export type {
   DesktopCanvasReferenceInput,
   DesktopProjectDoctorRepairConfirmationInput,
   DesktopProjectReferenceInput,
-  DesktopPromptSaveOptionsInput
+  DesktopPromptSaveOptionsInput,
+  DesktopTaskTitleSaveOptions
 } from "./types/desktopBridgeInputSchemas.js";
 export { checkDesktopProjectDoctor, repairDesktopProjectDoctor } from "./projectDoctorApi.js";
 export {
