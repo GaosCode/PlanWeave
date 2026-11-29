@@ -3,7 +3,6 @@ import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWork
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
-import { buildPlanPackageTaskTitleRestoreMutation } from "../graph/fieldEditMutation.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
 import { preparePromptReferenceSideEffects } from "../graph/promptRemoval.js";
 import { assertCurrentProjectWorkspace } from "../project.js";
@@ -13,9 +12,11 @@ import { dirname } from "node:path";
 import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
 import {
+  canvasFieldEditRef,
+  isCanvasFieldEditCommand,
   isCanvasGraphEditCommand,
   isCanvasGraphEditPair,
-  isCanvasTaskTitleEditCommand,
+  restoreCanvasFieldEdit,
   verifiedCanvasEditInverse
 } from "./canvasGraphEdit.js";
 import {
@@ -529,12 +530,8 @@ async function executePlanGraphCommandLocked(
   let mutation: ReturnType<PlanGraphCommandHandler["mutation"]>;
   try {
     mutation =
-      canvasReplay?.direction === "undo" && isCanvasTaskTitleEditCommand(options.command)
-        ? buildPlanPackageTaskTitleRestoreMutation(
-            loaded.manifest,
-            options.command.taskId,
-            options.command.fields.title
-          )
+      canvasReplay?.direction === "undo" && isCanvasFieldEditCommand(options.command)
+        ? restoreCanvasFieldEdit(loaded.manifest, options.command)
         : handler.mutation(loaded, options.command);
     if (!isDiagnostic(mutation) && options.command.type === "updateReviewPipeline") {
       mutation = await prepareReviewPipelineMutation(
@@ -668,8 +665,8 @@ async function executePlanGraphCommandLocked(
             return diagnostic(
               "history_inverse_mismatch",
               "The recorded edit and its inverse would not reproduce the original and changed canvas versions.",
-              editRecovery.command.type === "updateTaskFields"
-                ? editRecovery.command.taskId
+              isCanvasFieldEditCommand(editRecovery.command)
+                ? canvasFieldEditRef(editRecovery.command)
                 : "edges"
             );
           }
@@ -804,7 +801,7 @@ function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPlanGraphC
 }
 
 function usesCanvasReplayDuringProjectHistoryCleanup(command: PlanGraphCommand): boolean {
-  return command.type === "reconnectTaskDependency" || isCanvasTaskTitleEditCommand(command);
+  return command.type === "reconnectTaskDependency" || isCanvasFieldEditCommand(command);
 }
 
 async function applyHistoryCommand(

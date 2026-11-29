@@ -133,20 +133,23 @@ export async function runCanvasInFreshProcess(
   action: "edit",
   command: PlanGraphCommand
 ): Promise<unknown>;
-export async function runCanvasInFreshProcess(root: string, action: "redo"): Promise<unknown>;
 export async function runCanvasInFreshProcess(
   root: string,
-  action: "edit" | "redo",
+  action: "undo" | "redo"
+): Promise<unknown>;
+export async function runCanvasInFreshProcess(
+  root: string,
+  action: "edit" | "undo" | "redo",
   command?: PlanGraphCommand
 ): Promise<unknown> {
   const script = `
-    const { executePlanGraphCommand, redoPlanGraphCommand } = await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
+    const { executePlanGraphCommand, undoPlanGraphCommand, redoPlanGraphCommand } = await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
     const { resolveProjectCanvasWorkspace } = await import(${JSON.stringify(new URL("../projectGraph/index.ts", import.meta.url).href)});
     const [root, action, command] = process.argv.slice(1);
     const projectRoot = await resolveProjectCanvasWorkspace(root, "default");
     const result = action === "edit"
       ? await executePlanGraphCommand({ projectRoot, command: JSON.parse(command) })
-      : await redoPlanGraphCommand({ projectRoot });
+      : await (action === "undo" ? undoPlanGraphCommand : redoPlanGraphCommand)({ projectRoot });
     process.stdout.write(JSON.stringify(result));
   `;
   const { stdout } = await runInFreshProcess(

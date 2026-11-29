@@ -1,6 +1,6 @@
 import { parseBlockRef } from "./compileTaskGraph.js";
 import { userRequiredCapabilitiesSchema } from "@planweave-ai/agent-host-protocol/browser";
-import { manifestNodeSchema } from "../schema/manifest.js";
+import { manifestBlockSchema, manifestNodeSchema } from "../schema/manifest.js";
 import {
   buildPlanPackageManifestChangeMutation,
   writePromptSideEffects,
@@ -236,24 +236,24 @@ export function buildPlanPackageTaskFieldEditMutation(
   return taskFieldEditMutation(manifest, input);
 }
 
-export function buildPlanPackageTaskTitleRestoreMutation(
+export function buildPlanPackageTaskFieldRestoreMutation(
   manifest: PlanPackageManifest,
   taskId: string,
-  title: string
+  fields: Pick<PlanPackageTaskFieldEditInput, "title" | "acceptance">
 ): PlanPackageTaskFieldEditMutation {
-  return taskFieldEditMutation(manifest, { taskId, title }, true);
+  return taskFieldEditMutation(manifest, { taskId, ...fields }, true);
 }
 
 function taskFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageTaskFieldEditInput,
-  restoreTitle = false
+  restoreFields = false
 ): PlanPackageTaskFieldEditMutation {
   const task = requireTask(manifest, input.taskId);
   const updatedFields: string[] = [];
   let nextTask: ManifestTaskNode = task;
   if (input.title !== undefined) {
-    const title = restoreTitle
+    const title = restoreFields
       ? manifestNodeSchema.shape.title.parse(input.title)
       : nonEmpty(input.title, "title");
     nextTask = { ...nextTask, title };
@@ -272,7 +272,10 @@ function taskFieldEditMutation(
     updatedFields.push("executor");
   }
   if (input.acceptance !== undefined) {
-    nextTask = { ...nextTask, acceptance: nonEmptyStringArray(input.acceptance, "acceptance") };
+    const acceptance = restoreFields
+      ? manifestNodeSchema.shape.acceptance.parse(input.acceptance)
+      : nonEmptyStringArray(input.acceptance, "acceptance");
+    nextTask = { ...nextTask, acceptance };
     updatedFields.push("acceptance");
   }
   if (updatedFields.length === 0) {
@@ -292,6 +295,22 @@ export function buildPlanPackageBlockFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageBlockFieldEditInput
 ): PlanPackageBlockFieldEditMutation {
+  return blockFieldEditMutation(manifest, input);
+}
+
+export function buildPlanPackageBlockTitleRestoreMutation(
+  manifest: PlanPackageManifest,
+  blockRef: string,
+  title: string
+): PlanPackageBlockFieldEditMutation {
+  return blockFieldEditMutation(manifest, { blockRef, title }, true);
+}
+
+function blockFieldEditMutation(
+  manifest: PlanPackageManifest,
+  input: PlanPackageBlockFieldEditInput,
+  restoreTitle = false
+): PlanPackageBlockFieldEditMutation {
   const { taskId, blockId } = parseBlockRef(input.blockRef);
   const task = requireTask(manifest, taskId);
   const block = task.blocks.find((item) => item.id === blockId);
@@ -303,7 +322,10 @@ export function buildPlanPackageBlockFieldEditMutation(
   const updatedFields: string[] = [];
   let nextBlock: ManifestBlock = block;
   if (input.title !== undefined) {
-    nextBlock = { ...nextBlock, title: nonEmpty(input.title, "title") };
+    const title = restoreTitle
+      ? manifestBlockSchema.parse({ ...block, title: input.title }).title
+      : nonEmpty(input.title, "title");
+    nextBlock = { ...nextBlock, title };
     updatedFields.push("title");
   }
   if (input.promptMarkdown !== undefined) {

@@ -110,13 +110,13 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
     }
 
     const reopened = await resolveProjectCanvasWorkspace(root, "default");
-    const edit = (acceptance?: string[]) =>
+    const edit = (promptMarkdown?: string) =>
       executePlanGraphCommand({
         projectRoot: reopened,
         command: {
           type: "updateTaskFields",
           taskId: "T-001",
-          fields: { title: "Edited title", acceptance }
+          fields: { title: "Edited title", promptMarkdown }
         }
       });
     if (intermediate === "legacy no-op") {
@@ -143,17 +143,16 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
       }
       expect(await readFile(reopened.manifestFile)).toEqual(manifest);
     } else if (intermediate === "failed append") {
-      const acceptance = ["Confirm the edited task"];
+      const prompt = "# Confirm the edited task\n";
       const db = await openDatabase(indexPath);
       try {
         db.exec(`CREATE TRIGGER interrupted_history_append BEFORE INSERT ON operation_log
           BEGIN SELECT RAISE(ABORT, 'interrupted history append'); END`);
-        await expect(edit(acceptance)).rejects.toThrow("interrupted history append");
-        const { manifest } = await loadPlanGraphPackage(reopened);
-        expect(manifest.nodes.find(({ id }) => id === "T-001")).toMatchObject({
-          title: "Edited title",
-          acceptance
-        });
+        await expect(edit(prompt)).rejects.toThrow("interrupted history append");
+        const { manifest, promptMarkdownByPath } = await loadPlanGraphPackage(reopened);
+        const task = manifest.nodes.find(({ id }) => id === "T-001");
+        expect(task?.title).toBe("Edited title");
+        expect(task && promptMarkdownByPath.get(task.prompt)).toBe(prompt);
         expect(db.prepare("SELECT 1 FROM pending_project_graph_edit").get()).toBeUndefined();
       } finally {
         db.exec("DROP TRIGGER interrupted_history_append");

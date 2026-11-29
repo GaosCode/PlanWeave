@@ -6,6 +6,7 @@ import type {
   AddTaskDependencyCommand,
   ReconnectTaskDependencyCommand,
   RemoveTaskDependencyCommand,
+  UpdateBlockFieldsCommand,
   UpdateTaskFieldsCommand
 } from "./commands.js";
 import type { PlanGraph } from "./domain/types.js";
@@ -99,9 +100,11 @@ export type CanvasDependencyReplayCommand =
   | RemoveTaskDependencyCommand
   | ReconnectTaskDependencyCommand;
 
-export type CanvasTaskTitleEditCommand = UpdateTaskFieldsCommand & { fields: { title: string } };
+export type CanvasFieldEditCommand = (UpdateTaskFieldsCommand | UpdateBlockFieldsCommand) & {
+  fields: { title: string };
+};
 
-export type CanvasGraphEditCommand = CanvasDependencyReplayCommand | CanvasTaskTitleEditCommand;
+export type CanvasGraphEditCommand = CanvasDependencyReplayCommand | CanvasFieldEditCommand;
 
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }
