@@ -248,21 +248,24 @@ describe("notification scope producers", () => {
   it("carries task draft conflict origin to notifications even when another canvas is active", async () => {
     vi.stubGlobal("planweave", createDesktopBridgeMock());
     vi.resetModules();
-    const { useTaskPromptDrafts } = await import("../renderer/hooks/useTaskPromptDrafts");
+    const { usePromptDrafts } = await import("../renderer/hooks/usePromptDrafts");
     const hook = renderHook(
-      ({ currentGraph }) =>
-        useTaskPromptDrafts({
+      ({ currentGraph, selectedProject, canvasId }) =>
+        usePromptDrafts({
+          graphReadSequence: 1,
           graph: currentGraph,
-          selectedProject: project,
-          selectedCanvasId: "A",
+          selectedProject,
+          selectedCanvasId: canvasId,
           refreshGraph: async () => {},
           setError: vi.fn(),
           workspaceCanvas: null
         }),
-      { initialProps: { currentGraph: graph } }
+      { initialProps: { currentGraph: graph, selectedProject: project, canvasId: "A" } }
     );
     act(() => hook.result.current.handlePromptChange("T-ALPHA", "local draft"));
     hook.rerender({
+      selectedProject: project,
+      canvasId: "A",
       currentGraph: {
         ...graph,
         tasks: graph.tasks.map((task) => ({ ...task, promptMarkdown: "remote changed" }))
@@ -270,19 +273,24 @@ describe("notification scope producers", () => {
     });
     const conflict = hook.result.current.promptConflicts[0];
     expect(conflict).toMatchObject({ projectRoot: project.rootPath, canvasId: "A" });
+    const otherProject = { ...project, projectId: "other", rootPath: "/projects/other" };
+    hook.rerender({ currentGraph: graph, selectedProject: otherProject, canvasId: "B" });
+    expect(hook.result.current.promptConflicts).toEqual([]);
     const args = controllerArgs();
     const notifications = renderHook(
-      ({ canvasId }) =>
+      ({ canvasId, projectRoot }) =>
         useNotificationController({
           ...args,
           autoRunState: null,
           promptConflicts: [conflict],
-          navigationContext: { projectRoot: project.rootPath, canvasId }
+          graphScope: { projectRoot, canvasId },
+          navigationContext: { projectRoot, canvasId }
         }),
-      { initialProps: { canvasId: "A" } }
+      { initialProps: { canvasId: "A", projectRoot: project.rootPath } }
     );
     const originalId = notifications.result.current.notificationItems[0].id;
-    notifications.rerender({ canvasId: "B" });
+    expect(originalId).toContain(JSON.stringify([project.rootPath, "A", "T-ALPHA"]));
+    notifications.rerender({ canvasId: "B", projectRoot: otherProject.rootPath });
     expect(notifications.result.current.notificationItems[0].id).toBe(originalId);
   });
 });

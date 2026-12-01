@@ -239,22 +239,6 @@ vi.mock("../../renderer/hooks/useGraphDeleteActions", () => ({
     handleDeleteTaskNode: stubs.asyncCall
   })
 }));
-vi.mock("../../renderer/hooks/usePromptDrafts", () => ({
-  usePromptDrafts: () => ({
-    applyLocalPromptConflicts: stubs.asyncCall,
-    handlePromptChange: stubs.sync,
-    handlePromptSave: stubs.asyncCall,
-    handleTitleChange: stubs.sync,
-    handleTitleSave: stubs.asyncCall,
-    keepLocalPromptConflicts: stubs.sync,
-    promptDrafts: stableSurface.emptyMap,
-    promptConflicts: [],
-    reloadPromptConflicts: stubs.asyncCall,
-    saveStates: stableSurface.emptyMap,
-    titleDrafts: stableSurface.emptyMap,
-    titleSaveErrors: stableSurface.emptyMap
-  })
-}));
 vi.mock("../../renderer/hooks/useSharedResourceHighlight", () => ({
   useSharedResourceHighlight: () => ({
     activeResource: null,

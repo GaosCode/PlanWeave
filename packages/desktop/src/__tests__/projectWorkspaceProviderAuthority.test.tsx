@@ -31,6 +31,78 @@ installProviderHarness();
 
 registerProjectWorkspaceCommentCountTests();
 
+it("publishes each task prompt conflict to the card and its originating canvas notification", async () => {
+  const task = graph.tasks[0]!;
+  const detail = (markdown: string) => ({
+    ...task,
+    promptMarkdown: markdown,
+    graphVersion: markdown,
+    promptHash: markdown
+  });
+  const conflict = {
+    ok: false,
+    diagnostics: [{ code: "graph_version_conflict", message: "Peer changed the prompt" }]
+  };
+  const update = vi
+    .fn()
+    .mockResolvedValueOnce(conflict)
+    .mockResolvedValueOnce(conflict)
+    .mockResolvedValue({ ok: true, diagnostics: [] });
+  bridges.desktop.target.updateTaskPrompt = update;
+  bridges.desktop.target.getTaskDetail = vi
+    .fn()
+    .mockResolvedValueOnce(detail("First peer body"))
+    .mockResolvedValueOnce(detail("Next peer body"))
+    .mockResolvedValue(detail("Draft"));
+  bridges.desktop.target.getGraphViewModel = vi.fn().mockResolvedValue({
+    ...graph,
+    graphVersion: "Draft",
+    tasks: [detail("Draft"), ...graph.tasks.slice(1)]
+  });
+  let current!: ProjectWorkspaceValue;
+  render(
+    <ProviderHarness
+      initialSettings={{ ...workspaceSettings(), lastOpenedWorkspaceLocator: null }}
+      onSettings={vi.fn()}
+      onValue={(value) => {
+        current = value;
+      }}
+      showGraph
+    />
+  );
+  await act(async () => {
+    await current.shell.loadProject(project, "canvas-main");
+  });
+  const input = await screen.findByRole("textbox", { name: `${task.taskId} prompt` });
+  const notifications = () =>
+    current.notifications.notificationItems.filter((item) => item.kind === "promptConflict");
+  expect(notifications()).toHaveLength(0);
+  fireEvent.change(input, { target: { value: "Draft" } });
+  await act(async () => fireEvent.blur(input));
+  expect(await screen.findByText("First peer body")).toBeTruthy();
+  const [message] = notifications();
+  expect(message?.id).toContain(JSON.stringify([project.rootPath, "canvas-main", task.taskId]));
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" }));
+  await act(async () => {
+    confirm();
+  });
+  expect(await screen.findByText("Next peer body")).toBeTruthy();
+  expect(screen.queryByText("First peer body")).toBeNull();
+  expect(notifications().map((item) => item.id)).toEqual([message.id]);
+  await act(async () => {
+    confirm();
+  });
+  await waitFor(() => expect(screen.queryByText("Prompt not saved")).toBeNull());
+  expect(notifications()).toHaveLength(0);
+  expect((input as HTMLTextAreaElement).value).toBe("Draft");
+  expect(update).toHaveBeenCalledTimes(3);
+  expect(update.mock.calls.map((call) => call[3].basePromptHash)).toEqual([
+    task.promptHash,
+    "First peer body",
+    "Next peer body"
+  ]);
+});
+
 describe("ProjectWorkspaceProvider comment recovery", () => {
   it.each([
     { from: 1, to: 0, scenario: "first refresh" },
