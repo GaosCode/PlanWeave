@@ -113,8 +113,10 @@ export function graphNodes(
   commentUi: GraphCommentUiState | null = null,
   runtimeAvailability: CollaborationRuntimeAvailabilityView = { kind: "not_applicable" },
   layoutNodes: readonly TaskLayoutNode[] = [],
-  onTitleRetry?: TaskNodeData["onTitleRetry"]
+  onTitleRetry?: TaskNodeData["onTitleRetry"],
+  promptConflicts?: ReadonlyArray<NonNullable<TaskNodeData["promptConflict"]>>
 ): AppFlowNode[] {
+  const conflicts = new Map(promptConflicts?.map((conflict) => [conflict.taskId, conflict]));
   const layoutByNode = new Map(layout?.nodes.map((node) => [node.nodeId, node]) ?? []);
   const defaultPositions = defaultTaskNodePositions(graph, layoutNodes);
   const resourceGroups = graph.sharedResourceGroups;
@@ -155,6 +157,7 @@ export function graphNodes(
         task,
         titleDraft: titleDrafts[task.taskId] ?? task.title,
         titleSaveError: titleSaveErrors[task.taskId],
+        promptConflict: conflicts.get(task.taskId),
         promptDraft: promptDrafts[task.taskId] ?? task.promptMarkdown,
         saveState: saveStates[task.taskId] ?? "idle",
         agentEndpoints: applyAgentEndpointRequirements(agentEndpoints, requiredCapabilities),

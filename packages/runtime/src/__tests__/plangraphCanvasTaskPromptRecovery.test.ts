@@ -3,8 +3,14 @@ import { link, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { createTestWorkspace } from "./promptTestHelpers.js";
 import { writeJsonFile } from "../json.js";
-import { getTaskDetail, updateTaskPrompt } from "../desktop/index.js";
+import {
+  getTaskDetail,
+  updateTaskPrompt,
+  updateTaskTitle,
+  updateTaskFields
+} from "../desktop/index.js";
 import {
   createSqlitePlanGraphStore,
   executePlanGraphCommand,
@@ -17,6 +23,87 @@ import {
   removeFirst,
   runCanvasInFreshProcess
 } from "./canvasDependencyHistoryTestHelpers.js";
+
+async function taskEditState(
+  workspace: Awaited<ReturnType<typeof createTestWorkspace>>["init"]["workspace"],
+  store: Awaited<ReturnType<typeof createSqlitePlanGraphStore>>
+) {
+  const db = await openDatabase(store.indexPath, { readOnly: true });
+  try {
+    return {
+      manifest: await readFile(workspace.manifestFile),
+      prompt: await readFile(join(workspace.packageDir, "nodes/T-001/prompt.md")),
+      rows: db.prepare("SELECT * FROM operation_log ORDER BY id").all(),
+      undo: await store.log.latestUndoable(),
+      redo: await store.log.latestRedoable()
+    };
+  } finally {
+    db.close();
+  }
+}
+
+it.each([
+  "current",
+  "omitted"
+])("checks the supplied prompt hash when the graph version is %s", async (graphBase) => {
+  const { root, init } = await createTestWorkspace();
+  const first = await getTaskDetail(root, "T-001");
+  expect((await updateTaskPrompt(root, "T-001", "Peer prompt")).ok).toBe(true);
+  const peer = await getTaskDetail(root, "T-001");
+  expect(peer.promptHash).toBeTruthy();
+  expect(first.promptHash).toBeTruthy();
+  expect(peer.promptHash).not.toBe(first.promptHash);
+  const store = await createSqlitePlanGraphStore({ projectRoot: init.workspace });
+  const before = await taskEditState(init.workspace, store);
+  const graph = graphBase === "current" ? { baseGraphVersion: peer.graphVersion } : {};
+  const fields = { title: "My combined title", promptMarkdown: "My combined prompt" };
+  expect(
+    await updateTaskFields(root, "T-001", fields, { ...graph, basePromptHash: first.promptHash })
+  ).toMatchObject({
+    ok: false,
+    diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+  });
+  expect(await taskEditState(init.workspace, store)).toEqual(before);
+  expect(
+    (await updateTaskFields(root, "T-001", fields, { ...graph, basePromptHash: peer.promptHash }))
+      .ok
+  ).toBe(true);
+  expect(await getTaskDetail(root, "T-001")).toMatchObject(fields);
+  const after = await taskEditState(init.workspace, store);
+  expect(after.rows).toHaveLength(before.rows.length + 1);
+  expect(after.undo?.id).not.toBe(before.undo?.id);
+  expect(after.redo).toEqual(before.redo);
+});
+
+it("guards every field of a combined prompt edit before changing files or history", async () => {
+  const { root, init } = await createTestWorkspace();
+  const base = await getTaskDetail(root, "T-001");
+  expect((await updateTaskTitle(root, "T-001", "Peer title")).ok).toBe(true);
+  const store = await createSqlitePlanGraphStore({ projectRoot: init.workspace });
+  const state = () => taskEditState(init.workspace, store);
+  const before = await state();
+  const fields = { title: "My title", promptMarkdown: "My prompt" };
+  const options = { baseGraphVersion: base.graphVersion, basePromptHash: base.promptHash };
+  expect(await updateTaskFields(root, "T-001", fields, options)).toMatchObject({
+    ok: false,
+    diagnostics: [expect.objectContaining({ code: "graph_version_conflict" })]
+  });
+  expect(await state()).toEqual(before);
+  expect(
+    (await updateTaskFields(root, "T-001", { promptMarkdown: "Prompt only" }, options)).ok
+  ).toBe(true);
+  const latest = await getTaskDetail(root, "T-001");
+  expect(latest.title).toBe("Peer title");
+  expect(
+    (
+      await updateTaskFields(root, "T-001", fields, {
+        baseGraphVersion: latest.graphVersion,
+        basePromptHash: latest.promptHash
+      })
+    ).ok
+  ).toBe(true);
+  expect(await getTaskDetail(root, "T-001")).toMatchObject(fields);
+});
 
 const nextText = "# 新正文\r\n\t内容  \r\n\r\n";
 

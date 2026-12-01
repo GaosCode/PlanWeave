@@ -243,6 +243,8 @@ export const enCatalog = {
   selectedBlock: "Block Detail",
   selectedTask: "Task Detail",
   savePrompt: "Save Prompt",
+  taskPromptNotSaved: "Prompt not saved",
+  currentSavedPrompt: "Currently saved Prompt",
   taskTitleNotSaved: "Title not saved",
   taskPromptConflict:
     "The Task prompt changed outside this editor. Copy your draft, then reload the page and merge your changes before saving.",

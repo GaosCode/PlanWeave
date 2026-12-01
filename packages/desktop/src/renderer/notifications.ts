@@ -157,8 +157,13 @@ export function buildNotificationItems({
   }
   if (settings.notifications.fileSyncConflict) {
     for (const conflict of promptConflicts) {
+      const scope =
+        conflict.projectRoot === null
+          ? graphScope
+          : { projectRoot: conflict.projectRoot, canvasId: conflict.canvasId };
+      if (!scope) continue;
       notificationItems.push({
-        id: notificationIdentity("prompt-conflict", conflict, conflict.taskId),
+        id: notificationIdentity("prompt-conflict", scope, conflict.taskId),
         title: `${t("fileSyncConflict")} · ${conflict.title}`,
         detail: conflict.taskId,
         tone: "destructive",

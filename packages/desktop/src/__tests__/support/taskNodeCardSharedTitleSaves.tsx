@@ -119,6 +119,11 @@ async function renderSharedCard(withLocalProject: boolean, firstReply?: Promise<
     if (!task) return null;
     const data = nodeData({
       task,
+      promptDraft: drafts.promptDrafts[task.taskId] ?? task.promptMarkdown,
+      saveState: drafts.saveStates[task.taskId] ?? "idle",
+      promptConflict: drafts.promptConflicts.find((item) => item.taskId === task.taskId),
+      onPromptChange: drafts.handlePromptChange,
+      onPromptSave: drafts.handlePromptSave,
       titleDraft: drafts.titleDrafts[task.taskId] ?? task.title,
       titleSaveError: drafts.titleSaveErrors[task.taskId],
       onTitleChange: drafts.handleTitleChange,
@@ -148,7 +153,35 @@ async function renderSharedCard(withLocalProject: boolean, firstReply?: Promise<
     await act(async () => observer?.({ type: "workspace.canvas.projection", projection: peer }));
     return peer;
   };
-  return { input, initial, readProjection, savePeerTitle, submit, titleOf, refreshGraph };
+  async function savePeerPrompt(markdown = "Peer body", notify = true) {
+    const peer = await service.submit(
+      actor("editor"),
+      submitBody(
+        `peer-prompt-${repository.head(scope).revision}`,
+        repository.head(scope).revision,
+        {
+          kind: "update_task_prompt",
+          taskId: "T-001",
+          promptMarkdown: markdown
+        }
+      )
+    );
+    expect(peer.type).toBe("canvas.command.accepted");
+    if (notify)
+      await act(async () =>
+        observer?.({ type: "workspace.canvas.projection", projection: readProjection() })
+      );
+  }
+  return {
+    input,
+    initial,
+    readProjection,
+    savePeerPrompt,
+    savePeerTitle,
+    submit,
+    titleOf,
+    refreshGraph
+  };
 }
 
 it.each([
@@ -233,4 +266,61 @@ it.each([
     expect(titleOf(head)).toBe("Final self save");
     expect(input).not.toHaveAttribute("aria-invalid");
   }
+});
+
+it.each([
+  false,
+  true
+])("saves a remote-only card prompt against its edit baseline (peer=%s)", async (peer) => {
+  const h = await renderSharedCard(false);
+  const input = screen.getByRole("textbox", { name: "T-001 prompt" });
+  const server = () => h.readProjection().replica;
+  const body = () => server().content.tasks.find((t) => t.taskId === "T-001")!.promptMarkdown;
+  fireEvent.focus(input);
+  await act(async () => fireEvent.blur(input));
+  expect(h.submit).toHaveBeenCalledTimes(0);
+  fireEvent.change(input, { target: { value: "My body" } });
+  if (peer) await h.savePeerPrompt();
+  const expectedBase = server().contentDigest;
+  await act(async () => fireEvent.blur(input));
+  if (peer) {
+    expect(input).toHaveValue("My body");
+    expect(screen.getByText("Prompt not saved")).toBeVisible();
+    expect(body()).toBe("Peer body");
+    expect(server().revision).toBe(1);
+    expect(screen.getByText("Peer body")).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" })));
+  }
+  expect(body()).toBe("My body");
+  expect(server().revision).toBe(peer ? 2 : 1);
+  expect(screen.queryByText("Prompt not saved")).toBeNull();
+  expect(h.submit).toHaveBeenCalledTimes(1);
+  expect(h.submit.mock.calls[0][0].intent).toMatchObject({
+    kind: "update_task_prompt",
+    baseContentDigest: expectedBase
+  });
+});
+
+it("keeps the draft when a peer saves again after the shared conflict was presented", async () => {
+  const h = await renderSharedCard(false);
+  const prompt = screen.getByRole("textbox", { name: "T-001 prompt" });
+  fireEvent.change(prompt, { target: { value: "Draft" } });
+  await h.savePeerPrompt("Peer one", false);
+  await act(async () => fireEvent.blur(prompt));
+  expect(h.submit.mock.calls[0][0].intent).toMatchObject({
+    baseContentDigest: h.initial.replica.contentDigest
+  });
+  expect(await screen.findByText("Peer one")).toBeVisible();
+  const first = h.readProjection();
+  await h.savePeerPrompt("Peer two", false);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" })));
+  expect(h.submit.mock.calls[1][0].intent).toMatchObject({
+    baseContentDigest: first.replica.contentDigest
+  });
+  expect(await screen.findByText("Peer two")).toBeVisible();
+  expect(prompt).toHaveValue("Draft");
+  expect(h.readProjection().replica.revision).toBe(2);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" })));
+  expect(screen.queryByText("Prompt not saved")).toBeNull();
+  expect(h.readProjection().replica.revision).toBe(3);
 });

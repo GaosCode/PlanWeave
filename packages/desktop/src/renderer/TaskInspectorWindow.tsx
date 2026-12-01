@@ -265,23 +265,16 @@ function TaskInspectorSession({
   const saveSelectedTaskPrompt = useCallback(
     async (promptMarkdown: string, base: DesktopPromptSaveOptions) => {
       try {
-        const mode = await runDurablePackageWrite({
-          workspaceCanvas,
-          intent: { kind: "update_task_prompt", taskId, promptMarkdown },
-          onError: setError,
-          localWrite: async () => {
-            if (!bridge) throw new Error(t("bridgeUnavailable"));
-            const result = await bridge.updateTaskPrompt(canvas, taskId, promptMarkdown, base);
-            if (!result.ok)
-              throw new Error(
-                result.diagnostics.map((diagnostic) => diagnostic.message).join("\n")
-              );
-          }
-        });
-        if (mode === "failed" || mode === "retired") return;
-        return await loadTask();
+        if (!bridge) throw new Error(t("bridgeUnavailable"));
+        const result = await bridge.updateTaskPrompt(canvas, taskId, promptMarkdown, base);
+        if (!result.ok)
+          throw new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
+        const current = await loadTask();
+        return { saved: current?.promptMarkdown === promptMarkdown, current };
       } catch (caught) {
+        const current = await loadTask();
         setError(caught instanceof Error ? caught.message : String(caught));
+        return { saved: false, current };
       }
     },
     [canvas, loadTask, t, taskId]

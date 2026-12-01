@@ -194,6 +194,8 @@ const labels: TaskNodeLabels = {
   runBlock: "Run block",
   runTask: "Run task",
   savePrompt: "Save prompt",
+  currentSavedPrompt: "Currently saved Prompt",
+  promptNotSaved: "Prompt not saved",
   selectedBlock: "Selected block",
   selectedTask: "Selected task",
   sourcePrompt: "Source prompt",

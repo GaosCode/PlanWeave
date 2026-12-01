@@ -9,7 +9,8 @@ import type {
 } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
-import { project } from "./helpers/desktopProjectFixtures";
+import { collaborationRemoteCanvasReplicaProjectionSchema } from "../shared/canvasReplicaIpc";
+import { layout, project } from "./helpers/desktopProjectFixtures";
 import { graph } from "./helpers/graphFixtures";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
@@ -445,6 +446,34 @@ describe("desktop renderer hook interfaces", () => {
       .fn()
       .mockReturnValueOnce(submitted.promise)
       .mockResolvedValue({ status: "completed", ok: true, error: null, staleConflict: null });
+    const replica = (markdown: string, version: string, digest: string) => {
+      const source = promptGraph(markdown, version);
+      return collaborationRemoteCanvasReplicaProjectionSchema.parse({
+        bindingKind: "remote",
+        authorityId: "owner",
+        workspaceId: "workspace",
+        projectId: "project",
+        canvasId: "canvas-main",
+        canEdit: true,
+        revision: 1,
+        optimisticOperationIds: [],
+        rejections: [],
+        contentDigest: digest.repeat(64),
+        content: {
+          projectTitle: graph.projectTitle,
+          graphVersion: version,
+          packageFingerprint: `pkg-${digest.repeat(64)}`,
+          tasks: source.tasks,
+          edges: [],
+          sharedResourceGroups: [],
+          diagnostics: [],
+          layout: { ...layout, projectId: "project" },
+          blockDependenciesByRef: {},
+          taskOpenFeedbackCountByTaskId: {},
+          blockPromptMarkdownByRef: {}
+        }
+      });
+    };
     const workspaceCanvas: WorkspaceCanvasCommandsResult = {
       sessionAuthority: {},
       layout: null,
@@ -457,7 +486,7 @@ describe("desktop renderer hook interfaces", () => {
         lastStaleConflict: null,
         busy: false
       },
-      projection: null,
+      projection: replica("# Alpha", "before", "a"),
       projectionStatus: null,
       initialRuntimeAvailability: null,
       offline: false,
@@ -467,6 +496,7 @@ describe("desktop renderer hook interfaces", () => {
     const hook = await promptHarness({}, workspaceCanvas);
     act(() => hook.result.current.handlePromptChange("T-ALPHA", "first"));
     if (mode === "force") {
+      workspaceCanvas.projection = replica("external", "external", "b");
       act(() =>
         hook.rerender({ ...hook.initialProps, currentGraph: promptGraph("external", "external") })
       );
@@ -489,6 +519,7 @@ describe("desktop renderer hook interfaces", () => {
       await vi.advanceTimersByTimeAsync(1600);
     });
     expect(submit).toHaveBeenCalledTimes(1);
+    workspaceCanvas.projection = replica("first", "first", "c");
     act(() => hook.rerender({ ...hook.initialProps, currentGraph: promptGraph("first", "first") }));
     expect(hook.result.current.promptConflicts).toEqual([]);
     await act(async () => {
@@ -496,7 +527,12 @@ describe("desktop renderer hook interfaces", () => {
     });
     expect(submit).toHaveBeenCalledTimes(2);
     expect(submit).toHaveBeenLastCalledWith({
-      intent: { kind: "update_task_prompt", taskId: "T-ALPHA", promptMarkdown: "second" }
+      intent: {
+        kind: "update_task_prompt",
+        taskId: "T-ALPHA",
+        promptMarkdown: "second",
+        baseContentDigest: "c".repeat(64)
+      }
     });
     act(() =>
       hook.rerender({ ...hook.initialProps, currentGraph: promptGraph("second", "second") })

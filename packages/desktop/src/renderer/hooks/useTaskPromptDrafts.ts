@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DesktopGraphViewModel, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
 import { runDurablePackageWrite } from "../collaboration/packageWriteAdapter";
@@ -6,7 +6,7 @@ import type { TaskNodeData } from "../types";
 import type { WorkspaceCanvasCommandsResult } from "./useWorkspaceCanvasCommands";
 
 export type PromptConflictRef = {
-  projectRoot: string;
+  projectRoot: string | null;
   canvasId: string | null;
   taskId: string;
   title: string;
@@ -14,7 +14,12 @@ export type PromptConflictRef = {
   remote: string;
 };
 
-type PromptBase = { graphVersion?: string; promptHash?: string; markdown: string };
+type PromptBase = {
+  graphVersion?: string;
+  promptHash?: string;
+  contentDigest?: string;
+  markdown: string;
+};
 type PromptWrite = {
   revision: number;
   markdown: string;
@@ -22,6 +27,7 @@ type PromptWrite = {
   confirmed: boolean;
   settled: boolean;
   observedBase?: PromptBase;
+  acceptedContentDigest?: string;
   conflictRevision?: number;
   promise?: Promise<void>;
 };
@@ -36,11 +42,12 @@ type PromptDraft = {
   saveState: TaskNodeData["saveState"];
   conflict?: PromptConflictRef;
   conflictRevision: number;
+  conflictBase?: PromptBase;
   inFlight?: PromptWrite;
 };
 type PromptScope = {
-  id: string;
-  projectRoot: string;
+  id: string | object;
+  projectRoot: string | null;
   canvasId: string | null;
   tasks: Map<string, PromptDraft>;
   graph: DesktopGraphViewModel;
@@ -62,7 +69,9 @@ function completeWrite(draft: PromptDraft, write: PromptWrite) {
     (write.conflictRevision === undefined || draft.conflictRevision !== write.conflictRevision);
   if (!write.observedBase && !newConflict) return;
   if (write.observedBase) {
-    draft.base = write.observedBase;
+    draft.base = write.acceptedContentDigest
+      ? { ...write.observedBase, contentDigest: write.acceptedContentDigest }
+      : write.observedBase;
     if (write.conflictRevision !== undefined && draft.conflictRevision === write.conflictRevision) {
       draft.conflict = undefined;
     }
@@ -75,13 +84,28 @@ function completeWrite(draft: PromptDraft, write: PromptWrite) {
       : "idle";
 }
 
+function setConflict(scope: PromptScope, draft: PromptDraft, remote: PromptBase) {
+  draft.conflictRevision += 1;
+  draft.conflictBase = remote;
+  draft.conflict = {
+    projectRoot: scope.projectRoot,
+    canvasId: scope.canvasId,
+    taskId: draft.taskId,
+    title: draft.title,
+    draft: draft.draft,
+    remote: remote.markdown
+  };
+  draft.saveState = "error";
+}
+
 export function useTaskPromptDrafts({
   graph,
   refreshGraph,
   selectedCanvasId,
   selectedProject,
   setError,
-  workspaceCanvas
+  workspaceCanvas,
+  promptScopeId
 }: {
   graph: DesktopGraphViewModel | null;
   refreshGraph: () => Promise<void>;
@@ -89,13 +113,14 @@ export function useTaskPromptDrafts({
   selectedProject: DesktopProjectSummary | null;
   setError: (message: string | null) => void;
   workspaceCanvas: WorkspaceCanvasCommandsResult | null;
+  promptScopeId: string | object | null;
 }) {
-  const promptScopeId = selectedProject
-    ? JSON.stringify([selectedProject.projectId, selectedProject.rootPath, selectedCanvasId])
-    : null;
+  const projection = workspaceCanvas?.enabled ? workspaceCanvas.projection : null;
+  const projectRoot = workspaceCanvas?.enabled ? null : (selectedProject?.rootPath ?? null);
+  const canvasId = projection?.canvasId ?? selectedCanvasId;
   const scopeRef = useRef<PromptScope | null>(null);
   const workspaceCanvasRef = useRef(workspaceCanvas);
-  useEffect(() => {
+  useLayoutEffect(() => {
     workspaceCanvasRef.current = workspaceCanvas;
   }, [workspaceCanvas]);
   const [snapshot, setSnapshot] = useState<PromptSnapshot>({
@@ -112,10 +137,17 @@ export function useTaskPromptDrafts({
     });
   }, []);
 
-  useEffect(() => {
-    if (!graph || !selectedProject || !promptScopeId) {
+  useLayoutEffect(() => {
+    if (!graph || !promptScopeId) {
       scopeRef.current = null;
       publish();
+      return;
+    }
+    if (projection?.optimisticOperationIds.length) {
+      if (scopeRef.current?.id !== promptScopeId) {
+        scopeRef.current = null;
+        publish();
+      }
       return;
     }
     const id = promptScopeId;
@@ -123,8 +155,8 @@ export function useTaskPromptDrafts({
     if (!scope || scope.id !== id) {
       scope = {
         id,
-        projectRoot: selectedProject.rootPath,
-        canvasId: selectedCanvasId,
+        projectRoot,
+        canvasId,
         tasks: new Map(),
         graph
       };
@@ -139,6 +171,7 @@ export function useTaskPromptDrafts({
     }
     for (const task of graph.tasks) {
       const remote: PromptBase = {
+        contentDigest: projection?.contentDigest,
         graphVersion: graph.graphVersion,
         promptHash: task.promptHash,
         markdown: task.promptMarkdown
@@ -167,8 +200,15 @@ export function useTaskPromptDrafts({
         write.observedBase = remote;
         draft.base = remote;
         completeWrite(draft, write);
+      } else if (draft.conflict && !write && draft.conflictBase) {
+        if (
+          !samePrompt(draft.conflictBase, remote) ||
+          draft.conflictBase.contentDigest !== remote.contentDigest
+        )
+          setConflict(scope, draft, remote);
       } else if (samePrompt(draft.base, remote)) {
-        draft.base = remote;
+        if (!draft.composing && draft.draft === draft.base.markdown && !draft.conflict)
+          draft.base = remote;
       } else if (
         draft.draft === draft.base.markdown &&
         !write &&
@@ -182,21 +222,12 @@ export function useTaskPromptDrafts({
         draft.base = remote;
         draft.saveState = "idle";
       } else {
-        draft.conflictRevision += 1;
-        draft.conflict = {
-          projectRoot: scope.projectRoot,
-          canvasId: scope.canvasId,
-          taskId: task.taskId,
-          title: task.title,
-          draft: draft.draft,
-          remote: remote.markdown
-        };
-        draft.saveState = "error";
+        setConflict(scope, draft, remote);
         if (write?.settled) draft.inFlight = undefined;
       }
     }
     publish();
-  }, [graph, promptScopeId, publish, selectedCanvasId, selectedProject]);
+  }, [graph, promptScopeId, publish, canvasId, projectRoot, projection]);
 
   useEffect(
     () => () => {
@@ -212,21 +243,37 @@ export function useTaskPromptDrafts({
       const draft = scope?.tasks.get(taskId);
       const composing = options?.isComposing === true;
       if (!draft || (draft.draft === value && draft.composing === composing)) return;
+      if (
+        !draft.conflict &&
+        !draft.inFlight &&
+        !draft.composing &&
+        draft.draft === draft.base.markdown
+      ) {
+        const confirmed = workspaceCanvasRef.current?.projection;
+        const task = confirmed?.content.tasks.find((task) => task.taskId === taskId);
+        if (
+          confirmed &&
+          !confirmed.optimisticOperationIds.length &&
+          task?.promptMarkdown === draft.base.markdown
+        )
+          draft.base = { ...draft.base, contentDigest: confirmed.contentDigest };
+      }
       if (draft.draft !== value) draft.revision += 1;
       draft.draft = value;
       draft.composing = composing;
       if (draft.conflict) draft.conflict = { ...draft.conflict, draft: value };
-      draft.saveState = draft.inFlight ? "saving" : "idle";
+      draft.saveState = draft.inFlight ? "saving" : draft.conflict ? "error" : "idle";
       publish();
     },
     [promptScopeId, publish]
   );
 
   const savePrompt = useCallback(
-    async (taskId: string, force = false): Promise<void> => {
+    async (taskId: string, confirmation?: PromptConflictRef): Promise<void> => {
       const scope = scopeRef.current;
       const draft = scope?.tasks.get(taskId);
-      if (!scope || !draft || !selectedProject || draft.composing) return;
+      if (!scope || scope.id !== promptScopeId || !draft || draft.composing) return;
+      const force = Boolean(confirmation);
       if (draft.inFlight) {
         await draft.inFlight.promise;
         if (
@@ -237,6 +284,7 @@ export function useTaskPromptDrafts({
         )
           return;
       }
+      if (confirmation && draft.conflict !== confirmation) return;
       if (
         !force &&
         (draft.conflict || (draft.draft === draft.base.markdown && draft.saveState !== "error"))
@@ -245,7 +293,7 @@ export function useTaskPromptDrafts({
       const write: PromptWrite = {
         revision: draft.revision,
         markdown: draft.draft,
-        previousBase: draft.base,
+        previousBase: (confirmation && draft.conflictBase) || draft.base,
         confirmed: false,
         settled: false,
         conflictRevision: force ? draft.conflictRevision : undefined
@@ -254,28 +302,33 @@ export function useTaskPromptDrafts({
       draft.saveState = "saving";
       publish();
       const isCurrent = () => scopeRef.current === scope && scope.tasks.get(taskId) === draft;
-      const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
+      const canvasRef = selectedProject
+        ? desktopCanvasReference(selectedProject, selectedCanvasId)
+        : null;
       write.promise = (async () => {
         try {
+          if (workspaceCanvas?.enabled && !write.previousBase.contentDigest)
+            throw new Error("This prompt has no confirmed Workspace content version.");
           const mode = await runDurablePackageWrite({
             workspaceCanvas,
-            intent: { kind: "update_task_prompt", taskId, promptMarkdown: write.markdown },
+            intent: {
+              kind: "update_task_prompt",
+              taskId,
+              promptMarkdown: write.markdown,
+              baseContentDigest: write.previousBase.contentDigest
+            },
             onError: (message) => {
               throw new Error(message ?? "Task prompt write failed");
             },
+            onSharedSaved: (_confirmed, acceptedDigest) => {
+              write.acceptedContentDigest = acceptedDigest;
+            },
             localWrite: async () => {
-              if (!bridge) throw new Error("Desktop bridge is unavailable");
-              const result = await bridge.updateTaskPrompt(
-                canvasRef,
-                taskId,
-                write.markdown,
-                force
-                  ? undefined
-                  : {
-                      baseGraphVersion: write.previousBase.graphVersion,
-                      basePromptHash: write.previousBase.promptHash
-                    }
-              );
+              if (!bridge || !canvasRef) throw new Error("Desktop bridge is unavailable");
+              const result = await bridge.updateTaskPrompt(canvasRef, taskId, write.markdown, {
+                baseGraphVersion: write.previousBase.graphVersion,
+                basePromptHash: write.previousBase.promptHash
+              });
               if (!result.ok) {
                 if (
                   isCurrent() &&
@@ -283,17 +336,14 @@ export function useTaskPromptDrafts({
                     (diagnostic) => diagnostic.code === "graph_version_conflict"
                   )
                 ) {
+                  const previousConflict = draft.conflictRevision;
                   const remote = await bridge.getTaskDetail(canvasRef, taskId);
-                  if (isCurrent()) {
-                    draft.conflictRevision += 1;
-                    draft.conflict = {
-                      projectRoot: scope.projectRoot,
-                      canvasId: scope.canvasId,
-                      taskId,
-                      title: draft.title,
-                      draft: draft.draft,
-                      remote: remote.promptMarkdown
-                    };
+                  if (isCurrent() && previousConflict === draft.conflictRevision) {
+                    setConflict(scope, draft, {
+                      graphVersion: remote.graphVersion,
+                      promptHash: remote.promptHash,
+                      markdown: remote.promptMarkdown
+                    });
                   }
                 }
                 throw new Error(
@@ -312,19 +362,15 @@ export function useTaskPromptDrafts({
           }
           if (mode === "failed") throw new Error("Task prompt write failed");
           if (mode === "local") {
-            if (!bridge) throw new Error("Desktop bridge is unavailable");
+            if (!bridge || !canvasRef) throw new Error("Desktop bridge is unavailable");
             const remote = await bridge.getTaskDetail(canvasRef, taskId);
             if (!isCurrent()) return;
             if (remote.promptMarkdown !== write.markdown) {
-              draft.conflictRevision += 1;
-              draft.conflict = {
-                projectRoot: scope.projectRoot,
-                canvasId: scope.canvasId,
-                taskId,
-                title: draft.title,
-                draft: draft.draft,
-                remote: remote.promptMarkdown
-              };
+              setConflict(scope, draft, {
+                graphVersion: remote.graphVersion,
+                promptHash: remote.promptHash,
+                markdown: remote.promptMarkdown
+              });
               throw new Error("Task prompt changed before the saved version could be confirmed");
             }
             write.observedBase = {
@@ -335,7 +381,7 @@ export function useTaskPromptDrafts({
             draft.base = write.observedBase;
           }
           write.confirmed = true;
-          await refreshGraph();
+          if (mode === "local") await refreshGraph();
           if (!isCurrent()) return;
           write.settled = true;
           completeWrite(draft, write);
@@ -343,21 +389,43 @@ export function useTaskPromptDrafts({
         } catch (caught) {
           if (!isCurrent()) return;
           draft.inFlight = undefined;
+          const confirmed = workspaceCanvasRef.current?.enabled
+            ? workspaceCanvasRef.current.projection
+            : null;
+          if (confirmed && !confirmed.optimisticOperationIds.length) {
+            const task = confirmed.content.tasks.find((task) => task.taskId === taskId);
+            if (task)
+              setConflict(scope, draft, {
+                graphVersion: confirmed.content.graphVersion,
+                promptHash: task.promptHash,
+                markdown: task.promptMarkdown,
+                contentDigest: confirmed.contentDigest
+              });
+          }
           draft.saveState = draft.conflict || draft.revision === write.revision ? "error" : "idle";
-          setError(caught instanceof Error ? caught.message : String(caught));
+          if (!confirmed || !draft.conflict)
+            setError(caught instanceof Error ? caught.message : String(caught));
           publish();
         }
       })();
       await write.promise;
     },
-    [publish, refreshGraph, selectedCanvasId, selectedProject, setError, workspaceCanvas]
+    [
+      promptScopeId,
+      publish,
+      refreshGraph,
+      selectedCanvasId,
+      selectedProject,
+      setError,
+      workspaceCanvas
+    ]
   );
 
-  const handlePromptSave = useCallback((taskId: string) => savePrompt(taskId), [savePrompt]);
+  const handlePromptSave = savePrompt;
 
   const reloadPromptConflicts = useCallback(async () => {
     const scope = scopeRef.current;
-    if (!scope || !selectedProject) return;
+    if (!scope || (!selectedProject && !workspaceCanvasRef.current?.enabled)) return;
     const shared = Boolean(workspaceCanvasRef.current?.enabled);
     const authorityId = workspaceCanvasRef.current?.projection?.authorityId;
     const isCurrent = () =>
@@ -373,7 +441,10 @@ export function useTaskPromptDrafts({
         if (draft.inFlight)
           throw new Error("Task prompt is still awaiting authoritative confirmation");
       }
-      await refreshGraph();
+      if (shared && !selectedProject) {
+        if (!(await workspaceCanvasRef.current?.reconnect()))
+          throw new Error("Shared canvas reconnect failed");
+      } else await refreshGraph();
       if (!isCurrent()) return;
       const replacements: Array<{ draft: PromptDraft; revision: number; base: PromptBase }> = [];
       for (const target of targets) {
@@ -383,25 +454,23 @@ export function useTaskPromptDrafts({
           const projection = workspaceCanvasRef.current?.projection;
           if (!projection) throw new Error("Shared canvas projection is unavailable");
           if (authorityId && authorityId !== projection.authorityId) return;
-          const projectId =
-            "bindingKind" in projection ? projection.projectId : projection.localProjectId;
-          const canvasId =
-            "bindingKind" in projection ? projection.canvasId : projection.localCanvasId;
           if (
-            projectId !== selectedProject.projectId ||
-            canvasId !== (selectedCanvasId ?? "default")
-          ) {
+            "bindingKind" in projection
+              ? projection.canvasId !== scope.canvasId
+              : projection.localProjectId !== selectedProject?.projectId ||
+                projection.localCanvasId !== (selectedCanvasId ?? "default")
+          )
             throw new Error("Shared canvas projection does not match the selected canvas");
-          }
           const task = projection.content.tasks.find((task) => task.taskId === target.draft.taskId);
           if (!task) throw new Error("Task is missing from the shared canvas projection");
           base = {
+            contentDigest: projection.contentDigest,
             graphVersion: projection.content.graphVersion,
             promptHash: task.promptHash,
             markdown: task.promptMarkdown
           };
         } else {
-          if (!bridge) throw new Error("Desktop bridge is unavailable");
+          if (!bridge || !selectedProject) throw new Error("Desktop bridge is unavailable");
           const task = await bridge.getTaskDetail(
             desktopCanvasReference(selectedProject, selectedCanvasId),
             target.draft.taskId
@@ -447,7 +516,7 @@ export function useTaskPromptDrafts({
     for (const draft of scope.tasks.values()) {
       if (scopeRef.current !== scope) return;
       if (draft.conflict) {
-        await savePrompt(draft.taskId, true);
+        await savePrompt(draft.taskId, draft.conflict);
         if (draft.conflict || draft.saveState === "error") return;
       }
     }
@@ -455,7 +524,7 @@ export function useTaskPromptDrafts({
 
   useEffect(() => {
     const scope = scopeRef.current;
-    if (!scope || !selectedProject || (!bridge && !workspaceCanvas?.enabled)) return;
+    if (!scope || ((!selectedProject || !bridge) && !workspaceCanvas?.enabled)) return;
     const dirtyTaskIds = Object.keys(snapshot.promptDrafts).filter((taskId) => {
       const draft = scope.tasks.get(taskId);
       return (

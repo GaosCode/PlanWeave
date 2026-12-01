@@ -297,7 +297,7 @@ export function TaskInspector({
                 key={selectedTask.taskId}
                 task={selectedTask}
                 save={saveSelectedTaskPrompt}
-                label={t("taskPrompt")}
+                t={t}
               />
             </section>
             <WorkItemCollaborationPanel

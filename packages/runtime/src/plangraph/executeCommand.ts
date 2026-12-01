@@ -216,16 +216,32 @@ function validateBaseVersion(
   loaded: LoadedPlanGraphPackage,
   command: PlanGraphCommand
 ): PlanGraphCommandDiagnostic | null {
-  if (!command.baseGraphVersion || command.baseGraphVersion === loaded.graph.graphVersion) {
+  const promptTarget = commandPromptTarget(command);
+  const basePromptHash = commandBasePromptHash(command);
+  if (
+    promptTarget &&
+    basePromptHash !== undefined &&
+    basePromptHash !== commandPromptHash(loaded, command)
+  ) {
+    return diagnostic(
+      "graph_version_conflict",
+      "Prompt content no longer matches the supplied base prompt hash.",
+      promptTarget
+    );
+  }
+  if (
+    command.baseGraphVersion === undefined ||
+    command.baseGraphVersion === loaded.graph.graphVersion
+  ) {
     return null;
   }
-  const promptTarget = commandPromptTarget(command);
-  if (promptTarget) {
-    const currentPromptHash = commandPromptHash(loaded, command);
-    const basePromptHash = commandBasePromptHash(command);
-    if (basePromptHash && currentPromptHash === basePromptHash) {
-      return null;
-    }
+  const writesOtherFields =
+    (command.type === "updateTaskFields" || command.type === "updateBlockFields") &&
+    Object.entries(command.fields).some(
+      ([key, value]) => value !== undefined && key !== "promptMarkdown" && key !== "basePromptHash"
+    );
+  if (promptTarget && !writesOtherFields) {
+    if (basePromptHash !== undefined) return null;
     return diagnostic(
       "graph_version_conflict",
       "Prompt changed after the command base graph version; refusing to overwrite newer prompt content.",

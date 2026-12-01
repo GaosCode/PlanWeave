@@ -36,6 +36,7 @@ import {
 import { commentActionLabel } from "../collaboration/commentViewModels";
 import { AgentEndpointSelect } from "../collaboration/AgentEndpointSelect";
 import { isUnassignedAgentEndpointSelectionId } from "../collaboration/agentEndpointPreferences";
+import { PromptSaveConflict } from "../components/PromptSaveConflict";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { TaskFlowNode } from "../types";
@@ -62,6 +63,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
     titleDraft,
     titleSaveError,
     promptDraft,
+    promptConflict,
     saveState,
     agentEndpoints,
     agentEndpointFleetCatalogError = null,
@@ -363,7 +365,17 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
                 }}
                 onKeyDown={handlePromptKeyDown}
               />
-              <div className="text-xs text-text-faint">{saveState}</div>
+              {saveState === "error" ? (
+                <PromptSaveConflict
+                  remote={promptConflict?.remote}
+                  notSaved={labels.promptNotSaved}
+                  currentPrompt={labels.currentSavedPrompt}
+                  savePrompt={labels.savePrompt}
+                  onConfirm={() => onPromptSave(task.taskId, promptConflict)}
+                />
+              ) : (
+                <div className="text-xs text-text-faint">{saveState}</div>
+              )}
             </div>
             <div className="flex min-h-0 flex-col gap-1">
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">

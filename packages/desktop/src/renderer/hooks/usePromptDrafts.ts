@@ -43,7 +43,8 @@ export function usePromptDrafts({
     selectedCanvasId,
     selectedProject,
     setError,
-    workspaceCanvas
+    workspaceCanvas,
+    promptScopeId: workspaceCanvas?.enabled ? sharedTitleScope : localTitleScope
   });
 
   const canvas = useMemo(

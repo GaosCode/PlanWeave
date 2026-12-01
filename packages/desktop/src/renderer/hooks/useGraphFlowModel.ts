@@ -36,6 +36,7 @@ type GraphFlowSource = {
 
 type GraphFlowDrafts = {
   promptDrafts: Record<string, string>;
+  promptConflicts?: ReadonlyArray<NonNullable<TaskNodeData["promptConflict"]>>;
   saveStates: Record<string, TaskNodeData["saveState"]>;
   titleDrafts: Record<string, string>;
   titleSaveErrors: Record<string, string>;
@@ -101,7 +102,7 @@ export function useGraphFlowModel({
     commentUi,
     runtimeAvailability
   } = source;
-  const { promptDrafts, saveStates, titleDrafts, titleSaveErrors } = drafts;
+  const { promptConflicts, promptDrafts, saveStates, titleDrafts, titleSaveErrors } = drafts;
   const activeResource = resourceUi?.activeResource ?? null;
   const transitionEpochByResource = resourceUi?.transitionEpochByResource;
   const onResourceHover = resourceUi?.onResourceHover;
@@ -184,7 +185,8 @@ export function useGraphFlowModel({
         commentUi ?? null,
         runtimeAvailability,
         currentNodes,
-        handleTitleRetry
+        handleTitleRetry,
+        promptConflicts
       );
       const currentById = new Map(currentNodes.map((node) => [node.id, node]));
       return nextNodes.map((node) => {
@@ -223,6 +225,7 @@ export function useGraphFlowModel({
     handleTitleSave,
     handleTitleRetry,
     layout,
+    promptConflicts,
     promptDrafts,
     saveSelectedBlockPrompt,
     saveSelectedBlockTitle,

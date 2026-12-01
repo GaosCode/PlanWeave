@@ -860,6 +860,7 @@ export function ProjectWorkspaceProvider({
       saveSelectedBlockTitle
     },
     drafts: {
+      promptConflicts,
       promptDrafts,
       saveStates,
       titleDrafts,

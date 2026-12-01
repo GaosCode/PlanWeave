@@ -17,6 +17,8 @@ export function taskNodeLabels(t: ReturnType<typeof createTranslator>): TaskNode
     noBlockRecords: t("noBlockRecords"),
     openRecord: t("openRecord"),
     savePrompt: t("savePrompt"),
+    currentSavedPrompt: t("currentSavedPrompt"),
+    promptNotSaved: t("taskPromptNotSaved"),
     selectedBlock: t("selectedBlock"),
     selectedTask: t("selectedTask"),
     sourcePrompt: t("sourcePrompt"),

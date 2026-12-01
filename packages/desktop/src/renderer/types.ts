@@ -1,3 +1,4 @@
+import type { PromptConflictRef } from "./hooks/useTaskPromptDrafts";
 import type { Node } from "@xyflow/react";
 import type {
   DesktopAutoRunScope,
@@ -47,6 +48,8 @@ export type TaskNodeLabels = {
   noBlockRecords: string;
   openRecord: string;
   savePrompt: string;
+  promptNotSaved: string;
+  currentSavedPrompt: string;
   selectedBlock: string;
   selectedTask: string;
   sourcePrompt: string;
@@ -86,6 +89,7 @@ export type TaskNodeData = {
   titleDraft: string;
   titleSaveError?: string;
   promptDraft: string;
+  promptConflict?: PromptConflictRef;
   saveState: "idle" | "saving" | "saved" | "error";
   agentEndpoints: AvailableAgentEndpoint[];
   agentEndpointFleetCatalogError: string | null;
@@ -116,7 +120,7 @@ export type TaskNodeData = {
   onTitleRetry?: (taskId: string) => void;
   onAgentEndpointChange: (taskId: string, endpointId: string) => void;
   onPromptChange: (taskId: string, value: string, options?: { isComposing: boolean }) => void;
-  onPromptSave: (taskId: string) => void;
+  onPromptSave: (taskId: string, confirmation?: PromptConflictRef) => void;
   onPromptHistoryRedo: () => Promise<void>;
   onPromptHistoryUndo: () => Promise<void>;
   onBlockSelect: (ref: string) => void;

@@ -601,6 +601,37 @@ describe("independent inspector title editing", () => {
     };
   }
 
+  it("retains the inspector prompt until the user confirms a retry against the displayed version", async () => {
+    const { getTaskDetail, updateTaskPrompt } = await mountTitleEditor();
+    const prompt = screen.getByDisplayValue(initialTask.promptMarkdown);
+    fireEvent.change(prompt, { target: { value: "First draft" } });
+    const peer = {
+      ...initialTask,
+      promptMarkdown: "Peer body",
+      graphVersion: "peer-version",
+      promptHash: "peer-hash"
+    };
+    getTaskDetail.mockResolvedValue(peer);
+    updateTaskPrompt.mockResolvedValueOnce({
+      ok: false,
+      diagnostics: [{ code: "graph_version_conflict", message: "Changed" }]
+    });
+    await act(async () => fireEvent.blur(prompt));
+    expect(await screen.findByText("Prompt not saved")).toBeTruthy();
+    expect(screen.getByText("Peer body")).toBeTruthy();
+    fireEvent.change(prompt, { target: { value: "Revised draft" } });
+    await act(async () => fireEvent.blur(prompt));
+    expect(updateTaskPrompt).toHaveBeenCalledTimes(1);
+    getTaskDetail.mockResolvedValue({ ...peer, promptMarkdown: "Revised draft" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" })));
+    expect(updateTaskPrompt).toHaveBeenLastCalledWith(canvas, initialTask.taskId, "Revised draft", {
+      baseGraphVersion: peer.graphVersion,
+      basePromptHash: peer.promptHash
+    });
+    expect(screen.queryByText("Prompt not saved")).toBeNull();
+    expect(screen.getByDisplayValue("Revised draft")).toBe(prompt);
+  });
+
   it("makes no title write when focus leaves an unchanged field after a peer save", async () => {
     const { input, getTaskDetail, updateTaskTitle } = await mountTitleEditor();
     fireEvent.focus(input);

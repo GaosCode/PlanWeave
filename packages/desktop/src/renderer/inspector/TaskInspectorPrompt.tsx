@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopPromptSaveOptions, DesktopTaskDetail } from "@planweave-ai/runtime";
 import { Textarea } from "@/components/ui/textarea";
 
+import { PromptSaveConflict } from "../components/PromptSaveConflict";
+import type { createTranslator } from "../i18n";
+
 export type SaveInspectorPrompt = (
   markdown: string,
   base: DesktopPromptSaveOptions
-) => Promise<DesktopTaskDetail | undefined>;
+) => Promise<{ saved: boolean; current?: DesktopTaskDetail }>;
 
 type PromptDraft = {
   markdown: string;
@@ -13,56 +16,76 @@ type PromptDraft = {
 };
 
 export function TaskInspectorPrompt({
-  label,
+  t,
   save,
   task
 }: {
-  label: string;
+  t: ReturnType<typeof createTranslator>;
   save: SaveInspectorPrompt;
   task: DesktopTaskDetail;
 }) {
   const [draft, setDraft] = useState<PromptDraft | null>(null);
+  const [failure, setFailure] = useState<{ current?: DesktopTaskDetail } | null>(null);
   const attempted = useRef<PromptDraft | null>(null);
   const writing = useRef(false);
-  const submit = useCallback(async () => {
-    if (!draft || writing.current || attempted.current === draft) return;
-    attempted.current = draft;
-    writing.current = true;
-    try {
-      const result = await save(draft.markdown, {
-        baseGraphVersion: draft.base.graphVersion,
-        basePromptHash: draft.base.promptHash
-      });
-      setDraft((current) => {
-        if (!current) return null;
-        if (current === draft) return result ? null : current;
-        const base = result?.promptMarkdown === draft.markdown ? result : current.base;
-        return { ...current, base };
-      });
-    } finally {
-      writing.current = false;
-    }
-  }, [draft, save]);
+  const submit = useCallback(
+    async (confirm = false) => {
+      if (!draft || writing.current || (!confirm && (failure || attempted.current === draft)))
+        return;
+      attempted.current = draft;
+      writing.current = true;
+      try {
+        const base = (confirm && failure?.current) || draft.base;
+        const result = await save(draft.markdown, {
+          baseGraphVersion: base.graphVersion,
+          basePromptHash: base.promptHash
+        });
+        if (!result.saved || !result.current) {
+          setFailure({ current: result.current });
+          return;
+        }
+        setFailure(null);
+        const saved = result.current;
+        setDraft((current) => (!current || current === draft ? null : { ...current, base: saved }));
+      } finally {
+        writing.current = false;
+      }
+    },
+    [draft, failure, save]
+  );
 
   useEffect(() => {
-    if (!draft || attempted.current === draft) return;
+    if (!draft || failure || attempted.current === draft) return;
     const timer = window.setTimeout(() => void submit(), 700);
     return () => window.clearTimeout(timer);
-  }, [draft, submit]);
+  }, [draft, failure, submit]);
 
   return (
-    <Textarea
-      aria-label={label}
-      className="min-h-56 resize-y"
-      value={draft?.markdown ?? task.promptMarkdown}
-      onBlur={() => void submit()}
-      onChange={(event) => {
-        const markdown = event.target.value;
-        setDraft((current) => {
-          const base = current?.base ?? task;
-          return !writing.current && markdown === task.promptMarkdown ? null : { markdown, base };
-        });
-      }}
-    />
+    <>
+      <Textarea
+        aria-label={t("taskPrompt")}
+        className="min-h-56 resize-y"
+        value={draft?.markdown ?? task.promptMarkdown}
+        onBlur={() => void submit()}
+        onChange={(event) => {
+          const markdown = event.target.value;
+          setDraft((current) => {
+            const base = current?.base ?? task;
+            return !failure && !writing.current && markdown === task.promptMarkdown
+              ? null
+              : { markdown, base };
+          });
+        }}
+      />
+      {failure && (
+        <PromptSaveConflict
+          remote={failure.current?.promptMarkdown}
+          notSaved={t("taskPromptNotSaved")}
+          currentPrompt={t("currentSavedPrompt")}
+          savePrompt={t("savePrompt")}
+          onConfirm={() => void submit(true)}
+        />
+      )}
+    </>
   );
 }
