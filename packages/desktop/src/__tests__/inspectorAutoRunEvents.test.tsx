@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
   AutoRunExplanation,
@@ -556,5 +557,204 @@ describe("inspector auto-run event refresh", () => {
         ...Array.from({ length: 50 }, (_value, offset) => `T-ALPHA#B-001::RUN-${offset + 70}`)
       ]
     });
+  });
+});
+
+describe("independent inspector title editing", () => {
+  const canvas = { projectRoot: "/tmp/demo", canvasId: "canvas-main" };
+  const peerTitle = "Saved from canvas";
+
+  async function mountTitleEditor() {
+    const getTaskDetail = vi.fn().mockResolvedValue(initialTask);
+    const updateTaskTitle = vi.fn().mockResolvedValue({
+      ok: true,
+      committed: { taskTitle: "Inspector draft" },
+      diagnostics: []
+    });
+    const updateTaskPrompt = vi.fn().mockResolvedValue({ ok: true, diagnostics: [] });
+    const bridge = createDesktopBridgeMock({
+      getGraphViewModel: vi.fn().mockResolvedValue(graph),
+      getTaskDetail,
+      updateTaskPrompt,
+      updateTaskTitle
+    });
+    const navigate = (taskId: string) => {
+      window.history.replaceState(
+        {},
+        "",
+        `/?${new URLSearchParams({ ...canvas, taskId, language: "en" })}`
+      );
+    };
+    navigate(initialTask.taskId);
+    vi.stubGlobal("planweave", bridge);
+    vi.resetModules();
+    const { TaskInspectorWindow } = await import("../renderer/TaskInspectorWindow");
+    const view = render(<TaskInspectorWindow />);
+    const input = await screen.findByDisplayValue(initialTask.title);
+    return {
+      input,
+      getTaskDetail,
+      updateTaskPrompt,
+      updateTaskTitle,
+      navigate,
+      rerender: () => view.rerender(<TaskInspectorWindow />)
+    };
+  }
+
+  it("makes no title write when focus leaves an unchanged field after a peer save", async () => {
+    const { input, getTaskDetail, updateTaskTitle } = await mountTitleEditor();
+    fireEvent.focus(input);
+    getTaskDetail.mockResolvedValue({ ...initialTask, title: peerTitle });
+    await act(async () => fireEvent.blur(input));
+    expect(updateTaskTitle).not.toHaveBeenCalled();
+  });
+
+  it("saves an uncontested title once and displays the committed spelling", async () => {
+    const { input, getTaskDetail, updateTaskTitle } = await mountTitleEditor();
+    fireEvent.change(input, { target: { value: "  Inspector draft  " } });
+    getTaskDetail.mockResolvedValue({ ...initialTask, title: "Inspector draft" });
+    await act(async () => fireEvent.blur(input));
+    expect(updateTaskTitle).toHaveBeenCalledExactlyOnceWith(
+      canvas,
+      initialTask.taskId,
+      "  Inspector draft  ",
+      { baseTitle: initialTask.title }
+    );
+    expect(await screen.findByDisplayValue("Inspector draft")).toBe(input);
+    expect(screen.queryByText("Title not saved")).toBeNull();
+    await act(async () => fireEvent.blur(input));
+    expect(updateTaskTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it("submits against the displayed title and retains a conflicting draft until explicit retry", async () => {
+    const { input, getTaskDetail, updateTaskTitle } = await mountTitleEditor();
+    fireEvent.change(input, { target: { value: "Inspector draft" } });
+    getTaskDetail.mockResolvedValue({ ...initialTask, title: peerTitle });
+    updateTaskTitle.mockResolvedValueOnce({
+      ok: false,
+      diagnostics: [{ code: "graph_version_conflict", message: "Title changed" }]
+    });
+    await act(async () => fireEvent.blur(input));
+    expect(updateTaskTitle).toHaveBeenCalledExactlyOnceWith(
+      canvas,
+      initialTask.taskId,
+      "Inspector draft",
+      { baseTitle: initialTask.title }
+    );
+    expect(screen.getByRole("alert").textContent).toBe("Title not saved");
+    expect(screen.getByDisplayValue("Inspector draft")).toBe(input);
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(updateTaskTitle).toHaveBeenCalledTimes(1);
+    updateTaskTitle.mockImplementationOnce(async () => {
+      getTaskDetail.mockResolvedValue({ ...initialTask, title: "Inspector draft" });
+      return { ok: true, committed: { taskTitle: "Inspector draft" }, diagnostics: [] };
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    expect(updateTaskTitle).toHaveBeenCalledTimes(2);
+    expect(updateTaskTitle).toHaveBeenLastCalledWith(
+      canvas,
+      initialTask.taskId,
+      "Inspector draft",
+      { baseTitle: peerTitle }
+    );
+    await waitFor(() => expect(screen.queryByText("Title not saved")).toBeNull());
+    expect(screen.getByDisplayValue("Inspector draft")).toBe(input);
+  });
+
+  it("uses one fresh conditional write when a focused revised draft is explicitly saved", async () => {
+    const { input, getTaskDetail, updateTaskTitle } = await mountTitleEditor();
+    const user = userEvent.setup();
+    await user.click(input);
+    fireEvent.change(input, { target: { value: "First draft" } });
+    getTaskDetail.mockResolvedValue({ ...initialTask, title: peerTitle });
+    updateTaskTitle.mockResolvedValueOnce({
+      ok: false,
+      diagnostics: [{ message: "Title changed" }]
+    });
+    await user.tab();
+    const save = await screen.findByRole("button", { name: "Save" });
+    await user.click(input);
+    fireEvent.change(input, { target: { value: "Inspector revised" } });
+    const pending = deferred<{ ok: boolean; diagnostics: never[] }>();
+    updateTaskTitle.mockReturnValueOnce(pending.promise);
+    await user.click(save);
+    await waitFor(() => expect(updateTaskTitle).toHaveBeenCalledTimes(2));
+    expect(updateTaskTitle).toHaveBeenLastCalledWith(
+      canvas,
+      initialTask.taskId,
+      "Inspector revised",
+      { baseTitle: peerTitle }
+    );
+    await user.click(save);
+    expect(updateTaskTitle).toHaveBeenCalledTimes(2);
+    getTaskDetail.mockResolvedValue({ ...initialTask, title: "Inspector revised" });
+    await act(async () => pending.resolve({ ok: true, diagnostics: [] }));
+    expect(screen.queryByText("Title not saved")).toBeNull();
+    expect(screen.getByDisplayValue("Inspector revised")).toBe(input);
+  });
+
+  it.each([
+    "clean",
+    "dirty peer change",
+    "dirty title only"
+  ])("preserves the actual Prompt editing base across title readback: %s", async (scenario) => {
+    const { input, getTaskDetail, updateTaskPrompt } = await mountTitleEditor();
+    const prompt = screen.getByDisplayValue(initialTask.promptMarkdown);
+    const dirty = scenario !== "clean";
+    const changed = scenario !== "dirty title only";
+    const peer = {
+      ...initialTask,
+      title: "New title",
+      graphVersion: "graph-with-title",
+      ...(changed ? { promptMarkdown: "Peer prompt", promptHash: "peer-hash" } : {})
+    };
+    fireEvent.change(input, { target: { value: peer.title } });
+    if (dirty) fireEvent.change(prompt, { target: { value: "Inspector note" } });
+    getTaskDetail.mockResolvedValue(peer);
+    await act(async () => fireEvent.blur(input));
+    expect(screen.getByDisplayValue(dirty ? "Inspector note" : peer.promptMarkdown)).toBe(prompt);
+    expect(updateTaskPrompt).not.toHaveBeenCalled();
+    const markdown = dirty ? "Inspector note" : `${peer.promptMarkdown} and note`;
+    if (!dirty) fireEvent.change(prompt, { target: { value: markdown } });
+    const base = dirty ? initialTask : peer;
+    if (dirty && changed)
+      updateTaskPrompt.mockResolvedValueOnce({
+        ok: false,
+        diagnostics: [{ message: "Prompt changed elsewhere" }]
+      });
+    else getTaskDetail.mockResolvedValue({ ...peer, promptMarkdown: markdown });
+    await act(async () => fireEvent.blur(prompt));
+    expect(updateTaskPrompt).toHaveBeenCalledExactlyOnceWith(canvas, initialTask.taskId, markdown, {
+      baseGraphVersion: base.graphVersion,
+      basePromptHash: base.promptHash
+    });
+    expect(screen.getByDisplayValue(markdown)).toBe(prompt);
+    if (dirty && changed) expect(screen.getByText("Prompt changed elsewhere")).toBeTruthy();
+  });
+
+  it.each([
+    true,
+    false
+  ])("retires a pending title result after navigation (success=%s)", async (ok) => {
+    const { input, getTaskDetail, updateTaskTitle, navigate, rerender } = await mountTitleEditor();
+    const response = deferred<{ ok: boolean; diagnostics: { message: string }[] }>();
+    updateTaskTitle.mockReturnValueOnce(response.promise);
+    fireEvent.change(input, { target: { value: "Inspector draft" } });
+    fireEvent.blur(input);
+    expect(updateTaskTitle).toHaveBeenCalledTimes(1);
+    getTaskDetail.mockResolvedValue({ ...initialTask, taskId: "T-BETA", title: "Second task" });
+    navigate("T-BETA");
+    rerender();
+    const second = await screen.findByDisplayValue("Second task");
+    fireEvent.change(second, { target: { value: "Second draft" } });
+    const reads = getTaskDetail.mock.calls.length;
+    await act(async () =>
+      response.resolve({ ok, diagnostics: ok ? [] : [{ message: "Old failure" }] })
+    );
+    expect(getTaskDetail).toHaveBeenCalledTimes(reads);
+    expect(screen.queryByText("Old failure")).toBeNull();
+    expect(screen.queryByText("Title not saved")).toBeNull();
+    expect(screen.getByDisplayValue("Second draft")).toBe(second);
   });
 });

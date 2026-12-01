@@ -238,10 +238,12 @@ describe("inspector endpoint picker uniqueness", () => {
         onAgentEndpointChange={onAgentEndpointChange}
         onClose={vi.fn()}
         saveSelectedTaskPrompt={vi.fn()}
+        titleDraft={selectedTask.title}
+        changeSelectedTaskTitle={vi.fn()}
+        retrySelectedTaskTitle={vi.fn()}
         saveSelectedTaskTitle={vi.fn()}
         selectedAgentEndpointId="local:codex"
         selectedTask={selectedTask}
-        setSelectedTask={vi.fn()}
         t={createTranslator("en")}
       />
     );

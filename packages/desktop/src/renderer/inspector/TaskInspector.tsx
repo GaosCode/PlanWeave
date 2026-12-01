@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { CSSProperties, Dispatch, SetStateAction } from "react";
+import { useId, useMemo, useRef } from "react";
+import type { CSSProperties } from "react";
 import type {
   DesktopBlockPreview,
   DesktopCanvasReference,
@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Textarea } from "@/components/ui/textarea";
+import { TaskInspectorPrompt, type SaveInspectorPrompt } from "./TaskInspectorPrompt";
 import { cn } from "@/lib/utils";
 import { formatAgentEndpointFleetCatalogError } from "../collaboration/formatAgentEndpointFleetCatalogError";
 import { AgentEndpointSelect } from "../collaboration/AgentEndpointSelect";
@@ -41,19 +41,19 @@ type TaskInspectorProps = {
   graph: DesktopGraphViewModel | null;
   onAgentEndpointChange?: (endpointId: string) => void;
   onClose: () => void;
-  onDraftDirtyChange?: (dirty: boolean) => void;
   onRefreshAgentEndpoints?: () => Promise<void>;
   refreshingAgentEndpoints?: boolean;
-  saveSelectedTaskPrompt: () => Promise<void>;
+  saveSelectedTaskPrompt: SaveInspectorPrompt;
+  titleDraft: string;
+  titleSaveError?: string;
+  changeSelectedTaskTitle: (value: string, displayedTitle: string) => void;
   saveSelectedTaskTitle: () => Promise<void>;
+  retrySelectedTaskTitle: () => Promise<void>;
   selectedAgentEndpointId?: string | null;
   selectedTask: DesktopTaskDetail | null;
-  setSelectedTask: Dispatch<SetStateAction<DesktopTaskDetail | null>>;
   style?: CSSProperties;
   t: ReturnType<typeof createTranslator>;
 };
-
-const taskPromptAutosaveDelayMs = 700;
 
 function taskPreflightExecutorValue(
   selectedTask: DesktopTaskDetail | null,
@@ -85,18 +85,22 @@ export function TaskInspector({
   graph,
   onAgentEndpointChange,
   onClose,
-  onDraftDirtyChange,
   onRefreshAgentEndpoints,
   refreshingAgentEndpoints = false,
   saveSelectedTaskPrompt,
+  titleDraft,
+  titleSaveError,
+  changeSelectedTaskTitle,
   saveSelectedTaskTitle,
+  retrySelectedTaskTitle,
   selectedAgentEndpointId = null,
   selectedTask,
-  setSelectedTask,
   style,
   t
 }: TaskInspectorProps) {
-  const taskPromptBaselineRef = useRef<{ promptMarkdown: string; taskId: string } | null>(null);
+  const titleErrorId = useId();
+  const titleNotSaved = titleSaveError !== undefined;
+  const retryButton = useRef<HTMLButtonElement>(null);
   const taskBlocks: DesktopBlockPreview[] = useMemo(() => {
     if (!graph || !selectedTask) {
       return [];
@@ -112,61 +116,6 @@ export function TaskInspector({
     canvasRef: canvasRef ?? null,
     executorName: concreteExecutor
   });
-
-  useEffect(() => {
-    if (!selectedTask) {
-      taskPromptBaselineRef.current = null;
-      onDraftDirtyChange?.(false);
-      return;
-    }
-    if (taskPromptBaselineRef.current?.taskId !== selectedTask.taskId) {
-      taskPromptBaselineRef.current = {
-        promptMarkdown: selectedTask.promptMarkdown,
-        taskId: selectedTask.taskId
-      };
-      onDraftDirtyChange?.(false);
-      return;
-    }
-    onDraftDirtyChange?.(
-      taskPromptBaselineRef.current.promptMarkdown !== selectedTask.promptMarkdown
-    );
-  }, [onDraftDirtyChange, selectedTask]);
-
-  const saveTaskPromptIfDirty = useCallback(() => {
-    if (!selectedTask) {
-      return;
-    }
-    const baseline = taskPromptBaselineRef.current;
-    if (
-      !baseline ||
-      baseline.taskId !== selectedTask.taskId ||
-      baseline.promptMarkdown === selectedTask.promptMarkdown
-    ) {
-      return;
-    }
-    taskPromptBaselineRef.current = {
-      promptMarkdown: selectedTask.promptMarkdown,
-      taskId: selectedTask.taskId
-    };
-    onDraftDirtyChange?.(false);
-    void saveSelectedTaskPrompt();
-  }, [onDraftDirtyChange, saveSelectedTaskPrompt, selectedTask]);
-
-  useEffect(() => {
-    if (!selectedTask) {
-      return undefined;
-    }
-    const baseline = taskPromptBaselineRef.current;
-    if (
-      !baseline ||
-      baseline.taskId !== selectedTask.taskId ||
-      baseline.promptMarkdown === selectedTask.promptMarkdown
-    ) {
-      return undefined;
-    }
-    const timer = window.setTimeout(saveTaskPromptIfDirty, taskPromptAutosaveDelayMs);
-    return () => window.clearTimeout(timer);
-  }, [saveTaskPromptIfDirty, selectedTask]);
 
   if (!selectedTask && !error) {
     return null;
@@ -184,16 +133,40 @@ export function TaskInspector({
       <CardHeader className="border-b px-5 py-4">
         <CardTitle className="min-w-0">
           {selectedTask ? (
-            <Input
-              aria-label={t("title")}
-              className="h-8 min-w-0 border-transparent bg-transparent px-0 text-lg font-semibold shadow-none focus-visible:border-transparent focus-visible:ring-0"
-              value={selectedTask.title}
-              onBlur={() => void saveSelectedTaskTitle().then(() => onDraftDirtyChange?.(false))}
-              onChange={(event) => {
-                onDraftDirtyChange?.(true);
-                setSelectedTask({ ...selectedTask, title: event.target.value });
-              }}
-            />
+            <>
+              <Input
+                aria-label={t("title")}
+                aria-invalid={titleNotSaved || undefined}
+                aria-describedby={titleNotSaved ? titleErrorId : undefined}
+                className="h-8 min-w-0 border-transparent bg-transparent px-0 text-lg font-semibold shadow-none focus-visible:border-transparent focus-visible:ring-0"
+                value={titleDraft}
+                onBlur={(event) => {
+                  if (retryButton.current && event.relatedTarget === retryButton.current) return;
+                  void saveSelectedTaskTitle();
+                }}
+                onChange={(event) => changeSelectedTaskTitle(event.target.value, titleDraft)}
+              />
+              {titleNotSaved ? (
+                <div className="flex items-center gap-2">
+                  <span
+                    className="text-xs font-normal text-destructive"
+                    id={titleErrorId}
+                    role="alert"
+                    title={titleSaveError}
+                  >
+                    {t("taskTitleNotSaved")}
+                  </span>
+                  <Button
+                    ref={retryButton}
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void retrySelectedTaskTitle()}
+                  >
+                    {t("save")}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           ) : (
             t("selectedTask")
           )}
@@ -320,15 +293,11 @@ export function TaskInspector({
             </section>
             <section className="flex flex-col gap-2 border-t border-border/80 pt-4">
               <div className="text-sm font-semibold">{t("taskPrompt")}</div>
-              <Textarea
-                aria-label={t("taskPrompt")}
-                className="min-h-56 resize-y"
-                value={selectedTask.promptMarkdown}
-                onBlur={saveTaskPromptIfDirty}
-                onChange={(event) => {
-                  onDraftDirtyChange?.(true);
-                  setSelectedTask({ ...selectedTask, promptMarkdown: event.target.value });
-                }}
+              <TaskInspectorPrompt
+                key={selectedTask.taskId}
+                task={selectedTask}
+                save={saveSelectedTaskPrompt}
+                label={t("taskPrompt")}
               />
             </section>
             <WorkItemCollaborationPanel

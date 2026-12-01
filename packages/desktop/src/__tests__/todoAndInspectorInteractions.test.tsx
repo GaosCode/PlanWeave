@@ -468,10 +468,12 @@ describe("desktop renderer component interactions", () => {
         onAgentEndpointChange={vi.fn()}
         onClose={vi.fn()}
         saveSelectedTaskPrompt={vi.fn()}
+        titleDraft={selectedTask.title}
+        changeSelectedTaskTitle={vi.fn()}
+        retrySelectedTaskTitle={vi.fn()}
         saveSelectedTaskTitle={vi.fn()}
         selectedAgentEndpointId="local:legacy-executor"
         selectedTask={selectedTask}
-        setSelectedTask={vi.fn()}
         t={createTranslator("en")}
       />
     );
@@ -557,10 +559,12 @@ describe("desktop renderer component interactions", () => {
         onAgentEndpointChange={vi.fn()}
         onClose={vi.fn()}
         saveSelectedTaskPrompt={vi.fn()}
+        titleDraft={selectedTask.title}
+        changeSelectedTaskTitle={vi.fn()}
+        retrySelectedTaskTitle={vi.fn()}
         saveSelectedTaskTitle={vi.fn()}
         selectedAgentEndpointId="local:pi"
         selectedTask={selectedTask}
-        setSelectedTask={vi.fn()}
         t={createTranslator("en")}
       />
     );

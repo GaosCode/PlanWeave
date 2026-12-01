@@ -1142,10 +1142,12 @@ describe("executor preflight desktop UI", () => {
         onAgentEndpointChange={vi.fn()}
         onClose={vi.fn()}
         saveSelectedTaskPrompt={vi.fn()}
+        titleDraft={taskDetail().title}
+        changeSelectedTaskTitle={vi.fn()}
+        retrySelectedTaskTitle={vi.fn()}
         saveSelectedTaskTitle={vi.fn()}
         selectedAgentEndpointId="local:codex-acp"
         selectedTask={taskDetail({ executor: "codex-acp" })}
-        setSelectedTask={vi.fn()}
         t={t}
       />
     );
@@ -1188,9 +1190,11 @@ describe("executor preflight desktop UI", () => {
         onAgentEndpointChange={vi.fn()}
         onClose={vi.fn()}
         saveSelectedTaskPrompt={vi.fn()}
+        titleDraft={taskDetail().title}
+        changeSelectedTaskTitle={vi.fn()}
+        retrySelectedTaskTitle={vi.fn()}
         saveSelectedTaskTitle={vi.fn()}
         selectedTask={taskDetail({ executor: null })}
-        setSelectedTask={vi.fn()}
         t={t}
       />
     );

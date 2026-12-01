@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopAutoRunEvent } from "@planweave-ai/runtime";
-import type { DesktopGraphViewModel, DesktopTaskDetail } from "@planweave-ai/runtime";
+import type {
+  DesktopGraphViewModel,
+  DesktopPromptSaveOptions,
+  DesktopTaskDetail
+} from "@planweave-ai/runtime";
 import { autoRunEventMatchesInspectorCanvas } from "./autoRunEvents";
 import { bridge, collaborationBridge } from "./bridge";
 import { runDurablePackageWrite } from "./collaboration/packageWriteAdapter";
 import { createTranslator, type Language } from "./i18n";
 import { TaskInspector } from "./inspector/TaskInspector";
+import { useTaskTitleDrafts } from "./hooks/useTaskTitleDrafts";
+import type { DesktopGraphRefreshOptions } from "./hooks/useDesktopProjectLoader";
 import { useDetectedAgents } from "./hooks/useDetectedAgents";
 import { useDesktopSettingsBridge } from "./hooks/useDesktopSettingsBridge";
 import { useTaskAgentEndpointSelection } from "./hooks/useTaskAgentEndpointSelection";
@@ -60,11 +66,32 @@ export function TaskInspectorWindow() {
   const taskId = params.get("taskId") ?? "";
   const canvasId = params.get("canvasId");
   const language = supportedLanguage(params.get("language"));
+  return (
+    <TaskInspectorSession
+      key={JSON.stringify([projectRoot, canvasId, taskId])}
+      {...{ projectRoot, canvasId, taskId, language }}
+    />
+  );
+}
+
+function TaskInspectorSession({
+  projectRoot,
+  canvasId,
+  taskId,
+  language
+}: {
+  projectRoot: string;
+  canvasId: string | null;
+  taskId: string;
+  language: Language;
+}) {
+  const canvas = useMemo(() => ({ projectRoot, canvasId }), [projectRoot, canvasId]);
   const t = useMemo(() => createTranslator(language), [language]);
   const [selectedTask, setSelectedTask] = useState<DesktopTaskDetail | null>(null);
   const graphScopeKey = JSON.stringify([projectRoot, canvasId]);
   const [loadedGraph, setLoadedGraph] = useState<{
     scopeKey: string;
+    readSequence: number;
     value: DesktopGraphViewModel;
   } | null>(null);
   const graph = loadedGraph?.scopeKey === graphScopeKey ? loadedGraph.value : null;
@@ -77,45 +104,41 @@ export function TaskInspectorWindow() {
     [projectRoot, canvasId]
   );
   const [error, setError] = useState<string | null>(bridge ? null : t("bridgeUnavailable"));
-  const [draftDirty, setDraftDirty] = useState(false);
   const { settings, settingsHydrated, updateSettingsAndWait } = useDesktopSettingsBridge({
     setError
   });
   const { agentDetectionError, agentDetectionRefreshing, agentDetections, refreshAgentDetections } =
     useDetectedAgents(settingsHydrated ? settings.execution.agentHost : null);
-  const draftDirtyRef = useRef(false);
-
-  const updateDraftDirty = useCallback((nextDraftDirty: boolean) => {
-    draftDirtyRef.current = nextDraftDirty;
-    setDraftDirty(nextDraftDirty);
-  }, []);
-
   const loadTask = useCallback(
-    async (options: { skipCommitWhenDirty?: boolean } = {}) => {
+    async (
+      options: DesktopGraphRefreshOptions & {
+        refreshTitle?: boolean;
+      } = {}
+    ) => {
       if (!bridge || !projectRoot || !taskId) {
         return;
       }
       const request = ++loadRequestRef.current;
-      const canvas = { projectRoot, canvasId };
+      options.onReadStarted?.(request);
+      const isCurrent = () =>
+        request === loadRequestRef.current && (options.isOwnerCurrent?.() ?? true);
       try {
         const [nextGraph, task] = await Promise.all([
           bridge.getGraphViewModel(canvas),
           bridge.getTaskDetail(canvas, taskId)
         ]);
-        if (request !== loadRequestRef.current) return;
-        if (options.skipCommitWhenDirty && draftDirtyRef.current) {
-          return;
-        }
-        setLoadedGraph({ scopeKey: graphScopeKey, value: nextGraph });
+        if (!isCurrent()) return;
+        setLoadedGraph({ scopeKey: graphScopeKey, value: nextGraph, readSequence: request });
         setSelectedTask(task);
         setError(null);
+        return task;
       } catch (caught) {
-        if (request !== loadRequestRef.current) return;
-        setLoadedGraph(null);
+        if (!isCurrent()) return;
+        if (!options.refreshTitle) setLoadedGraph(null);
         setError(caught instanceof Error ? caught.message : String(caught));
       }
     },
-    [canvasId, graphScopeKey, projectRoot, taskId]
+    [canvas, graphScopeKey, projectRoot, taskId]
   );
 
   const workspaceCanvas = null;
@@ -154,7 +177,7 @@ export function TaskInspectorWindow() {
   }, [loadTask]);
 
   useEffect(() => {
-    if (!bridge || draftDirty || !projectRoot || !taskId) {
+    if (!bridge || !projectRoot || !taskId) {
       return undefined;
     }
     return bridge.onAutoRunChanged((event) => {
@@ -164,41 +187,29 @@ export function TaskInspectorWindow() {
       ) {
         return;
       }
-      void loadTask({ skipCommitWhenDirty: true });
+      void loadTask();
     });
-  }, [canvasId, draftDirty, graph, loadTask, projectRoot, selectedTask, taskId]);
+  }, [canvasId, graph, loadTask, projectRoot, selectedTask, taskId]);
 
-  const saveSelectedTaskTitle = useCallback(async () => {
-    if (!projectRoot || !selectedTask) {
-      return;
-    }
-    try {
-      const mode = await runDurablePackageWrite({
-        workspaceCanvas,
-        intent: {
-          kind: "update_task_fields",
-          taskId: selectedTask.taskId,
-          fields: { title: selectedTask.title }
-        },
-        onError: setError,
-        localWrite: async () => {
-          if (!bridge) return;
-          const result = await bridge.updateTaskTitle(
-            { projectRoot, canvasId },
-            selectedTask.taskId,
-            selectedTask.title
-          );
-          if (!result.ok) {
-            throw new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
-          }
-        }
-      });
-      if (mode === "failed" || mode === "retired") return;
-      await loadTask();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [canvasId, loadTask, projectRoot, selectedTask]);
+  const titleTasks = useMemo(() => (selectedTask ? [selectedTask] : null), [selectedTask]);
+  const refreshTitle = useCallback(
+    async (options?: DesktopGraphRefreshOptions) => {
+      await loadTask({ ...options, refreshTitle: true });
+    },
+    [loadTask]
+  );
+  const { handleTitleChange, handleTitleSave, titleDrafts, titleSaveErrors } = useTaskTitleDrafts({
+    tasks: titleTasks,
+    canvas,
+    titleScopeId: graphScopeKey,
+    graphReadSequence: loadedGraph?.readSequence ?? 0,
+    refreshGraph: refreshTitle,
+    setError
+  });
+  const readTitle = async () => {
+    if (!bridge) throw new Error(t("bridgeUnavailable"));
+    return (await bridge.getTaskDetail(canvas, taskId)).title;
+  };
 
   const changeLogicalExecutor = useCallback(
     async (targetTaskId: string, executorName: string) => {
@@ -251,41 +262,30 @@ export function TaskInspectorWindow() {
     setError
   });
 
-  const saveSelectedTaskPrompt = useCallback(async () => {
-    if (!projectRoot || !selectedTask) {
-      return;
-    }
-    try {
-      const mode = await runDurablePackageWrite({
-        workspaceCanvas,
-        intent: {
-          kind: "update_task_prompt",
-          taskId: selectedTask.taskId,
-          promptMarkdown: selectedTask.promptMarkdown
-        },
-        onError: setError,
-        localWrite: async () => {
-          if (!bridge) return;
-          const result = await bridge.updateTaskPrompt(
-            { projectRoot, canvasId },
-            selectedTask.taskId,
-            selectedTask.promptMarkdown,
-            {
-              baseGraphVersion: selectedTask.graphVersion,
-              basePromptHash: selectedTask.promptHash
-            }
-          );
-          if (!result.ok) {
-            throw new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
+  const saveSelectedTaskPrompt = useCallback(
+    async (promptMarkdown: string, base: DesktopPromptSaveOptions) => {
+      try {
+        const mode = await runDurablePackageWrite({
+          workspaceCanvas,
+          intent: { kind: "update_task_prompt", taskId, promptMarkdown },
+          onError: setError,
+          localWrite: async () => {
+            if (!bridge) throw new Error(t("bridgeUnavailable"));
+            const result = await bridge.updateTaskPrompt(canvas, taskId, promptMarkdown, base);
+            if (!result.ok)
+              throw new Error(
+                result.diagnostics.map((diagnostic) => diagnostic.message).join("\n")
+              );
           }
-        }
-      });
-      if (mode === "failed" || mode === "retired") return;
-      await loadTask();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [canvasId, loadTask, projectRoot, selectedTask]);
+        });
+        if (mode === "failed" || mode === "retired") return;
+        return await loadTask();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    },
+    [canvas, loadTask, t, taskId]
+  );
 
   const selectedEndpointId = selectedTask
     ? taskAgentEndpointSelection.selectedEndpointId(
@@ -312,16 +312,20 @@ export function TaskInspectorWindow() {
         void taskAgentEndpointSelection.changeEndpoint(selectedTask.taskId, endpointId);
       }}
       onClose={() => window.close()}
-      onDraftDirtyChange={updateDraftDirty}
       onRefreshAgentEndpoints={async () => {
         await Promise.all([agentEndpointCatalog.refresh(), refreshAgentDetections()]);
       }}
       refreshingAgentEndpoints={agentEndpointCatalog.refreshing || agentDetectionRefreshing}
       saveSelectedTaskPrompt={saveSelectedTaskPrompt}
-      saveSelectedTaskTitle={saveSelectedTaskTitle}
+      titleDraft={titleDrafts[taskId] ?? selectedTask?.title ?? ""}
+      titleSaveError={titleSaveErrors[taskId]}
+      changeSelectedTaskTitle={(value, displayedTitle) =>
+        handleTitleChange(taskId, value, displayedTitle)
+      }
+      saveSelectedTaskTitle={() => handleTitleSave(taskId)}
+      retrySelectedTaskTitle={() => handleTitleSave(taskId, readTitle)}
       selectedAgentEndpointId={selectedEndpointId}
       selectedTask={selectedTask}
-      setSelectedTask={setSelectedTask}
       t={t}
     />
   );
