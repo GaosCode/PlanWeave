@@ -1,8 +1,8 @@
 import { packageFilePath } from "./packageRepository.js";
-import { isCanvasTaskPromptEdit, withTaskPromptText } from "./canvasTaskPromptEdit.js";
+import { canvasFieldEdit, canvasFieldEditRef, withPromptText } from "./canvasPromptEdit.js";
 import {
   buildPlanPackageBlockFieldEditMutation,
-  buildPlanPackageBlockTitleRestoreMutation,
+  buildPlanPackageBlockFieldRestoreMutation,
   buildPlanPackageTaskFieldEditMutation,
   buildPlanPackageTaskFieldRestoreMutation
 } from "../graph/fieldEditMutation.js";
@@ -20,41 +20,19 @@ import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   CanvasFieldEditCommand,
   CanvasGraphEditCommand,
-  RecoverableCanvasEdit,
   RecordedCanvasGraphEdit
 } from "./ports.js";
-
-export function isCanvasFieldEditCommand(
-  command: PlanGraphCommand
-): command is CanvasFieldEditCommand {
-  if (command.type !== "updateTaskFields" && command.type !== "updateBlockFields") return false;
-  return (
-    (typeof command.fields.title === "string" ||
-      (command.type === "updateTaskFields" && Array.isArray(command.fields.acceptance))) &&
-    Object.entries(command.fields).every(
-      ([field, value]) =>
-        value === undefined ||
-        field === "title" ||
-        field === "basePromptHash" ||
-        (command.type === "updateTaskFields" && field === "acceptance")
-    )
-  );
-}
 
 export function isCanvasGraphEditCommand(
   command: PlanGraphCommand
 ): command is CanvasGraphEditCommand {
-  return isCanvasDependencyReplayCommand(command) || isCanvasFieldEditCommand(command);
+  return isCanvasDependencyReplayCommand(command) || canvasFieldEdit(command) !== undefined;
 }
 
-export function isRecoverableCanvasEdit(
-  command: PlanGraphCommand
-): command is RecoverableCanvasEdit {
-  return isCanvasGraphEditCommand(command) || isCanvasTaskPromptEdit(command);
-}
-
-export function canvasFieldEditRef(command: CanvasFieldEditCommand): string {
-  return command.type === "updateTaskFields" ? command.taskId : command.blockRef;
+export function applyCanvasFieldEdit(manifest: PlanPackageManifest, edit: CanvasFieldEditCommand) {
+  return edit.type === "updateTaskFields"
+    ? buildPlanPackageTaskFieldEditMutation(manifest, { taskId: edit.taskId, ...edit.fields })
+    : buildPlanPackageBlockFieldEditMutation(manifest, { blockRef: edit.blockRef, ...edit.fields });
 }
 
 export function restoreCanvasFieldEdit(
@@ -63,28 +41,33 @@ export function restoreCanvasFieldEdit(
 ) {
   return command.type === "updateTaskFields"
     ? buildPlanPackageTaskFieldRestoreMutation(manifest, command.taskId, command.fields)
-    : buildPlanPackageBlockTitleRestoreMutation(manifest, command.blockRef, command.fields.title);
+    : buildPlanPackageBlockFieldRestoreMutation(manifest, command.blockRef, command.fields);
 }
 
 export function isCanvasGraphEditPair(
   command: CanvasGraphEditCommand,
   inverse: PlanGraphCommand | PlanGraphCommand[]
 ): inverse is CanvasGraphEditCommand {
-  if (!isCanvasFieldEditCommand(command)) return isCanvasDependencyReplayPair(command, inverse);
+  if (isCanvasDependencyReplayCommand(command))
+    return isCanvasDependencyReplayPair(command, inverse);
+  if (Array.isArray(inverse)) return false;
+  const forward = canvasFieldEdit(command);
+  const back = canvasFieldEdit(inverse);
   if (
-    Array.isArray(inverse) ||
-    !isCanvasFieldEditCommand(inverse) ||
-    command.type !== inverse.type ||
-    canvasFieldEditRef(command) !== canvasFieldEditRef(inverse)
+    !forward ||
+    !back ||
+    forward.type !== back.type ||
+    canvasFieldEditRef(forward) !== canvasFieldEditRef(back) ||
+    (forward.fields.promptMarkdown === undefined) !== (back.fields.promptMarkdown === undefined)
   )
     return false;
-  const { title } = command.fields;
-  const { title: inverseTitle } = inverse.fields;
+  const { title } = forward.fields;
+  const { title: inverseTitle } = back.fields;
   if ((title === undefined) !== (inverseTitle === undefined) || title === "" || inverseTitle === "")
     return false;
-  if (command.type === "updateTaskFields" && inverse.type === "updateTaskFields") {
-    const acceptance = command.fields.acceptance;
-    const restoredAcceptance = inverse.fields.acceptance;
+  if (forward.type === "updateTaskFields" && back.type === "updateTaskFields") {
+    const acceptance = forward.fields.acceptance;
+    const restoredAcceptance = back.fields.acceptance;
     return acceptance === undefined
       ? restoredAcceptance === undefined
       : manifestNodeSchema.shape.acceptance.safeParse(acceptance).success &&
@@ -94,66 +77,49 @@ export function isCanvasGraphEditPair(
 }
 
 export function verifiedCanvasEditInverse(
-  command: RecoverableCanvasEdit,
+  command: CanvasGraphEditCommand,
   inverse: PlanGraphCommand | PlanGraphCommand[],
   target: Pick<LoadedPlanGraphPackage, "manifest" | "promptMarkdownByPath">,
   sourceVersion: string,
   promptPaths: string[] = []
-): RecoverableCanvasEdit | undefined {
-  if (isCanvasTaskPromptEdit(command)) {
+): CanvasGraphEditCommand | undefined {
+  const version = (
+    manifest: PlanPackageManifest,
+    prompts: ReadonlyMap<string, string> = target.promptMarkdownByPath
+  ) => graphVersionFromPackageFingerprint(packageFingerprintFromContent(manifest, prompts));
+  if (!isCanvasDependencyReplayCommand(command)) {
+    if (!isCanvasGraphEditPair(command, inverse)) return;
+    const forward = canvasFieldEdit(command);
+    const back = canvasFieldEdit(inverse);
+    if (!forward || !back) return;
+    const markdown = forward.fields.promptMarkdown;
+    const priorMarkdown = back.fields.promptMarkdown;
     if (
-      Array.isArray(inverse) ||
-      !isCanvasTaskPromptEdit(inverse) ||
-      inverse.taskId !== command.taskId ||
-      !promptPaths.length ||
-      !promptPaths.every(
-        (path) => target.promptMarkdownByPath.get(path) === command.fields.promptMarkdown
-      )
+      markdown !== undefined &&
+      (!promptPaths.length ||
+        !promptPaths.every((path) => target.promptMarkdownByPath.get(path) === markdown))
     )
       return;
-    const restored = withTaskPromptText(
-      target.promptMarkdownByPath,
-      promptPaths,
-      inverse.fields.promptMarkdown
-    );
-    return graphVersionFromPackageFingerprint(
-      packageFingerprintFromContent(target.manifest, restored)
-    ) === sourceVersion
-      ? inverse
-      : undefined;
-  }
-  const version = (manifest: PlanPackageManifest) =>
-    graphVersionFromPackageFingerprint(
-      packageFingerprintFromContent(manifest, target.promptMarkdownByPath)
-    );
-  if (isCanvasFieldEditCommand(command)) {
+    const originalPrompts =
+      priorMarkdown === undefined
+        ? target.promptMarkdownByPath
+        : withPromptText(target.promptMarkdownByPath, promptPaths, priorMarkdown);
     const { manifest } = target;
     const taskId =
-      command.type === "updateTaskFields" ? command.taskId : command.blockRef.split("#", 1)[0];
+      forward.type === "updateTaskFields" ? forward.taskId : forward.blockRef.split("#", 1)[0];
     const task = taskFromManifest(manifest, taskId);
     if (
-      !isCanvasGraphEditPair(command, inverse) ||
-      !isCanvasFieldEditCommand(inverse) ||
-      command.fields.title?.trim() === "" ||
+      forward.fields.title?.trim() === "" ||
       !task ||
-      (command.type === "updateBlockFields" &&
-        !task.blocks.some((block) => `${task.id}#${block.id}` === command.blockRef)) ||
-      (command.type === "updateTaskFields" &&
-        command.fields.acceptance?.some((item) => !item.trim()))
+      (forward.type === "updateBlockFields" &&
+        !task.blocks.some((block) => `${task.id}#${block.id}` === forward.blockRef)) ||
+      (forward.type === "updateTaskFields" &&
+        forward.fields.acceptance?.some((item) => !item.trim()))
     )
       return;
-    const restored = restoreCanvasFieldEdit(manifest, inverse).nextManifest;
-    if (version(restored) !== sourceVersion) return;
-    const reapplied =
-      command.type === "updateTaskFields"
-        ? buildPlanPackageTaskFieldEditMutation(restored, {
-            taskId: command.taskId,
-            ...command.fields
-          })
-        : buildPlanPackageBlockFieldEditMutation(restored, {
-            blockRef: command.blockRef,
-            ...command.fields
-          });
+    const restored = restoreCanvasFieldEdit(manifest, back).nextManifest;
+    if (version(restored, originalPrompts) !== sourceVersion) return;
+    const reapplied = applyCanvasFieldEdit(restored, forward);
     return version(reapplied.nextManifest) === version(manifest) ? inverse : undefined;
   }
   if (

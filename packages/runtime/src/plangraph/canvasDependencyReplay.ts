@@ -67,12 +67,12 @@ export function isCanvasDependencyReplayPair(
 
 export function matchesCanvasReplayTarget(
   replay: CanvasHistoryReplay,
-  manifest: PlanPackageManifest
+  manifest: PlanPackageManifest,
+  prompts: ReadonlyMap<string, string> = replay.loaded.promptMarkdownByPath
 ): boolean {
   return (
-    graphVersionFromPackageFingerprint(
-      packageFingerprintFromContent(manifest, replay.loaded.promptMarkdownByPath)
-    ) === replay.targetVersion
+    graphVersionFromPackageFingerprint(packageFingerprintFromContent(manifest, prompts)) ===
+    replay.targetVersion
   );
 }
 

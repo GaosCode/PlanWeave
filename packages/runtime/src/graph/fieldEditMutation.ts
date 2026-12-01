@@ -243,7 +243,7 @@ export function buildPlanPackageTaskFieldEditMutation(
 export function buildPlanPackageTaskFieldRestoreMutation(
   manifest: PlanPackageManifest,
   taskId: string,
-  fields: Pick<PlanPackageTaskFieldEditInput, "title" | "acceptance">
+  fields: Pick<PlanPackageTaskFieldEditInput, "title" | "acceptance" | "promptMarkdown">
 ): PlanPackageTaskFieldEditMutation {
   return taskFieldEditMutation(manifest, { taskId, ...fields }, true);
 }
@@ -302,12 +302,12 @@ export function buildPlanPackageBlockFieldEditMutation(
   return blockFieldEditMutation(manifest, input);
 }
 
-export function buildPlanPackageBlockTitleRestoreMutation(
+export function buildPlanPackageBlockFieldRestoreMutation(
   manifest: PlanPackageManifest,
   blockRef: string,
-  title: string
+  fields: Pick<PlanPackageBlockFieldEditInput, "title" | "promptMarkdown">
 ): PlanPackageBlockFieldEditMutation {
-  return blockFieldEditMutation(manifest, { blockRef, title }, true);
+  return blockFieldEditMutation(manifest, { blockRef, ...fields }, true);
 }
 
 function blockFieldEditMutation(

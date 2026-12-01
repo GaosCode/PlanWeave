@@ -45,6 +45,7 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
     ["undo", "failed edit"],
     ["redo", "failed edit"],
     ["undo", "failed append"],
+    ["undo", "source restored after failed append"],
     ["undo", "committed edit"]
   ] as const)("keeps the correct next operation for %s after %s", async (direction, intermediate) => {
     const { root, canvas, original, lastAdditionId, graphPath } =
@@ -142,7 +143,14 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
         commit.mockRestore();
       }
       expect(await readFile(reopened.manifestFile)).toEqual(manifest);
-    } else if (intermediate === "failed append") {
+    } else if (
+      intermediate === "failed append" ||
+      intermediate === "source restored after failed append"
+    ) {
+      const beforeEdit = await loadPlanGraphPackage(reopened);
+      const promptPath = join(reopened.packageDir, beforeEdit.manifest.nodes[0].prompt);
+      const oldManifest = await readFile(reopened.manifestFile);
+      const oldPrompt = await readFile(promptPath);
       const prompt = "# Confirm the edited task\n";
       const db = await openDatabase(indexPath);
       try {
@@ -153,11 +161,27 @@ describe("project dependency history interrupted at the SQLite cursor write", ()
         const task = manifest.nodes.find(({ id }) => id === "T-001");
         expect(task?.title).toBe("Edited title");
         expect(task && promptMarkdownByPath.get(task.prompt)).toBe(prompt);
-        expect(db.prepare("SELECT 1 FROM pending_project_graph_edit").get()).toBeUndefined();
+        expect(
+          db.prepare("SELECT graph_version_before FROM pending_project_graph_edit").get()
+        ).toEqual({ graph_version_before: beforeEdit.graph.graphVersion });
       } finally {
         db.exec("DROP TRIGGER interrupted_history_append");
         db.close();
       }
+      if (intermediate === "failed append") {
+        const reverted = await apply({ projectRoot: reopened });
+        expect(reverted).toMatchObject({ ok: true, command: { type: "updateTaskFields" } });
+        expect((await loadPlanGraphPackage(reopened)).manifest).toEqual(beforeEdit.manifest);
+        expect(await readFile(promptPath)).toEqual(oldPrompt);
+        const current = await inspectProjectDependencyHistory(reopened, id);
+        expect(current.bytes).toEqual(targetBytes);
+        expect(current.edges).toEqual(targetEdges);
+        expect(current.undo?.id).toBe(lastAdditionId);
+        expect(current.redo?.id).toBe(reverted.ok ? reverted.operationId : undefined);
+        return;
+      }
+      await writeFile(reopened.manifestFile, oldManifest);
+      await writeFile(promptPath, oldPrompt);
     } else if (intermediate === "committed edit") {
       const title = async () =>
         (await loadPlanGraphPackage(reopened)).graph.tasks.get("T-001")?.title;

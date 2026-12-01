@@ -254,7 +254,7 @@ export function writeChangedPromptIndex(
 ): void {
   const ownerRefs = changedPromptOwnerRefs(graph, paths);
   const indexedAt = new Date().toISOString();
-  db.exec("BEGIN");
+  db.exec("SAVEPOINT write_prompt_index");
   try {
     writeGraphMeta(db, projectRoot, graph, indexedAt);
     db.prepare("DELETE FROM edges WHERE project_root = ?").run(projectRoot);
@@ -290,9 +290,9 @@ export function writeChangedPromptIndex(
         }
       }
     }
-    db.exec("COMMIT");
+    db.exec("RELEASE write_prompt_index");
   } catch (error) {
-    db.exec("ROLLBACK");
+    db.exec("ROLLBACK TO write_prompt_index; RELEASE write_prompt_index");
     throw error;
   }
 }

@@ -221,6 +221,17 @@ export type PlanGraphCommand =
   | UpdateLayoutCommand
   | ProjectGraphCommand;
 
+export function commandForReplay<T extends PlanGraphCommand>(command: T): T {
+  const replay = structuredClone(command);
+  delete replay.baseGraphVersion;
+  if (replay.type === "updateTaskPrompt" || replay.type === "updateBlockPrompt") {
+    delete replay.basePromptHash;
+  } else if (replay.type === "updateTaskFields" || replay.type === "updateBlockFields") {
+    delete replay.fields.basePromptHash;
+  }
+  return replay;
+}
+
 export type PlanGraphAffectedRefs = {
   canvases: string[];
   tasks: string[];

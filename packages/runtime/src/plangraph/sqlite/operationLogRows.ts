@@ -1,4 +1,4 @@
-import { isCanvasTaskPromptEdit } from "../canvasTaskPromptEdit.js";
+import { canvasFieldEdit, canvasFieldEditRef } from "../canvasPromptEdit.js";
 import { stableJson } from "../hash.js";
 import {
   parsePlanGraphCommand,
@@ -187,28 +187,13 @@ export async function tryOperationLogCoalescingEntry(
 }
 
 export function promptHistoryTarget(command: PlanGraphCommand): string | null {
-  if (command.type === "updateTaskPrompt") {
-    return `task:${command.taskId}`;
-  }
-  if (command.type === "updateBlockPrompt") {
-    return `block:${command.blockRef}`;
-  }
-  if (isCanvasTaskPromptEdit(command)) {
-    return `task:${command.taskId}`;
-  }
+  const edit = canvasFieldEdit(command);
   if (
-    command.type === "updateBlockFields" &&
-    command.fields.promptMarkdown !== undefined &&
-    command.fields.title === undefined &&
-    command.fields.executor === undefined &&
-    command.fields.dependsOn === undefined &&
-    command.fields.sharedResources === undefined &&
-    command.fields.requiredCapabilities === undefined &&
-    command.fields.reviewRequired === undefined &&
-    command.fields.maxFeedbackCycles === undefined &&
-    command.fields.reviewHook === undefined
+    edit?.fields.promptMarkdown !== undefined &&
+    edit.fields.title === undefined &&
+    (edit.type !== "updateTaskFields" || edit.fields.acceptance === undefined)
   ) {
-    return `block:${command.blockRef}`;
+    return (edit.type === "updateTaskFields" ? "task:" : "block:") + canvasFieldEditRef(edit);
   }
   return null;
 }

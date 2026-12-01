@@ -1,4 +1,3 @@
-import type { CanvasTaskPromptEdit } from "./canvasTaskPromptEdit.js";
 import type {
   PlanGraphCommand,
   PlanGraphAffectedRefs,
@@ -7,6 +6,8 @@ import type {
   AddTaskDependencyCommand,
   ReconnectTaskDependencyCommand,
   RemoveTaskDependencyCommand,
+  UpdateBlockPromptCommand,
+  UpdateTaskPromptCommand,
   UpdateBlockFieldsCommand,
   UpdateTaskFieldsCommand
 } from "./commands.js";
@@ -101,11 +102,12 @@ export type CanvasDependencyReplayCommand =
   | RemoveTaskDependencyCommand
   | ReconnectTaskDependencyCommand;
 
-export type CanvasFieldEditCommand =
-  | (UpdateTaskFieldsCommand & { fields: { title: string } | { acceptance: string[] } })
-  | (UpdateBlockFieldsCommand & { fields: { title: string } });
-
-export type CanvasGraphEditCommand = CanvasDependencyReplayCommand | CanvasFieldEditCommand;
+export type CanvasFieldEditCommand = UpdateTaskFieldsCommand | UpdateBlockFieldsCommand;
+export type CanvasGraphEditCommand =
+  | CanvasDependencyReplayCommand
+  | CanvasFieldEditCommand
+  | UpdateTaskPromptCommand
+  | UpdateBlockPromptCommand;
 
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }
@@ -121,7 +123,7 @@ export type ProjectGraphHistorySettlement =
           command: CanvasGraphEditCommand;
           canvas: {
             packageFingerprint: string;
-            manifestChanged: boolean;
+            contentChanged: boolean;
             inverse: CanvasGraphEditCommand;
             affected: PlanGraphAffectedRefs;
           };
@@ -139,13 +141,11 @@ export type PlanGraphOperationLogAppend = Omit<
   "id" | "createdAt" | "undoneAt"
 >;
 
-export type RecoverableCanvasEdit = CanvasGraphEditCommand | CanvasTaskPromptEdit;
-
 export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
   (
     | { command: ProjectGraphCommand; sourceBefore: ProjectGraphSource }
     | {
-        command: RecoverableCanvasEdit;
+        command: CanvasGraphEditCommand;
         sourceBefore: "canvas_package";
         workspaceRef: ProjectWorkspace;
       }
@@ -154,7 +154,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
 export type ProjectGraphEditRecovery =
   | { command: ProjectGraphCommand }
   | {
-      command: RecoverableCanvasEdit;
+      command: CanvasGraphEditCommand;
       canvasWorkspace: ProjectWorkspace;
       retrySourceTaskTitle?: string;
     }
@@ -167,8 +167,8 @@ export type RecordedCanvasGraphEdit = {
   operationId: number;
   canvas: {
     workspace: ProjectWorkspace;
-    command: RecoverableCanvasEdit;
-    inverse: RecoverableCanvasEdit;
+    command: CanvasGraphEditCommand;
+    inverse: CanvasGraphEditCommand;
     packageFingerprint: string;
     affected: PlanGraphAffectedRefs;
   };

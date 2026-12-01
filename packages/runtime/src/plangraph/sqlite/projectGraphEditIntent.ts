@@ -1,15 +1,19 @@
 import { appendOperationOnCurrentBranch, promptHistoryToCoalesce } from "./promptHistoryAppend.js";
 import {
-  isCanvasTaskPromptEdit,
-  matchesTaskPromptRetry,
-  writtenTaskPromptPaths
-} from "../canvasTaskPromptEdit.js";
-import type { PlanGraphCommand } from "../commands.js";
+  canvasFieldEdit,
+  matchesPromptRetryBase,
+  writtenPromptPaths
+} from "../canvasPromptEdit.js";
+import { commandForReplay, type PlanGraphCommand } from "../commands.js";
 import { normalizeTaskAcceptance } from "../../graph/fieldEditMutation.js";
 import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGraph.js";
 import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
-import { isRecoverableCanvasEdit, verifiedCanvasEditInverse } from "../canvasGraphEdit.js";
+import {
+  isCanvasGraphEditCommand,
+  verifiedCanvasEditInverse,
+  restoreCanvasFieldEdit
+} from "../canvasGraphEdit.js";
 import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
 import { stableJson } from "../hash.js";
 import type { LoadedPlanGraphPackage } from "../packageRepository.js";
@@ -25,9 +29,10 @@ import {
   projectGraphVersion
 } from "../projectGraphTransition.js";
 import { jsonString, stringColumn } from "./columns.js";
+import { canvasContentVersion, finishPartialFieldWrite } from "./canvasPartialFieldWrite.js";
 import { loadCanvasHistoryTarget } from "./canvasHistoryTarget.js";
 import type { SqliteDatabase } from "./connection.js";
-import { writeGraphIndex } from "./graphRows.js";
+import { writeChangedPromptIndex, writeGraphIndex } from "./graphRows.js";
 import {
   discardReplayAcknowledgement,
   encodeOperationLogEntry,
@@ -94,12 +99,32 @@ function matchesEditRetry(
   retry: ProjectGraphEdit["command"],
   sourceVersion: string,
   targetVersion: string,
-  inverse?: PlanGraphCommand | PlanGraphCommand[]
+  inverse?: PlanGraphCommand | PlanGraphCommand[],
+  partialVersion?: string
 ): boolean {
   if (command.type !== retry.type) return false;
-  if (isCanvasTaskPromptEdit(command))
-    return matchesTaskPromptRetry(command, retry, inverse, sourceVersion, targetVersion);
-  if (!isRecoverableCanvasEdit(command)) return commandKey(command) === commandKey(retry);
+  const forward = canvasFieldEdit(normalizedEditCommand(command));
+  if (forward?.fields.promptMarkdown !== undefined) {
+    const requested = canvasFieldEdit(normalizedEditCommand(retry));
+    const back = inverse && !Array.isArray(inverse) && canvasFieldEdit(inverse);
+    if (
+      !requested ||
+      !back ||
+      back.fields.promptMarkdown === undefined ||
+      !matchesPromptRetryBase(
+        forward,
+        requested,
+        back.fields.promptMarkdown,
+        forward.fields.promptMarkdown,
+        sourceVersion,
+        targetVersion,
+        partialVersion
+      )
+    )
+      return false;
+    return commandKey(commandForReplay(forward)) === commandKey(commandForReplay(requested));
+  }
+  if (!isCanvasGraphEditCommand(command)) return commandKey(command) === commandKey(retry);
   const { baseGraphVersion: originalBase, ...recorded } = normalizedEditCommand(command);
   const { baseGraphVersion: retryBase, ...requested } = normalizedEditCommand(retry);
   if (originalBase && originalBase !== sourceVersion) return false;
@@ -207,6 +232,53 @@ export async function settleProjectGraphEdit(
     canvas: isCanvas ? true : undefined
   } as const;
   if (!target) return conflict;
+  if (
+    target.canvas &&
+    recovery &&
+    !observe &&
+    initial.graph_version_before !== graphVersion &&
+    initial.graph_version_after !== graphVersion
+  ) {
+    const command = parsePlanGraphCommand(JSON.parse(stringColumn(initial, "command_json")));
+    const inverse = parsePlanGraphCommandArrayOrSingle(
+      JSON.parse(stringColumn(initial, "inverse_json"))
+    );
+    const source = stringColumn(initial, "graph_version_before"),
+      destination = stringColumn(initial, "graph_version_after");
+    if (
+      !isCanvasGraphEditCommand(command) ||
+      initial.command_key !== commandKey(command) ||
+      initial.project_edge_restore_index !== null ||
+      initial.project_identity !== identity(target.workspace) ||
+      (retrySourceTaskTitle !== undefined &&
+        (Array.isArray(inverse) ||
+          inverse.type !== "updateTaskFields" ||
+          inverse.fields.title !== retrySourceTaskTitle)) ||
+      ("command" in recovery &&
+        (!("canvasWorkspace" in recovery) ||
+          !sameWorkspaceRef(target.workspace, recovery.canvasWorkspace) ||
+          target.workspace.resultsStorageIdentity !==
+            recovery.canvasWorkspace.resultsStorageIdentity ||
+          !matchesEditRetry(command, recovery.command, source, destination, inverse, graphVersion)))
+    )
+      return conflict;
+    const completed = await finishPartialFieldWrite(
+      db,
+      target.workspace,
+      {
+        binding: stringColumn(initial, "workspace_ref_json"),
+        command,
+        inverse,
+        direction: "edit",
+        source,
+        target: destination
+      },
+      () =>
+        stableJson(pendingProjectGraphEdit(db, root)) === stableJson(initial) &&
+        initial.cursor_state === cursorState(db, root)
+    );
+    return completed ? settleProjectGraphEdit(db, workspace, recovery) : conflict;
+  }
   const settling =
     !observe &&
     recovery &&
@@ -214,9 +286,10 @@ export async function settleProjectGraphEdit(
     initial.graph_version_before !== graphVersion;
   const command =
     settling && parsePlanGraphCommand(JSON.parse(stringColumn(initial, "command_json")));
-  const prompt = command && isCanvasTaskPromptEdit(command) ? command : undefined;
+  const edit = command && canvasFieldEdit(command);
+  const prompt = edit && edit.fields.promptMarkdown !== undefined ? edit : undefined;
   const promptPaths =
-    prompt && target.canvas ? await writtenTaskPromptPaths(target.canvas, prompt) : [];
+    prompt && target.canvas ? await writtenPromptPaths(target.canvas, prompt) : [];
   const latest = prompt
     ? await promptHistoryToCoalesce(
         db,
@@ -261,17 +334,39 @@ export async function settleProjectGraphEdit(
     const affectedJson = stringColumn(pending, "affected_json");
     const sourceVersion = stringColumn(pending, "graph_version_before");
     const edgeRestoreIndex = pending.project_edge_restore_index;
-    if (!isProjectGraphCommand(command) && !isRecoverableCanvasEdit(command)) return conflict;
+    if (!isProjectGraphCommand(command) && !isCanvasGraphEditCommand(command)) return conflict;
+    const prior =
+      inverseCommand && !Array.isArray(inverseCommand) && canvasFieldEdit(inverseCommand);
+    const partialVersion =
+      prompt &&
+      prior &&
+      target.canvas &&
+      "command" in recovery &&
+      recovery.command.baseGraphVersion !== undefined &&
+      recovery.command.baseGraphVersion !== graphVersion &&
+      recovery.command.baseGraphVersion !== sourceVersion
+        ? canvasContentVersion(
+            restoreCanvasFieldEdit(target.canvas.manifest, prior).nextManifest,
+            target.canvas.promptMarkdownByPath
+          )
+        : undefined;
     if (
       pending.command_key !== commandKey(command) ||
       ("command" in recovery &&
-        !matchesEditRetry(command, recovery.command, sourceVersion, graphVersion, inverseCommand))
+        !matchesEditRetry(
+          command,
+          recovery.command,
+          sourceVersion,
+          graphVersion,
+          inverseCommand,
+          partialVersion
+        ))
     )
       return conflict;
     let canvasReceipt: RecordedCanvasGraphEdit["canvas"] | undefined;
     if (target.canvas) {
       if (
-        !isRecoverableCanvasEdit(command) ||
+        !isCanvasGraphEditCommand(command) ||
         !inverseCommand ||
         edgeRestoreIndex !== null ||
         ("command" in recovery &&
@@ -325,7 +420,19 @@ export async function settleProjectGraphEdit(
       latest
     );
     discardReplayAcknowledgement(db, root);
-    if (target.canvas) writeGraphIndex(db, target.workspace.workspaceRoot, target.canvas.graph);
+    if (target.canvas && canvasReceipt) {
+      const key = target.workspace.workspaceRoot;
+      if (
+        promptPaths.length &&
+        !canvasReceipt.affected.packageFiles.includes("manifest.json") &&
+        db.prepare("SELECT graph_version FROM graph_meta WHERE project_root = ?").get(key)
+          ?.graph_version === sourceVersion
+      ) {
+        writeChangedPromptIndex(db, key, target.canvas.graph, promptPaths);
+      } else {
+        writeGraphIndex(db, key, target.canvas.graph);
+      }
+    }
     clearProjectionVersions(db, target.workspace.workspaceRoot);
     deleteIntent(db, root);
     const recorded = { kind: "recorded", graphVersion, operationId } as const;

@@ -1,6 +1,7 @@
 import { access, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { openDatabase } from "../plangraph/sqlite/connection.js";
 import { readJsonFile } from "../json.js";
 import {
   createSqlitePlanGraphStore,
@@ -534,40 +535,34 @@ describe("PlanGraph SQLite index and commands", () => {
     ).resolves.toBe("# Updated PlanGraph prompt\n");
   });
 
-  it("updates prompt-only commands through the incremental SQLite index path", async () => {
-    const { root, init } = await createTestWorkspace();
-    const base = await loadPlanGraphPackage(root);
-    const task = base.graph.tasks.get("T-001");
-    if (!task) {
-      throw new Error("Missing task fixture.");
-    }
+  it("updates a task Prompt in the SQLite index without rebuilding unrelated task rows", async () => {
+    const { root, init } = await createTestWorkspace(basicManifest({ includeSecondTask: true }));
     const store = await createSqlitePlanGraphStore({ projectRoot: root });
-    const rebuild = vi.fn(store.rebuild);
-    const indexChangedPaths = vi.fn(store.indexChangedPaths);
-
-    const result = await executePlanGraphCommand({
-      projectRoot: root,
-      command: {
-        type: "updateTaskPrompt",
-        taskId: "T-001",
-        promptMarkdown: "# Incremental prompt index\n",
-        baseGraphVersion: base.graph.graphVersion,
-        basePromptHash: task.promptRef.contentHash
-      },
-      dependencies: {
-        createIndexStore: async () => ({
-          ...store,
-          rebuild,
-          indexChangedPaths
-        })
-      }
-    });
-
-    expect(result.ok).toBe(true);
-    expect(result.affected.packageFiles).toEqual(["nodes/T-001/prompt.md"]);
-    expect(result.changedPaths).toEqual([join(init.workspace.packageDir, "nodes/T-001/prompt.md")]);
-    expect(indexChangedPaths).toHaveBeenCalledWith(["nodes/T-001/prompt.md"]);
-    expect(rebuild).not.toHaveBeenCalled();
+    await store.rebuild();
+    const db = await openDatabase(store.indexPath);
+    try {
+      db.exec(`CREATE TRIGGER preserve_unrelated_task BEFORE DELETE ON tasks WHEN OLD.task_id = 'T-002'
+        BEGIN SELECT RAISE(ABORT, 'unrelated task deleted'); END`);
+      const result = await executePlanGraphCommand({
+        projectRoot: root,
+        command: {
+          type: "updateTaskPrompt",
+          taskId: "T-001",
+          promptMarkdown: "# Incremental prompt index\n"
+        }
+      });
+      expect(result.ok).toBe(true);
+      expect(result.affected.packageFiles).toEqual(["nodes/T-001/prompt.md"]);
+      expect(result.changedPaths).toEqual([
+        join(init.workspace.packageDir, "nodes/T-001/prompt.md")
+      ]);
+      const graph = await store.load();
+      expect(graph?.graphVersion).toBe(result.graphVersion);
+      expect(graph?.tasks.get("T-001")?.promptRef.preview).toBe("# Incremental prompt index");
+      expect(graph?.tasks.has("T-002")).toBe(true);
+    } finally {
+      db.close();
+    }
   });
 
   it("indexes manifest changes in SQLite", async () => {

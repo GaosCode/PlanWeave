@@ -1,4 +1,9 @@
-import { isCanvasTaskPromptEdit, canvasEditTargetPrompts } from "./canvasTaskPromptEdit.js";
+import {
+  canvasFieldEdit,
+  canvasFieldEditRef,
+  canvasEditTargetPrompts
+} from "./canvasPromptEdit.js";
+import { packageFilePath } from "./packageRepository.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
@@ -14,10 +19,7 @@ import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
 import {
   appliedCanvasEdit,
-  canvasFieldEditRef,
-  isCanvasFieldEditCommand,
   isCanvasGraphEditCommand,
-  isRecoverableCanvasEdit,
   isCanvasGraphEditPair,
   restoreCanvasFieldEdit,
   verifiedCanvasEditInverse
@@ -72,7 +74,7 @@ import type {
   PlanGraphCommandDiagnostic,
   PlanGraphCommandResult
 } from "./commands.js";
-import { emptyAffectedRefs } from "./commands.js";
+import { commandForReplay, emptyAffectedRefs } from "./commands.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   PlanGraphCommandDependencies,
@@ -460,13 +462,13 @@ async function executePlanGraphCommandLocked(
   const replaySettlement = canvasReplay?.settlement;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const editRecovery =
-    !historyReplay && recordOperation && isRecoverableCanvasEdit(options.command)
+    !historyReplay && recordOperation && isCanvasGraphEditCommand(options.command)
       ? { command: options.command, canvasWorkspace: loaded.workspace }
       : undefined;
   if (editRecovery) {
     try {
       const command = parsePlanGraphCommand(editRecovery.command);
-      if (!isRecoverableCanvasEdit(command))
+      if (!isCanvasGraphEditCommand(command))
         throw new Error("Canvas edit changed command type during validation.");
       editRecovery.command = command;
       options = { ...options, command };
@@ -560,11 +562,12 @@ async function executePlanGraphCommandLocked(
       packageFingerprint: loaded.graph.packageFingerprint
     });
   }
+  const fields = canvasFieldEdit(options.command);
   let mutation: ReturnType<PlanGraphCommandHandler["mutation"]>;
   try {
     mutation =
-      canvasReplay?.direction === "undo" && isCanvasFieldEditCommand(options.command)
-        ? restoreCanvasFieldEdit(loaded.manifest, options.command)
+      canvasReplay?.direction === "undo" && fields
+        ? restoreCanvasFieldEdit(loaded.manifest, fields)
         : handler.mutation(loaded, options.command);
     if (!isDiagnostic(mutation) && options.command.type === "updateReviewPipeline") {
       mutation = await prepareReviewPipelineMutation(
@@ -619,10 +622,10 @@ async function executePlanGraphCommandLocked(
   }
   if (
     isNoopMutation(loaded, mutation) ||
-    (isCanvasTaskPromptEdit(options.command) &&
+    (fields?.fields.promptMarkdown !== undefined &&
       !Array.isArray(inverse) &&
-      isCanvasTaskPromptEdit(inverse) &&
-      options.command.fields.promptMarkdown === inverse.fields.promptMarkdown)
+      !mutationChangesManifest(loaded, mutation) &&
+      fields.fields.promptMarkdown === canvasFieldEdit(inverse)?.fields.promptMarkdown)
   ) {
     if (canvasReplay && loaded.graph.graphVersion !== canvasReplay.targetVersion) {
       return fail({
@@ -687,8 +690,10 @@ async function executePlanGraphCommandLocked(
       }))
     ).log;
   const stage = canvasReplay
-    ? (manifest: PlanPackageManifest) => {
-        if (!matchesCanvasReplayTarget(canvasReplay, manifest)) return canvasReplayTargetMismatch();
+    ? async (manifest: PlanPackageManifest) => {
+        const { promptMarkdownByPath } = await canvasEditTargetPrompts(loaded, options.command);
+        if (!matchesCanvasReplayTarget(canvasReplay, manifest, promptMarkdownByPath))
+          return canvasReplayTargetMismatch();
         return replaySettlement ? stageCanvasReplay(canvasReplay, replaySettlement) : true;
       }
     : editRecovery && editLog
@@ -708,9 +713,7 @@ async function executePlanGraphCommandLocked(
             return diagnostic(
               "history_inverse_mismatch",
               "The recorded edit and its inverse would not reproduce the original and changed canvas versions.",
-              isCanvasFieldEditCommand(editRecovery.command)
-                ? canvasFieldEditRef(editRecovery.command)
-                : "edges"
+              fields ? canvasFieldEditRef(fields) : "edges"
             );
           }
           try {
@@ -828,7 +831,7 @@ async function settleCanvasReplay(
 }
 
 function usesCanvasReplayDuringProjectHistoryCleanup(command: PlanGraphCommand): boolean {
-  return command.type === "reconnectTaskDependency" || isCanvasFieldEditCommand(command);
+  return command.type === "reconnectTaskDependency" || canvasFieldEdit(command) !== undefined;
 }
 
 async function applyHistoryCommand(
@@ -957,14 +960,7 @@ async function commandForHistoryReplay(
   packageDir: string,
   inverseOf?: PlanGraphCommand
 ): Promise<PlanGraphCommand> {
-  const replayCommand = structuredClone(command);
-  delete replayCommand.baseGraphVersion;
-  if (replayCommand.type === "updateTaskPrompt" || replayCommand.type === "updateBlockPrompt") {
-    delete replayCommand.basePromptHash;
-  }
-  if (replayCommand.type === "updateTaskFields" || replayCommand.type === "updateBlockFields") {
-    delete replayCommand.fields.basePromptHash;
-  }
+  const replayCommand = commandForReplay(command);
   return replayCommand.type === "updateReviewPipeline" &&
     inverseOf?.type === "updateReviewPipeline" &&
     replayCommand.taskId === inverseOf.taskId
@@ -1017,8 +1013,10 @@ function appliedHistoryReplay(
     packageFingerprint: replay.canvas.packageFingerprint,
     command: replay.command,
     inverse: replay.canvas.inverse,
-    affected: replay.canvas.manifestChanged ? replay.canvas.affected : emptyAffectedRefs(),
-    changedPaths: replay.canvas.manifestChanged ? [replay.workspace.manifestFile] : [],
+    affected: replay.canvas.contentChanged ? replay.canvas.affected : emptyAffectedRefs(),
+    changedPaths: replay.canvas.contentChanged
+      ? replay.canvas.affected.packageFiles.map((path) => packageFilePath(replay.workspace, path))
+      : [],
     diagnostics: [],
     operationId: replay.operationId
   };

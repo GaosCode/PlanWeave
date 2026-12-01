@@ -1,7 +1,8 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
 import { isCanvasGraphEditCommand, isCanvasGraphEditPair } from "../canvasGraphEdit.js";
-import { parsePlanGraphCommand } from "../commandSchema.js";
+import { commandForReplay } from "../commands.js";
+import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
 import type { PlanGraph } from "../domain/types.js";
 import type {
   ProjectGraphHistoryCleanup,
@@ -10,6 +11,7 @@ import type {
 } from "../ports.js";
 import { isProjectGraphCommand, projectGraphVersion } from "../projectGraphTransition.js";
 import { jsonString, nullableStringColumn, numberColumn, stringColumn } from "./columns.js";
+import { finishPartialFieldWrite } from "./canvasPartialFieldWrite.js";
 import { loadCanvasHistoryTarget } from "./canvasHistoryTarget.js";
 import type { SqliteDatabase } from "./connection.js";
 import { writeGraphIndex } from "./graphRows.js";
@@ -143,14 +145,12 @@ function replayedHistory(
   if (!isCanvasGraphEditCommand(command) || !isCanvasGraphEditPair(command, inverse)) {
     return;
   }
-  delete command.baseGraphVersion;
-  delete inverse.baseGraphVersion;
   return {
     ...receipt,
-    command,
+    command: commandForReplay(command),
     canvas: {
-      inverse,
-      manifestChanged: operation.graph_version_before !== operation.graph_version_after,
+      inverse: commandForReplay(inverse),
+      contentChanged: operation.graph_version_before !== operation.graph_version_after,
       packageFingerprint: target.canvas.graph.packageFingerprint,
       affected: parseAffected(stringColumn(operation, "affected_json"))
     }
@@ -348,21 +348,58 @@ export async function settleProjectGraphHistoryCleanup(
     const { graph } = target;
     const proofVersion = initial && nullableStringColumn(initial, "replay_project_graph_version");
     const project = proofVersion ? await loadProjectGraphForWorkspace(workspace) : undefined;
-    return settleReplayTarget(
-      db,
-      {
-        workspace: target.workspace,
-        graphVersion: graph.graphVersion,
-        projectGraph: false,
-        canvas: {
+    const replayTarget: ReplayTarget = {
+      workspace: target.workspace,
+      graphVersion: graph.graphVersion,
+      projectGraph: false,
+      canvas: {
+        binding: canvasBinding,
+        graph,
+        projectGraphVersion:
+          project?.source === "project_graph" ? projectGraphVersion(project.manifest) : undefined
+      }
+    };
+    if (
+      initial &&
+      directionToAcknowledge &&
+      initial.replay_direction === directionToAcknowledge &&
+      initial.replay_before !== graph.graphVersion &&
+      initial.cleanup_after !== graph.graphVersion
+    ) {
+      const operation = admittedReplayOperation(db, replayTarget, initial, directionToAcknowledge);
+      if (!operation) return replayConflict(replayTarget);
+      const command = parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json")));
+      const inverse = parsePlanGraphCommandArrayOrSingle(
+        JSON.parse(stringColumn(operation, "inverse_json"))
+      );
+      const completed = await finishPartialFieldWrite(
+        db,
+        target.workspace,
+        {
           binding: canvasBinding,
-          graph,
-          projectGraphVersion:
-            project?.source === "project_graph" ? projectGraphVersion(project.manifest) : undefined
+          command,
+          inverse,
+          direction: directionToAcknowledge,
+          source: stringColumn(initial, "replay_before"),
+          target: stringColumn(initial, "cleanup_after"),
+          projectVersion: proofVersion ?? undefined
+        },
+        () => {
+          const pending = pendingCleanup(db, historyKey);
+          return (
+            pending !== undefined &&
+            jsonString(pending) === jsonString(initial) &&
+            replayBindingMatches(pending, replayTarget) &&
+            !invalidCleanupEntry(db, historyKey) &&
+            admittedReplayOperation(db, replayTarget, pending, directionToAcknowledge) !== undefined
+          );
         }
-      },
-      mode
-    );
+      );
+      return completed
+        ? settleProjectGraphHistoryCleanup(db, workspace, mode)
+        : replayConflict(replayTarget);
+    }
+    return settleReplayTarget(db, replayTarget, mode);
   }
   const loaded = await loadProjectGraphForWorkspace(workspace);
   return settleReplayTarget(
@@ -374,6 +411,39 @@ export async function settleProjectGraphHistoryCleanup(
     },
     mode
   );
+}
+
+function admittedReplayOperation(
+  db: SqliteDatabase,
+  target: ReplayTarget,
+  pending: Record<string, unknown>,
+  direction: "undo" | "redo"
+) {
+  const { canvas, workspace } = target;
+  const historyKey = workspace.rootPath;
+  const proofVersion = nullableStringColumn(pending, "replay_project_graph_version");
+  if (proofVersion !== null && proofVersion !== canvas?.projectGraphVersion) return;
+  const operationId = numberColumn(pending, "operation_id");
+  const operation = replayOperation(db, workspace, operationId, !!canvas);
+  if (
+    !operation ||
+    operation.replay_state !== pending.replay_operation_state ||
+    latestCursorId(db, historyKey, direction) !== pending.replay_cursor_id ||
+    (canvas &&
+      (latestCursorId(db, historyKey, direction === "undo" ? "redo" : "undo") !==
+        pending.replay_peer_cursor ||
+        pending.replay_before !==
+          (direction === "undo" ? pending.entry_after : pending.entry_before) ||
+        pending.cleanup_after !==
+          (direction === "undo" ? pending.entry_before : pending.entry_after) ||
+        jsonString(
+          parsePlanGraphCommand(JSON.parse(stringColumn(pending, "replacement_command")))
+        ) !==
+          jsonString(parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json"))))))
+  ) {
+    return;
+  }
+  return operation;
 }
 
 function settleReplayTarget(
@@ -402,29 +472,9 @@ function settleReplayTarget(
       }
       const direction = pending.replay_direction;
       if (direction !== "undo" && direction !== "redo") return conflict;
-      const proofVersion = nullableStringColumn(pending, "replay_project_graph_version");
-      if (proofVersion !== null && proofVersion !== canvas?.projectGraphVersion) return conflict;
+      const operation = admittedReplayOperation(db, target, pending, direction);
+      if (!operation) return conflict;
       const operationId = numberColumn(pending, "operation_id");
-      const operation = replayOperation(db, workspace, operationId, !!canvas);
-      if (
-        !operation ||
-        operation.replay_state !== pending.replay_operation_state ||
-        latestCursorId(db, historyKey, direction) !== pending.replay_cursor_id ||
-        (canvas &&
-          (latestCursorId(db, historyKey, direction === "undo" ? "redo" : "undo") !==
-            pending.replay_peer_cursor ||
-            replayBefore !== (direction === "undo" ? pending.entry_after : pending.entry_before) ||
-            pending.cleanup_after !==
-              (direction === "undo" ? pending.entry_before : pending.entry_after) ||
-            jsonString(
-              parsePlanGraphCommand(JSON.parse(stringColumn(pending, "replacement_command")))
-            ) !==
-              jsonString(
-                parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json")))
-              )))
-      ) {
-        return conflict;
-      }
       if (committed) {
         settlement = replayedHistory(
           target,
