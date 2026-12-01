@@ -8,7 +8,7 @@ import type { WorkspaceCanvasCommandsResult } from "./useWorkspaceCanvasCommands
 type TaskTitleDraftsArgs = {
   tasks: readonly { taskId: string; title: string }[] | null;
   canvas: DesktopCanvasReference | null;
-  titleScopeId: string | null;
+  titleScopeId: string | object | null;
   graphReadSequence: number;
   refreshGraph: (options?: DesktopGraphRefreshOptions) => Promise<void>;
   setError: (message: string | null) => void;
@@ -18,11 +18,14 @@ type TaskTitleDraftsArgs = {
 type TitleSaveRequest = {
   readSequence: number | null;
   settled: boolean;
+  sharedWrite?: Promise<string | undefined>;
 };
 
 type TitleEdit = {
   title: string;
   baseTitle: string;
+  baseContentDigest?: string;
+  previousSharedWrite?: Promise<string | undefined>;
   acknowledgedTitle?: string;
   phase: "editing" | "submitted" | "failed";
 };
@@ -36,8 +39,12 @@ export function useTaskTitleDrafts({
   setError,
   workspaceCanvas
 }: TaskTitleDraftsArgs) {
+  const shared = workspaceCanvas?.enabled === true;
+  const projection = shared ? workspaceCanvas.projection : null;
+  const confirmedProjection = projection?.optimisticOperationIds.length === 0 ? projection : null;
+  const [sharedReceipt, setSharedReceipt] = useState<TitleSaveRequest | null>(null);
   const titleWrites = useRef<{
-    scopeId: string;
+    scopeId: string | object;
     edits: Map<string, TitleEdit>;
     pending: Map<string, TitleSaveRequest>;
   } | null>(null);
@@ -62,7 +69,15 @@ export function useTaskTitleDrafts({
       const title = titles.get(taskId);
       if (title === undefined) {
         scope.pending.delete(taskId);
-      } else if (request.readSequence !== null && graphReadSequence >= request.readSequence) {
+      } else if (
+        request.readSequence !== null &&
+        (shared
+          ? projection &&
+            projection.optimisticOperationIds.length === 0 &&
+            (request === sharedReceipt || request.settled) &&
+            projection.revision >= request.readSequence
+          : graphReadSequence >= request.readSequence)
+      ) {
         request.readSequence = null;
         if (request.settled) scope.pending.delete(taskId);
         scope.edits.delete(taskId);
@@ -70,7 +85,13 @@ export function useTaskTitleDrafts({
       }
     }
     if (confirmedTasks.size > 0) {
-      setTitleDrafts((current) => ({ ...current, ...Object.fromEntries(confirmedTasks) }));
+      setTitleDrafts((current) =>
+        shared
+          ? Object.fromEntries(
+              Object.entries(current).filter(([taskId]) => !confirmedTasks.has(taskId))
+            )
+          : { ...current, ...Object.fromEntries(confirmedTasks) }
+      );
       setTitleSaveErrors((current) => {
         if (!Object.keys(current).some((taskId) => confirmedTasks.has(taskId))) return current;
         return Object.fromEntries(
@@ -78,7 +99,7 @@ export function useTaskTitleDrafts({
         );
       });
     }
-  }, [tasks, graphReadSequence, titleScopeId]);
+  }, [tasks, graphReadSequence, titleScopeId, shared, projection, sharedReceipt]);
 
   useLayoutEffect(
     () => () => {
@@ -96,7 +117,10 @@ export function useTaskTitleDrafts({
 
     setTitleDrafts(
       Object.fromEntries(
-        tasks.map((task) => [task.taskId, scope.edits.get(task.taskId)?.title ?? task.title])
+        tasks.flatMap((task) => {
+          const edit = scope.edits.get(task.taskId);
+          return edit || !shared ? [[task.taskId, edit?.title ?? task.title]] : [];
+        })
       )
     );
     setTitleSaveErrors((current) => {
@@ -108,7 +132,7 @@ export function useTaskTitleDrafts({
         ? current
         : Object.fromEntries(retainedTasks.map((taskId) => [taskId, current[taskId]]));
     });
-  }, [tasks, titleScopeId]);
+  }, [tasks, titleScopeId, shared]);
 
   const handleTitleChange = useCallback(
     (taskId: string, value: string, displayedTitle: string) => {
@@ -118,31 +142,42 @@ export function useTaskTitleDrafts({
       if (savedTitle === undefined) return;
       const previous = scope.edits.get(taskId);
       if (value === (previous?.title ?? displayedTitle)) return;
+      const baseTitle =
+        previous?.phase === "failed"
+          ? savedTitle
+          : (previous?.acknowledgedTitle ?? previous?.baseTitle ?? displayedTitle);
+      const previousSharedWrite =
+        scope.pending.get(taskId)?.sharedWrite ?? previous?.previousSharedWrite;
+      let baseContentDigest = previous?.baseContentDigest;
+      if (!previous || previous.phase === "failed") {
+        const task = confirmedProjection?.content.tasks.find((task) => task.taskId === taskId);
+        baseContentDigest =
+          task?.title === baseTitle ? confirmedProjection?.contentDigest : undefined;
+      }
       scope.pending.delete(taskId);
       scope.edits.set(taskId, {
         title: value,
-        baseTitle:
-          previous?.phase === "failed"
-            ? savedTitle
-            : (previous?.acknowledgedTitle ?? previous?.baseTitle ?? displayedTitle),
+        baseTitle,
+        baseContentDigest,
+        previousSharedWrite: previous?.phase === "failed" ? undefined : previousSharedWrite,
         phase: "editing"
       });
       setTitleDrafts((current) => ({ ...current, [taskId]: value }));
     },
-    [tasks, titleScopeId]
+    [tasks, titleScopeId, confirmedProjection]
   );
 
   const handleTitleSave = useCallback(
-    async (taskId: string, readRetryBase?: () => Promise<string>) => {
+    async (taskId: string, retryBase?: "shared" | (() => Promise<string>)) => {
       const scope = titleWrites.current;
       const edit = scope?.edits.get(taskId);
       if (
-        !canvas ||
+        (!canvas && !shared) ||
         !scope ||
         scope.scopeId !== titleScopeId ||
         !edit ||
         edit.phase === "submitted" ||
-        (!readRetryBase && edit.phase !== "editing")
+        (!retryBase && edit.phase !== "editing")
       )
         return;
       edit.phase = "submitted";
@@ -153,20 +188,40 @@ export function useTaskTitleDrafts({
         titleWrites.current === scope && scope.pending.get(taskId) === request;
       let saved = false;
       try {
-        const baseTitle = readRetryBase ? await readRetryBase() : edit.baseTitle;
+        const baseTitle = typeof retryBase === "function" ? await retryBase() : edit.baseTitle;
+        let baseContentDigest =
+          retryBase === "shared" ? confirmedProjection?.contentDigest : edit.baseContentDigest;
+        if (edit.previousSharedWrite && !retryBase) {
+          baseContentDigest = (await edit.previousSharedWrite) ?? baseContentDigest;
+        }
         if (!isCurrent()) return;
-        const mode = await runDurablePackageWrite({
+        if (shared && !baseContentDigest) {
+          throw new Error("This title has no confirmed Workspace content version.");
+        }
+        let acknowledgedDigest: string | undefined;
+        const write = runDurablePackageWrite({
           workspaceCanvas,
           intent: {
             kind: "update_task_fields",
             taskId,
-            fields: { title }
+            fields: baseContentDigest ? { title, baseContentDigest } : { title }
           },
           onError: (message) => {
             throw new Error(message ?? "Task title write failed");
           },
+          onSharedSaved: (confirmed, acceptedContentDigest) => {
+            if (titleWrites.current !== scope) return;
+            acknowledgedDigest = acceptedContentDigest;
+            if (!isCurrent()) return;
+            request.readSequence = confirmed.revision;
+            edit.baseContentDigest = acceptedContentDigest;
+            edit.acknowledgedTitle = confirmed.content.tasks.find(
+              (task) => task.taskId === taskId
+            )?.title;
+            setSharedReceipt(request);
+          },
           localWrite: async () => {
-            if (!bridge) throw new Error("Desktop bridge is unavailable");
+            if (!bridge || !canvas) throw new Error("Desktop bridge is unavailable");
             const result = await bridge.updateTaskTitle(canvas, taskId, title, { baseTitle });
             if (!result.ok) {
               throw new Error(
@@ -179,7 +234,13 @@ export function useTaskTitleDrafts({
             }
           }
         });
-        if (mode === "failed" || mode === "retired" || !isCurrent()) return;
+        if (shared)
+          request.sharedWrite = write.then(
+            () => acknowledgedDigest,
+            () => undefined
+          );
+        const mode = await write;
+        if (mode !== "local" || !isCurrent()) return;
         saved = true;
         await refreshGraph({
           isOwnerCurrent: isCurrent,
@@ -201,10 +262,16 @@ export function useTaskTitleDrafts({
         if (isCurrent() && request.readSequence === null) scope.pending.delete(taskId);
       }
     },
-    [refreshGraph, canvas, setError, workspaceCanvas, titleScopeId]
+    [refreshGraph, canvas, setError, workspaceCanvas, titleScopeId, shared, confirmedProjection]
+  );
+
+  const retrySharedTitle = useCallback(
+    (taskId: string) => handleTitleSave(taskId, "shared"),
+    [handleTitleSave]
   );
 
   return {
+    handleTitleRetry: shared ? retrySharedTitle : undefined,
     handleTitleChange,
     handleTitleSave,
     titleDrafts,

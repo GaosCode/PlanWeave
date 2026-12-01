@@ -81,6 +81,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
     runtimeStatusKnown,
     onTitleChange,
     onTitleSave,
+    onTitleRetry,
     onAgentEndpointChange,
     onPromptChange,
     onPromptHistoryRedo,
@@ -152,6 +153,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
   };
 
   const titleErrorId = useId();
+  const retryTitleButton = useRef<HTMLButtonElement>(null);
   const titleNotSaved = titleSaveError !== undefined;
 
   return (
@@ -197,7 +199,14 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
                   className="h-8 min-w-0 flex-1 border-transparent bg-transparent px-1 font-semibold text-text-strong shadow-none placeholder:text-text-faint focus-visible:border-state-selected/40 focus-visible:bg-surface-base"
                   value={titleDraft}
                   onChange={(event) => onTitleChange(task.taskId, event.target.value, titleDraft)}
-                  onBlur={() => onTitleSave(task.taskId)}
+                  onBlur={(event) => {
+                    if (
+                      retryTitleButton.current &&
+                      event.relatedTarget === retryTitleButton.current
+                    )
+                      return;
+                    onTitleSave(task.taskId);
+                  }}
                 />
                 <TaskNodeStatusMarker
                   hasException={runtimeStatusKnown && hasException}
@@ -206,14 +215,26 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
                 />
               </div>
               {titleNotSaved ? (
-                <p
-                  className="px-1 text-xs font-normal text-destructive"
-                  id={titleErrorId}
-                  role="alert"
-                  title={titleSaveError}
-                >
-                  {labels.titleNotSaved}
-                </p>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="px-1 text-xs font-normal text-destructive"
+                    id={titleErrorId}
+                    role="alert"
+                    title={titleSaveError}
+                  >
+                    {labels.titleNotSaved}
+                  </span>
+                  {onTitleRetry ? (
+                    <Button
+                      ref={retryTitleButton}
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onTitleRetry(task.taskId)}
+                    >
+                      {labels.saveTitle}
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </CardTitle>
             <CardDescription className="flex flex-wrap items-center gap-2">

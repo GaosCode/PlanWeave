@@ -54,6 +54,7 @@ export type TaskNodeLabels = {
   taskPrompt: string;
   title: string;
   titleNotSaved: string;
+  saveTitle: string;
   agent: string;
   agentEndpointSelectionRequired: string;
   agentEndpointSelectionUnavailable: string;
@@ -112,6 +113,7 @@ export type TaskNodeData = {
   runtimeStatusKnown: boolean;
   onTitleChange: (taskId: string, value: string, displayedTitle: string) => void;
   onTitleSave: (taskId: string) => void;
+  onTitleRetry?: (taskId: string) => void;
   onAgentEndpointChange: (taskId: string, endpointId: string) => void;
   onPromptChange: (taskId: string, value: string, options?: { isComposing: boolean }) => void;
   onPromptSave: (taskId: string) => void;

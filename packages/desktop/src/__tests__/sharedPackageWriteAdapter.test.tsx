@@ -73,7 +73,7 @@ function workspaceCanvasMock(
       lastStaleConflict: null,
       busy: false
     },
-    projection: null,
+    projection: confirmedProjection,
     projectionStatus: null,
     initialRuntimeAvailability: null,
     offline: false,
@@ -99,6 +99,7 @@ describe("shared-mode package write gate", () => {
     vi.resetModules();
     const { usePromptDrafts } = await import("../renderer/hooks/usePromptDrafts");
     const refreshGraph = vi.fn().mockResolvedValue(undefined);
+    const workspaceCanvas = workspaceCanvasMock(submit);
     const { result } = renderHook(() =>
       usePromptDrafts({
         graph,
@@ -107,7 +108,7 @@ describe("shared-mode package write gate", () => {
         selectedCanvasId: "canvas-main",
         selectedProject: project,
         setError: vi.fn(),
-        workspaceCanvas: workspaceCanvasMock(submit)
+        workspaceCanvas
       })
     );
 

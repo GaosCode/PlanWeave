@@ -58,6 +58,7 @@ type GraphFlowTaskActions = {
   handleTaskAgentEndpointChange: TaskNodeData["onAgentEndpointChange"];
   handleTitleChange: TaskNodeData["onTitleChange"];
   handleTitleSave: TaskNodeData["onTitleSave"];
+  handleTitleRetry?: TaskNodeData["onTitleRetry"];
   startAutoRunWithScope: TaskNodeData["onAutoRunScopeStart"];
 };
 
@@ -122,6 +123,7 @@ export function useGraphFlowModel({
     handleTaskAgentEndpointChange,
     handleTitleChange,
     handleTitleSave,
+    handleTitleRetry,
     startAutoRunWithScope
   } = taskActions;
   const { saveSelectedBlockPrompt, saveSelectedBlockTitle } = blockActions;
@@ -181,7 +183,8 @@ export function useGraphFlowModel({
         assigneeUi ?? null,
         commentUi ?? null,
         runtimeAvailability,
-        currentNodes
+        currentNodes,
+        handleTitleRetry
       );
       const currentById = new Map(currentNodes.map((node) => [node.id, node]));
       return nextNodes.map((node) => {
@@ -218,6 +221,7 @@ export function useGraphFlowModel({
     handleTaskAgentEndpointChange,
     handleTitleChange,
     handleTitleSave,
+    handleTitleRetry,
     layout,
     promptDrafts,
     saveSelectedBlockPrompt,

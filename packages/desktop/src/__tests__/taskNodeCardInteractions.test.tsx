@@ -16,6 +16,7 @@ import { createTranslator } from "../renderer/i18n";
 import type { AppFlowNode, TaskNodeData } from "../renderer/types";
 import { graphTaskActions, nodeData, task } from "./helpers/taskNodeCardFixtures";
 import "./support/taskNodeCardTitleSaves";
+import "./support/taskNodeCardSharedTitleSaves";
 
 vi.mock("@xyflow/react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@xyflow/react")>()),

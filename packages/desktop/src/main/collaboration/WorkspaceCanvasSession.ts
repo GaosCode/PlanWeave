@@ -290,7 +290,10 @@ export class WorkspaceCanvasSession {
         : outcome.type === "canvas.command.rejected"
           ? null
           : (result.session?.lastRejectCode ?? null);
-    return this.publishCurrent({ conflict, rejectCode });
+    const projection = this.publishCurrent({ conflict, rejectCode });
+    return outcome.type === "canvas.command.accepted"
+      ? { ...projection, acceptedCommand: outcome }
+      : projection;
   }
 
   private publishCurrent(overrides?: {

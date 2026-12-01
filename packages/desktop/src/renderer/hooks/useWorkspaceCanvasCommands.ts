@@ -33,6 +33,7 @@ export type WorkspaceCanvasSubmitResult =
       error: null;
       staleConflict: null;
       confirmedProjection: CollaborationCanvasBindingReplicaProjection;
+      acceptedContentDigest?: string;
     }
   | {
       status: "completed";

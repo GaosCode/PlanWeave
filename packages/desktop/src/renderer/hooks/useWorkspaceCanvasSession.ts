@@ -278,7 +278,8 @@ export function useWorkspaceCanvasSession(input: {
             ok: true,
             error: null,
             staleConflict: null,
-            confirmedProjection: projection.replica
+            confirmedProjection: projection.replica,
+            acceptedContentDigest: projection.acceptedCommand?.contentDigest
           };
         }
         return {

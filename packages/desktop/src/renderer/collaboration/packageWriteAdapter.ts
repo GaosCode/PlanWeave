@@ -20,7 +20,10 @@ export async function runDurablePackageWrite(options: {
   intent: CanvasCommandIntent;
   onError?: (message: string | null) => void;
   localWrite: () => Promise<void>;
-  onSharedSaved?: (projection: CollaborationCanvasBindingReplicaProjection) => void;
+  onSharedSaved?: (
+    projection: CollaborationCanvasBindingReplicaProjection,
+    acceptedContentDigest?: string
+  ) => void;
 }): Promise<DurablePackageWriteResult> {
   if (options.workspaceCanvas?.enabled) {
     const result = await options.workspaceCanvas.submit({ intent: options.intent });
@@ -29,7 +32,7 @@ export async function runDurablePackageWrite(options: {
       options.onError?.(result.error);
       return "failed";
     }
-    options.onSharedSaved?.(result.confirmedProjection);
+    options.onSharedSaved?.(result.confirmedProjection, result.acceptedContentDigest);
     return "shared";
   }
   await options.localWrite();

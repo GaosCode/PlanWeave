@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { canvasCommandSubmissionIntentSchema } from "@planweave-ai/collaboration-protocol/canvas/commands";
+import {
+  canvasCommandAcceptedSchema,
+  canvasCommandSubmissionIntentSchema
+} from "@planweave-ai/collaboration-protocol/canvas/commands";
 import { workspaceCanvasLocatorSchema } from "./canvasLocator.js";
 import { collaborationRemoteCanvasReplicaProjectionSchema } from "./canvasReplicaIpc.js";
 import { canvasRuntimeAvailabilitySchema } from "@planweave-ai/collaboration-protocol/canvas/runtime-availability";
@@ -36,6 +39,7 @@ export const workspaceCanvasProjectionSchema = z
   .object({
     locator: workspaceCanvasLocatorSchema,
     status: workspaceCanvasProjectionStatusSchema,
+    acceptedCommand: canvasCommandAcceptedSchema.optional(),
     authorityMode: workspaceCanvasAuthorityModeSchema,
     readOnly: z.boolean(),
     cachedAt: z.string().datetime().nullable(),
@@ -46,6 +50,19 @@ export const workspaceCanvasProjectionSchema = z
   })
   .strict()
   .superRefine((projection, context) => {
+    const scope = projection.acceptedCommand?.scope;
+    if (
+      scope &&
+      (scope.workspaceId !== projection.locator.workspaceId ||
+        scope.projectId !== projection.locator.projectId ||
+        scope.canvasId !== projection.locator.canvasId)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["acceptedCommand"],
+        message: "workspace_canvas_command_scope_mismatch"
+      });
+    }
     const cached = projection.authorityMode === "offline_cache_readonly";
     if (
       projection.readOnly !== cached ||

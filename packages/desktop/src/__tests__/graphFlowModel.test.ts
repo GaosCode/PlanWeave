@@ -201,6 +201,7 @@ const labels: TaskNodeLabels = {
   taskPrompt: "Task Prompt",
   title: "Title",
   titleNotSaved: "Title not saved",
+  saveTitle: "Save",
   unavailable: "Unavailable",
   sharedResource: "Shared resource",
   sharedResourceActive: "Active shared resource",

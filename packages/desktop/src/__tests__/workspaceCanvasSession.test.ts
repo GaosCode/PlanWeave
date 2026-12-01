@@ -620,6 +620,11 @@ describe("WorkspaceCanvasSession", () => {
     harness.statuses.length = 0;
     const projection = await harness.session.submit({ locator, intent: layoutIntent });
     expect(harness.statuses).toEqual(["pending", "accepted"]);
+    expect(projection.acceptedCommand).toMatchObject({
+      operationId: harness.submitted[0].operationId,
+      revision: projection.replica.revision,
+      contentDigest: projection.replica.contentDigest
+    });
     expect(projection.status).toBe("accepted");
     expect(projection.replica.optimisticOperationIds).toEqual([]);
     expect(harness.mirror.flush).not.toHaveBeenCalled();

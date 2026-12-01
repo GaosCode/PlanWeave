@@ -27,10 +27,16 @@ export function usePromptDrafts({
   setError,
   workspaceCanvas = null
 }: UsePromptDraftsArgs) {
-  const titleScopeId =
+  const localTitleScope =
     graph && selectedProject
       ? JSON.stringify([selectedProject.projectId, selectedProject.rootPath, selectedCanvasId])
       : null;
+  const sharedAuthority = workspaceCanvas?.sessionAuthority;
+  const replicaAuthority = workspaceCanvas?.projection?.authorityId;
+  const sharedTitleScope = useMemo(
+    () => (sharedAuthority && replicaAuthority ? { sharedAuthority, replicaAuthority } : null),
+    [sharedAuthority, replicaAuthority]
+  );
   const prompts = useTaskPromptDrafts({
     graph,
     refreshGraph,
@@ -47,7 +53,7 @@ export function usePromptDrafts({
   const titles = useTaskTitleDrafts({
     tasks: graph?.tasks ?? null,
     canvas,
-    titleScopeId,
+    titleScopeId: workspaceCanvas?.enabled ? sharedTitleScope : localTitleScope,
     graphReadSequence,
     refreshGraph,
     setError,

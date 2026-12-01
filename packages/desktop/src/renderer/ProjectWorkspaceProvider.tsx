@@ -652,6 +652,7 @@ export function ProjectWorkspaceProvider({
     handlePromptSave,
     handleTitleChange,
     handleTitleSave,
+    handleTitleRetry,
     keepLocalPromptConflicts,
     promptDrafts,
     promptConflicts,
@@ -899,6 +900,7 @@ export function ProjectWorkspaceProvider({
       handleTaskAgentEndpointChange: taskAgentEndpointSelection.changeEndpoint,
       handleTitleChange,
       handleTitleSave,
+      handleTitleRetry,
       startAutoRunWithScope: autoRunController.startAutoRunWithScope
     }
   });

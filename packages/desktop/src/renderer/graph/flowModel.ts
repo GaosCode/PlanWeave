@@ -112,7 +112,8 @@ export function graphNodes(
   assigneeUi: GraphAssigneeUiState | null = null,
   commentUi: GraphCommentUiState | null = null,
   runtimeAvailability: CollaborationRuntimeAvailabilityView = { kind: "not_applicable" },
-  layoutNodes: readonly TaskLayoutNode[] = []
+  layoutNodes: readonly TaskLayoutNode[] = [],
+  onTitleRetry?: TaskNodeData["onTitleRetry"]
 ): AppFlowNode[] {
   const layoutByNode = new Map(layout?.nodes.map((node) => [node.nodeId, node]) ?? []);
   const defaultPositions = defaultTaskNodePositions(graph, layoutNodes);
@@ -206,6 +207,7 @@ export function graphNodes(
         runtimeStatusKnown: collaborationRuntimeStatusKnown(runtimeAvailability),
         onTitleChange,
         onTitleSave,
+        onTitleRetry,
         onAgentEndpointChange,
         onPromptChange,
         onPromptSave,
