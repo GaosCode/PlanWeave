@@ -1,3 +1,4 @@
+import { appendOperationOnCurrentBranch, promptHistoryToCoalesce } from "./promptHistoryAppend.js";
 import { PlanGraphOperationLogParseError } from "../commandSchema.js";
 import { resolvePackageWorkspace } from "../../package/loadPackage.js";
 import { resolveProjectWorkspaceInHome } from "../../project.js";
@@ -16,20 +17,14 @@ import {
 import { defaultPlanGraphIndexPath } from "./indexPath.js";
 import {
   encodeOperationLogEntry,
-  insertOperationLogEntry,
-  requireOperationHistoryChanges,
-  truncateRedoBranch
+  requireOperationHistoryChanges
 } from "./operationHistoryWrite.js";
 import {
   activeHistory,
   canvasOperationLogVersions,
-  mergeAffectedRefs,
   operationLogEntry,
   projectOperationLogEntry,
-  promptHistoryTarget,
   redoOrder,
-  sameWorkspaceRef,
-  tryOperationLogCoalescingEntry,
   undoOrder
 } from "./operationLogRows.js";
 import {
@@ -224,47 +219,16 @@ export async function createSqlitePlanGraphStore(options: {
         const db = await openPlanGraphDatabase(indexPath);
         try {
           await settleBeforeHistoryMutation(db);
-          const promptTarget = promptHistoryTarget(entry.command);
-          const latest = promptTarget
-            ? db
-                .prepare(
-                  `SELECT id, workspace_ref_json, created_at, command_json, affected_json
-                 FROM operation_log WHERE ${activeHistory} AND ${undoOrder} LIMIT 1`
-                )
-                .get(historyKey)
-            : undefined;
-          const latestEntry = latest
-            ? await tryOperationLogCoalescingEntry(latest, workspace)
-            : null;
-          return commitOperationHistoryChange(db, historyKey, () => {
-            truncateRedoBranch(db, historyKey);
-            if (
-              latestEntry &&
-              promptHistoryTarget(latestEntry.command) === promptTarget &&
-              sameWorkspaceRef(latestEntry.workspaceRef, entry.workspaceRef)
-            ) {
-              const updated = db
-                .prepare(
-                  `UPDATE operation_log
-                   SET graph_version_after = ?, command_json = ?, affected_json = ?
-                   WHERE id = ? AND project_root = ?`
-                )
-                .run(
-                  entry.graphVersionAfter,
-                  jsonString(entry.command),
-                  jsonString(mergeAffectedRefs(latestEntry.affected, entry.affected)),
-                  latestEntry.id,
-                  historyKey
-                );
-              requireOperationHistoryChanges(
-                updated,
-                1,
-                "coalesce the PlanGraph operation history row"
-              );
-              return latestEntry.id;
-            }
-            return insertOperationLogEntry(db, historyKey, encodeOperationLogEntry(entry));
-          });
+          const latest = await promptHistoryToCoalesce(
+            db,
+            workspace,
+            entry.command,
+            entry.workspaceRef,
+            entry.graphVersionBefore
+          );
+          return commitOperationHistoryChange(db, historyKey, () =>
+            appendOperationOnCurrentBranch(db, historyKey, encodeOperationLogEntry(entry), latest)
+          );
         } finally {
           db.close();
         }

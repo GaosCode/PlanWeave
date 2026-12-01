@@ -1,3 +1,4 @@
+import { isCanvasTaskPromptEdit } from "../canvasTaskPromptEdit.js";
 import { stableJson } from "../hash.js";
 import {
   parsePlanGraphCommand,
@@ -192,13 +193,7 @@ export function promptHistoryTarget(command: PlanGraphCommand): string | null {
   if (command.type === "updateBlockPrompt") {
     return `block:${command.blockRef}`;
   }
-  if (
-    command.type === "updateTaskFields" &&
-    command.fields.promptMarkdown !== undefined &&
-    command.fields.title === undefined &&
-    command.fields.executor === undefined &&
-    command.fields.acceptance === undefined
-  ) {
+  if (isCanvasTaskPromptEdit(command)) {
     return `task:${command.taskId}`;
   }
   if (

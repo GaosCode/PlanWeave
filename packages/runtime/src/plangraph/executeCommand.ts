@@ -1,3 +1,4 @@
+import { isCanvasTaskPromptEdit, canvasEditTargetPrompts } from "./canvasTaskPromptEdit.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
@@ -12,9 +13,11 @@ import { dirname } from "node:path";
 import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
 import {
+  appliedCanvasEdit,
   canvasFieldEditRef,
   isCanvasFieldEditCommand,
   isCanvasGraphEditCommand,
+  isRecoverableCanvasEdit,
   isCanvasGraphEditPair,
   restoreCanvasFieldEdit,
   verifiedCanvasEditInverse
@@ -76,8 +79,7 @@ import type {
   PlanGraphOperationLog,
   PlanGraphOperationLogEntry,
   ProjectGraphHistoryChange,
-  ProjectGraphHistorySettlement,
-  RecordedCanvasGraphEdit
+  ProjectGraphHistorySettlement
 } from "./ports.js";
 
 export type ExecutePlanGraphCommandOptions = {
@@ -458,13 +460,13 @@ async function executePlanGraphCommandLocked(
   const replaySettlement = canvasReplay?.settlement;
   const loaded = canvasReplay?.loaded ?? (await dependencies.repository.load(options.projectRoot));
   const editRecovery =
-    !historyReplay && recordOperation && isCanvasGraphEditCommand(options.command)
+    !historyReplay && recordOperation && isRecoverableCanvasEdit(options.command)
       ? { command: options.command, canvasWorkspace: loaded.workspace }
       : undefined;
   if (editRecovery) {
     try {
       const command = parsePlanGraphCommand(editRecovery.command);
-      if (!isCanvasGraphEditCommand(command))
+      if (!isRecoverableCanvasEdit(command))
         throw new Error("Canvas edit changed command type during validation.");
       editRecovery.command = command;
       options = { ...options, command };
@@ -615,7 +617,13 @@ async function executePlanGraphCommandLocked(
       packageFingerprint: loaded.graph.packageFingerprint
     });
   }
-  if (isNoopMutation(loaded, mutation)) {
+  if (
+    isNoopMutation(loaded, mutation) ||
+    (isCanvasTaskPromptEdit(options.command) &&
+      !Array.isArray(inverse) &&
+      isCanvasTaskPromptEdit(inverse) &&
+      options.command.fields.promptMarkdown === inverse.fields.promptMarkdown)
+  ) {
     if (canvasReplay && loaded.graph.graphVersion !== canvasReplay.targetVersion) {
       return fail({
         command: options.command,
@@ -685,12 +693,16 @@ async function executePlanGraphCommandLocked(
       }
     : editRecovery && editLog
       ? async (manifest: PlanPackageManifest) => {
-          const { promptMarkdownByPath } = loaded;
+          const { promptPaths, promptMarkdownByPath } = await canvasEditTargetPrompts(
+            loaded,
+            editRecovery.command
+          );
           const historyInverse = verifiedCanvasEditInverse(
             editRecovery.command,
             inverse,
             { manifest, promptMarkdownByPath },
-            loaded.graph.graphVersion
+            loaded.graph.graphVersion,
+            promptPaths
           );
           if (!historyInverse) {
             return diagnostic(
@@ -813,22 +825,6 @@ async function settleCanvasReplay(
     );
   }
   return appliedHistoryReplay(receipt);
-}
-
-function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPlanGraphCommand {
-  const { workspace, command, inverse, packageFingerprint, affected } = recorded.canvas;
-  return {
-    ok: true,
-    workspaceRef: workspace,
-    graphVersion: recorded.graphVersion,
-    packageFingerprint,
-    command,
-    inverse,
-    affected,
-    changedPaths: [workspace.manifestFile],
-    diagnostics: [],
-    operationId: recorded.operationId
-  };
 }
 
 function usesCanvasReplayDuringProjectHistoryCleanup(command: PlanGraphCommand): boolean {

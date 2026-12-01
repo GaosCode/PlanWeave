@@ -1,3 +1,4 @@
+import type { CanvasTaskPromptEdit } from "./canvasTaskPromptEdit.js";
 import type {
   PlanGraphCommand,
   PlanGraphAffectedRefs,
@@ -138,11 +139,13 @@ export type PlanGraphOperationLogAppend = Omit<
   "id" | "createdAt" | "undoneAt"
 >;
 
+export type RecoverableCanvasEdit = CanvasGraphEditCommand | CanvasTaskPromptEdit;
+
 export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
   (
     | { command: ProjectGraphCommand; sourceBefore: ProjectGraphSource }
     | {
-        command: CanvasGraphEditCommand;
+        command: RecoverableCanvasEdit;
         sourceBefore: "canvas_package";
         workspaceRef: ProjectWorkspace;
       }
@@ -151,7 +154,7 @@ export type ProjectGraphEdit = Omit<PlanGraphOperationLogAppend, "command"> &
 export type ProjectGraphEditRecovery =
   | { command: ProjectGraphCommand }
   | {
-      command: CanvasGraphEditCommand;
+      command: RecoverableCanvasEdit;
       canvasWorkspace: ProjectWorkspace;
       retrySourceTaskTitle?: string;
     }
@@ -164,8 +167,8 @@ export type RecordedCanvasGraphEdit = {
   operationId: number;
   canvas: {
     workspace: ProjectWorkspace;
-    command: CanvasGraphEditCommand;
-    inverse: CanvasGraphEditCommand;
+    command: RecoverableCanvasEdit;
+    inverse: RecoverableCanvasEdit;
     packageFingerprint: string;
     affected: PlanGraphAffectedRefs;
   };

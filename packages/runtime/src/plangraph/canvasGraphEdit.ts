@@ -1,3 +1,5 @@
+import { packageFilePath } from "./packageRepository.js";
+import { isCanvasTaskPromptEdit, withTaskPromptText } from "./canvasTaskPromptEdit.js";
 import {
   buildPlanPackageBlockFieldEditMutation,
   buildPlanPackageBlockTitleRestoreMutation,
@@ -12,10 +14,15 @@ import {
 import { dependencyCommandHandler } from "./commandHandlers/dependencyCommands.js";
 import { isPlanGraphCommandDiagnostic, taskFromManifest } from "./commandHandlers/types.js";
 import type { PlanPackageManifest } from "../types.js";
-import type { PlanGraphCommand } from "./commands.js";
+import type { AppliedPlanGraphCommand, PlanGraphCommand } from "./commands.js";
 import { graphVersionFromPackageFingerprint, packageFingerprintFromContent } from "./hash.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
-import type { CanvasFieldEditCommand, CanvasGraphEditCommand } from "./ports.js";
+import type {
+  CanvasFieldEditCommand,
+  CanvasGraphEditCommand,
+  RecoverableCanvasEdit,
+  RecordedCanvasGraphEdit
+} from "./ports.js";
 
 export function isCanvasFieldEditCommand(
   command: PlanGraphCommand
@@ -38,6 +45,12 @@ export function isCanvasGraphEditCommand(
   command: PlanGraphCommand
 ): command is CanvasGraphEditCommand {
   return isCanvasDependencyReplayCommand(command) || isCanvasFieldEditCommand(command);
+}
+
+export function isRecoverableCanvasEdit(
+  command: PlanGraphCommand
+): command is RecoverableCanvasEdit {
+  return isCanvasGraphEditCommand(command) || isCanvasTaskPromptEdit(command);
 }
 
 export function canvasFieldEditRef(command: CanvasFieldEditCommand): string {
@@ -81,11 +94,34 @@ export function isCanvasGraphEditPair(
 }
 
 export function verifiedCanvasEditInverse(
-  command: CanvasGraphEditCommand,
+  command: RecoverableCanvasEdit,
   inverse: PlanGraphCommand | PlanGraphCommand[],
   target: Pick<LoadedPlanGraphPackage, "manifest" | "promptMarkdownByPath">,
-  sourceVersion: string
-): CanvasGraphEditCommand | undefined {
+  sourceVersion: string,
+  promptPaths: string[] = []
+): RecoverableCanvasEdit | undefined {
+  if (isCanvasTaskPromptEdit(command)) {
+    if (
+      Array.isArray(inverse) ||
+      !isCanvasTaskPromptEdit(inverse) ||
+      inverse.taskId !== command.taskId ||
+      !promptPaths.length ||
+      !promptPaths.every(
+        (path) => target.promptMarkdownByPath.get(path) === command.fields.promptMarkdown
+      )
+    )
+      return;
+    const restored = withTaskPromptText(
+      target.promptMarkdownByPath,
+      promptPaths,
+      inverse.fields.promptMarkdown
+    );
+    return graphVersionFromPackageFingerprint(
+      packageFingerprintFromContent(target.manifest, restored)
+    ) === sourceVersion
+      ? inverse
+      : undefined;
+  }
   const version = (manifest: PlanPackageManifest) =>
     graphVersionFromPackageFingerprint(
       packageFingerprintFromContent(manifest, target.promptMarkdownByPath)
@@ -140,4 +176,20 @@ export function verifiedCanvasEditInverse(
       return;
   }
   return inverse;
+}
+
+export function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPlanGraphCommand {
+  const { workspace, command, inverse, packageFingerprint, affected } = recorded.canvas;
+  return {
+    ok: true,
+    workspaceRef: workspace,
+    graphVersion: recorded.graphVersion,
+    packageFingerprint,
+    command,
+    inverse,
+    affected,
+    changedPaths: affected.packageFiles.map((path) => packageFilePath(workspace, path)),
+    diagnostics: [],
+    operationId: recorded.operationId
+  };
 }
