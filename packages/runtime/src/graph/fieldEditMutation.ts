@@ -71,11 +71,15 @@ function optionalText(value: string | null): string | undefined {
   return nonEmpty(value, "executor");
 }
 
-function nonEmptyStringArray(value: string[], field: string): string[] {
-  const normalized = value.map((item, index) => nonEmpty(item, `${field}[${index}]`));
-  if (normalized.length === 0) {
-    throw new Error(`${field} must include at least one item.`);
-  }
+export function normalizeTaskAcceptance(criteria: string[]): string[] {
+  return criteria.map((criterion) => criterion.trim());
+}
+
+function validatedTaskAcceptance(criteria: string[]): string[] {
+  const normalized = normalizeTaskAcceptance(criteria);
+  if (normalized.length === 0) throw new Error("acceptance must include at least one item.");
+  const emptyIndex = normalized.indexOf("");
+  if (emptyIndex !== -1) throw new Error(`acceptance[${emptyIndex}] must not be empty.`);
   return normalized;
 }
 
@@ -274,7 +278,7 @@ function taskFieldEditMutation(
   if (input.acceptance !== undefined) {
     const acceptance = restoreFields
       ? manifestNodeSchema.shape.acceptance.parse(input.acceptance)
-      : nonEmptyStringArray(input.acceptance, "acceptance");
+      : validatedTaskAcceptance(input.acceptance);
     nextTask = { ...nextTask, acceptance };
     updatedFields.push("acceptance");
   }

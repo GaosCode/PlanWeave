@@ -1,3 +1,4 @@
+import { normalizeTaskAcceptance } from "../../graph/fieldEditMutation.js";
 import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGraph.js";
 import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
@@ -74,6 +75,15 @@ function commandKey(command: ProjectGraphEdit["command"]): string {
   return stableJson(JSON.parse(jsonString(command)));
 }
 
+function normalizedEditCommand(command: ProjectGraphEdit["command"]): ProjectGraphEdit["command"] {
+  if (command.type !== "updateTaskFields" || command.fields.acceptance === undefined)
+    return command;
+  return {
+    ...command,
+    fields: { ...command.fields, acceptance: normalizeTaskAcceptance(command.fields.acceptance) }
+  };
+}
+
 function matchesEditRetry(
   command: ProjectGraphEdit["command"],
   retry: ProjectGraphEdit["command"],
@@ -82,8 +92,8 @@ function matchesEditRetry(
 ): boolean {
   if (command.type !== retry.type) return false;
   if (!isCanvasGraphEditCommand(command)) return commandKey(command) === commandKey(retry);
-  const { baseGraphVersion: originalBase, ...recorded } = command;
-  const { baseGraphVersion: retryBase, ...requested } = retry;
+  const { baseGraphVersion: originalBase, ...recorded } = normalizedEditCommand(command);
+  const { baseGraphVersion: retryBase, ...requested } = normalizedEditCommand(retry);
   if (originalBase && originalBase !== sourceVersion) return false;
   return (
     (retryBase === undefined ||
@@ -126,7 +136,8 @@ export function stageProjectGraphEdit(
   edit: ProjectGraphEdit
 ): boolean {
   const root = workspace.rootPath;
-  const entry = encodeOperationLogEntry(edit);
+  const command = normalizedEditCommand(edit.command);
+  const entry = encodeOperationLogEntry({ ...edit, command });
   if (edit.sourceBefore === "canvas_package") {
     parsePlanGraphCommand(JSON.parse(entry.commandJson));
     parsePlanGraphCommandArrayOrSingle(JSON.parse(entry.inverseJson));
@@ -153,7 +164,7 @@ export function stageProjectGraphEdit(
         identity(workspace),
         edit.sourceBefore,
         cursorState(db, root),
-        commandKey(edit.command),
+        commandKey(command),
         entry.workspaceRefJson,
         entry.graphVersionBefore,
         entry.graphVersionAfter,
