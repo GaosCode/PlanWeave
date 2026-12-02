@@ -31,10 +31,17 @@ export function packageFingerprintFromContent(
   manifest: PlanPackageManifest,
   promptMarkdownByPath: ReadonlyMap<string, string>
 ): string {
+  return `pkg-${sha256Hex(serializedPackageContent(manifest, promptMarkdownByPath))}`;
+}
+
+export function serializedPackageContent(
+  manifest: PlanPackageManifest,
+  promptMarkdownByPath: ReadonlyMap<string, string>
+): string {
   const prompts = [...promptMarkdownByPath.entries()].sort(([left], [right]) =>
     left.localeCompare(right)
   );
-  return `pkg-${sha256Hex(stableJson({ manifest, prompts }))}`;
+  return stableJson({ manifest, prompts });
 }
 
 export function graphVersionFromPackageFingerprint(packageFingerprint: string): string {

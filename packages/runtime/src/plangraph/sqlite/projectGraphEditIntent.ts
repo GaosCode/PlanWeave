@@ -1,4 +1,5 @@
 import { manifestFromHistory } from "../../graph/manifestFileRepresentation.js";
+import { historyDatabasePath } from "./legacyLayoutSearch.js";
 import { legacyFieldEditSource, legacyPartialFieldTarget } from "../legacyFieldManifestVersion.js";
 import { appendOperationOnCurrentBranch, promptHistoryToCoalesce } from "./promptHistoryAppend.js";
 import {
@@ -268,46 +269,52 @@ export async function settleProjectGraphEdit(
         (prior?.type !== "updateTaskFields" || prior.fields.title !== retrySourceTaskTitle))
     )
       return conflict;
-    legacySource =
-      initial.source_manifest_text === null
-        ? await legacyFieldEditSource(target.canvas, command, inverse, source, destination)
-        : undefined;
     const retry = "command" in recovery ? recovery.command : undefined;
-    const recordedRetry =
-      legacySource && retry?.baseGraphVersion === graphVersion
-        ? { ...retry, baseGraphVersion: destination }
-        : retry;
+    const atCurrent = retry?.baseGraphVersion === graphVersion;
     if (
-      recordedRetry &&
-      !matchesEditRetry(command, recordedRetry, source, destination, inverse, graphVersion)
+      retry &&
+      !matchesEditRetry(
+        command,
+        atCurrent ? { ...retry, baseGraphVersion: destination } : retry,
+        source,
+        destination,
+        inverse,
+        graphVersion
+      )
     )
       return conflict;
+    const partial =
+      initial.source_manifest_text === null
+        ? await legacyPartialFieldTarget(target.canvas, command, inverse, source, destination)
+        : undefined;
+    if (!partial && initial.source_manifest_text === null)
+      legacySource = await legacyFieldEditSource(
+        target.canvas,
+        command,
+        inverse,
+        source,
+        destination,
+        historyDatabasePath(db)
+      );
     if (!legacySource) {
-      if (initial.source_manifest_text === null) {
-        const partial = await legacyPartialFieldTarget(
-          target.canvas,
-          command,
-          inverse,
-          source,
-          destination
-        );
-        if (partial && partial.graphVersion !== destination) {
-          const migrated = operationHistoryTransaction(db, () => {
-            if (
-              stableJson(pendingProjectGraphEdit(db, root)) !== stableJson(initial) ||
-              initial.cursor_state !== cursorState(db, root)
-            )
-              return false;
-            return (
-              db
-                .prepare(
-                  "UPDATE pending_project_graph_edit SET graph_version_after=?,source_manifest_text=? WHERE project_root=?"
-                )
-                .run(partial.graphVersion, partial.text, root).changes === 1
-            );
-          });
-          return migrated ? settleProjectGraphEdit(db, workspace, recovery) : conflict;
-        }
+      if (retry && !matchesEditRetry(command, retry, source, destination, inverse, graphVersion))
+        return conflict;
+      if (partial && partial.graphVersion !== destination) {
+        const migrated = operationHistoryTransaction(db, () => {
+          if (
+            stableJson(pendingProjectGraphEdit(db, root)) !== stableJson(initial) ||
+            initial.cursor_state !== cursorState(db, root)
+          )
+            return false;
+          return (
+            db
+              .prepare(
+                "UPDATE pending_project_graph_edit SET graph_version_after=?,source_manifest_text=? WHERE project_root=?"
+              )
+              .run(partial.graphVersion, partial.text, root).changes === 1
+          );
+        });
+        return migrated ? settleProjectGraphEdit(db, workspace, recovery) : conflict;
       }
       const completed = await finishPartialFieldWrite(
         db,

@@ -1,5 +1,6 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
+import { historyDatabasePath } from "./legacyLayoutSearch.js";
 import { legacyCommittedFieldSource } from "../legacyFieldManifestVersion.js";
 import { isCanvasGraphEditCommand, isCanvasGraphEditPair } from "../canvasGraphEdit.js";
 import { commandForReplay } from "../commands.js";
@@ -376,6 +377,7 @@ export async function settleProjectGraphHistoryCleanup(
       const source = await legacyCommittedFieldSource(
         target,
         {
+          id: numberColumn(initial, "operation_id"),
           command: parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json"))),
           inverse: parsePlanGraphCommandArrayOrSingle(
             JSON.parse(stringColumn(operation, "inverse_json"))
@@ -384,7 +386,8 @@ export async function settleProjectGraphHistoryCleanup(
           graphVersionAfter: stringColumn(operation, "graph_version_after"),
           sourceManifestText: nullableStringColumn(operation, "source_manifest_text") ?? undefined
         },
-        graph.graphVersion === initial.entry_after ? "undo" : "redo"
+        graph.graphVersion === initial.entry_after ? "undo" : "redo",
+        historyDatabasePath(db)
       );
       if (!source || source !== initial.replacement_before) return replayConflict(replayTarget);
     }

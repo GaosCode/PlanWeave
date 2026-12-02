@@ -1,4 +1,5 @@
 import { canvasFieldEdit, canvasEditTargetPrompts } from "./canvasPromptEdit.js";
+import { withLegacyLayoutWork } from "./sqlite/legacyLayoutSearch.js";
 import { legacyCommittedFieldSource } from "./legacyFieldManifestVersion.js";
 import { packageFilePath } from "./packageRepository.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
@@ -116,10 +117,14 @@ async function withCommandProjectLock(
   apply: (workspace: ProjectWorkspace) => Promise<PlanGraphCommandResult>
 ): Promise<PlanGraphCommandResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
-  return withProjectMutationLock(dirname(workspace.projectFile), async () => {
-    await assertCurrentProjectWorkspace(workspace);
-    return apply(workspace);
-  });
+  return withLegacyLayoutWork((validate) =>
+    withProjectMutationLock(dirname(workspace.projectFile), async () => {
+      const rejected = await validate?.();
+      if (rejected) return rejected;
+      await assertCurrentProjectWorkspace(workspace);
+      return apply(workspace);
+    })
+  );
 }
 
 async function assertCanvasCommandWorkspace(projectRoot: PackageWorkspaceRef): Promise<void> {
@@ -1030,7 +1035,7 @@ async function replayPlanGraphHistory(
     ...defaultPlanGraphCommandDependencies,
     ...options.dependencies
   };
-  const { log } = await dependencies.createIndexStore(options);
+  const { log, indexPath } = await dependencies.createIndexStore(options);
   const undo = direction === "undo";
   const latest = (excludedIds?: readonly number[]) =>
     undo ? log.latestUndoable(excludedIds) : log.latestRedoable(excludedIds);
@@ -1065,7 +1070,7 @@ async function replayPlanGraphHistory(
       result.diagnostics.some((issue) => issue.code === "graph_version_conflict")
     ) {
       const canvas = await dependencies.repository.load(entry.workspaceRef);
-      const source = await legacyCommittedFieldSource(canvas, entry, direction);
+      const source = await legacyCommittedFieldSource(canvas, entry, direction, indexPath);
       if (source) return apply(source);
     }
     return result;
