@@ -103,7 +103,6 @@ function matchesEditRetry(
   inverse?: PlanGraphCommand | PlanGraphCommand[],
   partialVersion?: string
 ): boolean {
-  if (command.type !== retry.type) return false;
   const forward = canvasFieldEdit(normalizedEditCommand(command));
   if (forward?.fields.promptMarkdown !== undefined) {
     const requested = canvasFieldEdit(normalizedEditCommand(retry));
@@ -125,6 +124,7 @@ function matchesEditRetry(
       return false;
     return commandKey(commandForReplay(forward)) === commandKey(commandForReplay(requested));
   }
+  if (command.type !== retry.type) return false;
   if (!isCanvasGraphEditCommand(command)) return commandKey(command) === commandKey(retry);
   const { baseGraphVersion: originalBase, ...recorded } = normalizedEditCommand(command);
   const { baseGraphVersion: retryBase, ...requested } = normalizedEditCommand(retry);
