@@ -25,6 +25,7 @@ import {
   matchesCanvasReplayTarget,
   recoverLegacyCanvasReconnectOrder,
   stageCanvasReplay,
+  type CanvasReplayRecovery,
   type CanvasHistoryReplay
 } from "./canvasDependencyReplay.js";
 import {
@@ -73,7 +74,6 @@ import type {
   PlanGraphCommandDependencies,
   PlanGraphOperationLog,
   PlanGraphOperationLogEntry,
-  ProjectGraphHistoryChange,
   ProjectGraphHistorySettlement
 } from "./ports.js";
 
@@ -839,7 +839,7 @@ async function applyHistoryCommand(
   workspaceRef: PackageWorkspaceRef,
   inverseOf: PlanGraphCommand | undefined,
   projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion" | "recoveryChanges"> & {
-    recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string };
+    recovery?: CanvasReplayRecovery;
     legacySource?: string;
   },
   log: PlanGraphOperationLog
@@ -924,10 +924,7 @@ async function applyHistoryCommand(
         settlement: {
           entry: projectReplay.entry,
           log,
-          recovery: projectReplay.recovery && {
-            ...projectReplay.recovery,
-            cursorId: projectReplay.cursorId
-          }
+          recovery: projectReplay.recovery
         }
       }
     );
@@ -1038,11 +1035,7 @@ async function replayPlanGraphHistory(
   const latest = (excludedIds?: readonly number[]) =>
     undo ? log.latestUndoable(excludedIds) : log.latestRedoable(excludedIds);
   const mark = (id: number) => (undo ? log.markUndone(id) : log.markRedone(id));
-  const replay = async (
-    entry: PlanGraphOperationLogEntry,
-    recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string },
-    cursorId = entry.id
-  ) => {
+  const replay = async (entry: PlanGraphOperationLogEntry, recovery?: CanvasReplayRecovery) => {
     const apply = (legacySource?: string) =>
       applyHistoryCommand(
         options,
@@ -1057,7 +1050,7 @@ async function replayPlanGraphHistory(
             : entry.graphVersionAfter,
           legacySource,
           entry,
-          cursorId,
+          cursorId: recovery?.cursorId ?? entry.id,
           recovery
         },
         log
@@ -1066,6 +1059,7 @@ async function replayPlanGraphHistory(
     const result = await apply();
     if (
       !result.ok &&
+      !recovery?.canvasStaged &&
       canvasFieldEdit(entry.command) &&
       entry.sourceManifestText === undefined &&
       result.diagnostics.some((issue) => issue.code === "graph_version_conflict")
@@ -1161,15 +1155,17 @@ async function replayPlanGraphHistory(
             }
           ]
         : changes;
-    const recovered = selected
-      ? await replay(
-          selected,
-          { changes: settledChanges, projectVersion: result.graphVersion },
-          entry.id
-        )
-      : emptyHistory(direction);
+    const recovery = {
+      changes: settledChanges,
+      projectVersion: result.graphVersion,
+      cursorId: entry.id,
+      canvasStaged: false
+    };
+    const recovered = selected ? await replay(selected, recovery) : emptyHistory(direction);
     if (selected && !recovered.ok)
-      return usesCanvasReplayDuringProjectHistoryCleanup(selected.command) ? recovered : result;
+      return recovery.canvasStaged || selected.command.type === "reconnectTaskDependency"
+        ? recovered
+        : result;
     if (
       !selected ||
       (!isProjectGraphCommand(selected.command) &&

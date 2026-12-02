@@ -604,10 +604,18 @@ describe("project dependency history upgrades", () => {
     const graphBefore = await readFile(graphPath, "utf8");
     const historyBefore = await historyRows(canvas);
     const canvasBefore = await readFile(canvas.manifestFile, "utf8");
+    const other = await resolveProjectCanvasWorkspace(root, "other");
+    const otherBefore = await readFile(other.manifestFile);
+    const cursors = [await log.latestUndoable(), await log.latestRedoable()];
     await expect(redoPlanGraphCommand(options)).resolves.toMatchObject({
       ok: false,
+      command: { type: "addCrossTaskDependency", from: b.from, to: b.to },
+      graphVersion: version((await loadProjectGraph(root)).manifest),
+      changedPaths: [],
       diagnostics: [expect.objectContaining({ code: "project_cross_task_edge_same_canvas" })]
     });
+    expect(await readFile(other.manifestFile)).toEqual(otherBefore);
+    expect([await log.latestUndoable(), await log.latestRedoable()]).toEqual(cursors);
     expect(await historyRows(canvas)).toEqual(historyBefore);
     expect(await readFile(graphPath, "utf8")).toBe(graphBefore);
     expect(await readFile(canvas.manifestFile, "utf8")).toBe(canvasBefore);

@@ -16,14 +16,17 @@ import type {
 } from "./ports.js";
 import { projectGraphVersion } from "./projectGraphTransition.js";
 
+export type CanvasReplayRecovery = {
+  cursorId: number;
+  projectVersion: string;
+  changes: ProjectGraphHistoryChange[];
+  canvasStaged: boolean;
+};
+
 type CanvasReplaySettlement = {
   entry: ProjectGraphHistoryEntry;
   log: PlanGraphOperationLog;
-  recovery?: {
-    cursorId: number;
-    projectVersion: string;
-    changes: ProjectGraphHistoryChange[];
-  };
+  recovery?: CanvasReplayRecovery;
 };
 
 export type CanvasHistoryReplay = {
@@ -126,7 +129,7 @@ export async function stageCanvasReplay(
       return false;
   }
   const { id, graphVersionBefore, graphVersionAfter, undoneAt, command } = entry;
-  return log.stageProjectGraphCleanup({
+  const staged = await log.stageProjectGraphCleanup({
     graphVersionAfter: targetVersion,
     replay: {
       operationId: id,
@@ -151,4 +154,6 @@ export async function stageCanvasReplay(
       }
     ]
   });
+  if (staged && recovery) recovery.canvasStaged = true;
+  return staged;
 }

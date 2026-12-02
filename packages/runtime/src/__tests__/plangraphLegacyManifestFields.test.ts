@@ -6,6 +6,8 @@ import {
   emptyAffectedRefs,
   loadPlanGraphPackage
 } from "../plangraph/index.js";
+import { defaultPlanGraphCommandDependencies } from "../plangraph/adapters.js";
+import { redoPlanGraphCommand, undoPlanGraphCommand } from "../plangraph/executeCommand.js";
 import { projectGraphVersion } from "../plangraph/projectGraphTransition.js";
 import { loadProjectGraph, projectGraphPath } from "../projectGraph/index.js";
 import { openDatabase } from "../plangraph/sqlite/connection.js";
@@ -211,7 +213,9 @@ it.each([
   ["undo", "stage"],
   ["redo", "stage"],
   ["undo", "settlement"],
-  ["redo", "settlement"]
+  ["redo", "settlement"],
+  ["undo", "file changed after commit"],
+  ["redo", "file changed after commit"]
 ] as const)(
   "proves the selected legacy field in mixed %s with %s settlement",
   async (direction, fault) => {
@@ -281,7 +285,49 @@ it.each([
         retired: [],
         pending: []
       });
-      if (fault !== "normal") {
+      if (fault === "file changed after commit") {
+        const repository = defaultPlanGraphCommandDependencies.repository;
+        const replay = undo ? undoPlanGraphCommand : redoPlanGraphCommand;
+        const external = JSON.parse(wanted.toString());
+        external.nodes[1].title = "Changed before settlement";
+        const third = Buffer.from(JSON.stringify(external));
+        const result = await replay({
+          projectRoot: canvas,
+          dependencies: {
+            repository: {
+              ...repository,
+              commit: async (options) => {
+                const diagnostics = await repository.commit(options);
+                if (!diagnostics.length) {
+                  expect(await readFile(canvas.manifestFile)).toEqual(wanted);
+                  await writeFile(canvas.manifestFile, third);
+                }
+                return diagnostics;
+              }
+            }
+          }
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          command: { type: "updateBlockFields" },
+          diagnostics: [
+            expect.objectContaining({ code: "graph_version_conflict", path: "manifest.json" })
+          ]
+        });
+        const refused = await state();
+        expect(refused).toEqual({ ...before, bytes: third, pending: refused.pending });
+        expect(refused.pending.map((r) => r.operation_id)).toEqual(
+          [id, legacyId].sort((a, b) => a - b)
+        );
+        await expect(apply()).resolves.toMatchObject({
+          ok: false,
+          diagnostics: [
+            expect.objectContaining({ code: "graph_version_conflict", path: "manifest.json" })
+          ]
+        });
+        expect(await state()).toEqual(refused);
+        await writeFile(canvas.manifestFile, wanted);
+      } else if (fault !== "normal") {
         const stage = fault === "stage";
         const event = stage
           ? "INSERT ON pending_project_graph_history_cleanup"
