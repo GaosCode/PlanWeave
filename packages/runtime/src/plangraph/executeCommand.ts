@@ -19,6 +19,7 @@ import { ZodError } from "zod";
 import { defaultPlanGraphCommandDependencies } from "./adapters.js";
 import {
   appliedCanvasEdit,
+  canvasFieldRestoration,
   isCanvasGraphEditCommand,
   isCanvasGraphEditPair,
   restoreCanvasFieldEdit,
@@ -583,7 +584,7 @@ async function executePlanGraphCommandLocked(
   try {
     mutation =
       canvasReplay?.direction === "undo" && fields
-        ? restoreCanvasFieldEdit(loaded.manifest, fields)
+        ? restoreCanvasFieldEdit(loaded.manifest, fields, canvasReplay.blockExecutorRestores)
         : handler.mutation(loaded, options.command);
     if (!isDiagnostic(mutation) && options.command.type === "updateReviewPipeline") {
       mutation = await prepareReviewPipelineMutation(
@@ -904,10 +905,12 @@ async function applyHistoryCommand(
     (!projectReplay.recovery ||
       usesCanvasReplayDuringProjectHistoryCleanup(projectReplay.entry.command))
   ) {
+    const restoration = Array.isArray(command) ? canvasFieldRestoration(command) : undefined;
+    const primary = Array.isArray(command) ? restoration?.edit : command;
     if (
       !isCanvasGraphEditPair(projectReplay.entry.command, projectReplay.entry.inverse) ||
-      Array.isArray(command) ||
-      !isCanvasGraphEditCommand(command)
+      !primary ||
+      !isCanvasGraphEditCommand(primary)
     ) {
       return fail({
         command: projectReplay.entry.command,
@@ -926,12 +929,13 @@ async function applyHistoryCommand(
       {
         ...options,
         projectRoot: loaded.workspace,
-        command: await commandForHistoryReplay(command, loaded.workspace.packageDir, inverseOf),
+        command: await commandForHistoryReplay(primary, loaded.workspace.packageDir, inverseOf),
         recordOperation: false,
         dependencies
       },
       {
         direction: projectReplay.direction,
+        blockExecutorRestores: restoration?.overrides,
         targetVersion: projectReplay.targetVersion,
         loaded,
         settlement: {

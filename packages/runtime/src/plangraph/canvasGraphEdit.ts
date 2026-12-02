@@ -20,6 +20,7 @@ import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   CanvasFieldEditCommand,
   CanvasGraphEditCommand,
+  CanvasGraphEditInverse,
   RecordedCanvasGraphEdit
 } from "./ports.js";
 
@@ -35,28 +36,59 @@ export function applyCanvasFieldEdit(manifest: PlanPackageManifest, edit: Canvas
     : buildPlanPackageBlockFieldEditMutation(manifest, { blockRef: edit.blockRef, ...edit.fields });
 }
 
+export function canvasFieldRestoration(inverse: PlanGraphCommand | PlanGraphCommand[]) {
+  const primary = Array.isArray(inverse) ? inverse[0] : inverse;
+  const edit = primary && canvasFieldEdit(primary);
+  if (!edit) return;
+  const overrides = new Map<string, string>();
+  if (Array.isArray(inverse)) {
+    if (
+      inverse.length < 2 ||
+      edit.type !== "updateTaskFields" ||
+      edit.fields.executor === undefined
+    )
+      return;
+    for (const block of inverse.slice(1)) {
+      if (block.type !== "updateBlockFields") return;
+      const [taskId, blockId, extra] = block.blockRef.split("#");
+      if (
+        taskId !== edit.taskId ||
+        !blockId ||
+        extra !== undefined ||
+        typeof block.fields.executor !== "string" ||
+        Object.keys(block.fields).some((key) => key !== "executor") ||
+        overrides.has(blockId)
+      )
+        return;
+      overrides.set(blockId, block.fields.executor);
+    }
+  }
+  return { edit, overrides };
+}
+
 export function restoreCanvasFieldEdit(
   manifest: PlanPackageManifest,
-  command: CanvasFieldEditCommand
+  command: CanvasFieldEditCommand,
+  overrides?: ReadonlyMap<string, string>
 ) {
   return command.type === "updateTaskFields"
-    ? buildPlanPackageTaskFieldRestoreMutation(manifest, command.taskId, command.fields)
+    ? buildPlanPackageTaskFieldRestoreMutation(manifest, command.taskId, command.fields, overrides)
     : buildPlanPackageBlockFieldRestoreMutation(manifest, command.blockRef, command.fields);
 }
 
 export function isCanvasGraphEditPair(
   command: CanvasGraphEditCommand,
   inverse: PlanGraphCommand | PlanGraphCommand[]
-): inverse is CanvasGraphEditCommand {
+): inverse is CanvasGraphEditInverse {
   if (isCanvasDependencyReplayCommand(command))
     return isCanvasDependencyReplayPair(command, inverse);
-  if (Array.isArray(inverse)) return false;
   const forward = canvasFieldEdit(command);
-  const back = canvasFieldEdit(inverse);
+  const back = canvasFieldRestoration(inverse)?.edit;
   if (
     !forward ||
     !back ||
     forward.type !== back.type ||
+    (forward.fields.executor === undefined) !== (back.fields.executor === undefined) ||
     canvasFieldEditRef(forward) !== canvasFieldEditRef(back) ||
     (forward.fields.promptMarkdown === undefined) !== (back.fields.promptMarkdown === undefined)
   )
@@ -82,7 +114,7 @@ export function verifiedCanvasEditInverse(
   target: Pick<LoadedPlanGraphPackage, "manifest" | "promptMarkdownByPath">,
   sourceVersion: string,
   promptPaths: string[] = []
-): CanvasGraphEditCommand | undefined {
+): CanvasGraphEditInverse | undefined {
   const version = (
     manifest: PlanPackageManifest,
     prompts: ReadonlyMap<string, string> = target.promptMarkdownByPath
@@ -90,8 +122,9 @@ export function verifiedCanvasEditInverse(
   if (!isCanvasDependencyReplayCommand(command)) {
     if (!isCanvasGraphEditPair(command, inverse)) return;
     const forward = canvasFieldEdit(command);
-    const back = canvasFieldEdit(inverse);
-    if (!forward || !back) return;
+    const restoration = canvasFieldRestoration(inverse);
+    if (!forward || !restoration) return;
+    const { edit: back, overrides } = restoration;
     const markdown = forward.fields.promptMarkdown;
     const priorMarkdown = back.fields.promptMarkdown;
     if (
@@ -117,7 +150,12 @@ export function verifiedCanvasEditInverse(
         forward.fields.acceptance?.some((item) => !item.trim()))
     )
       return;
-    const restored = restoreCanvasFieldEdit(manifest, back).nextManifest;
+    if (
+      overrides.size &&
+      task.blocks.filter((block) => overrides.has(block.id)).length !== overrides.size
+    )
+      return;
+    const restored = restoreCanvasFieldEdit(manifest, back, overrides).nextManifest;
     if (version(restored, originalPrompts) !== sourceVersion) return;
     const reapplied = applyCanvasFieldEdit(restored, forward);
     return version(reapplied.nextManifest) === version(manifest) ? inverse : undefined;

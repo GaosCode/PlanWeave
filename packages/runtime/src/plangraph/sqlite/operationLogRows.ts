@@ -191,6 +191,7 @@ export function promptHistoryTarget(command: PlanGraphCommand): string | null {
   if (
     edit?.fields.promptMarkdown !== undefined &&
     edit.fields.title === undefined &&
+    edit.fields.executor === undefined &&
     (edit.type !== "updateTaskFields" || edit.fields.acceptance === undefined)
   ) {
     return (edit.type === "updateTaskFields" ? "task:" : "block:") + canvasFieldEditRef(edit);

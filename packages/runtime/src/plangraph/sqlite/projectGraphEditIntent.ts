@@ -10,6 +10,7 @@ import { loadProjectGraphForWorkspace } from "../../projectGraph/loadProjectGrap
 import type { ProjectGraphSource } from "../../projectGraph/types.js";
 import type { ProjectWorkspace } from "../../types.js";
 import {
+  canvasFieldRestoration,
   isCanvasGraphEditCommand,
   verifiedCanvasEditInverse,
   restoreCanvasFieldEdit
@@ -106,7 +107,7 @@ function matchesEditRetry(
   const forward = canvasFieldEdit(normalizedEditCommand(command));
   if (forward?.fields.promptMarkdown !== undefined) {
     const requested = canvasFieldEdit(normalizedEditCommand(retry));
-    const back = inverse && !Array.isArray(inverse) && canvasFieldEdit(inverse);
+    const back = inverse && canvasFieldRestoration(inverse)?.edit;
     if (
       !requested ||
       !back ||
@@ -245,15 +246,14 @@ export async function settleProjectGraphEdit(
     );
     const source = stringColumn(initial, "graph_version_before"),
       destination = stringColumn(initial, "graph_version_after");
+    const prior = canvasFieldRestoration(inverse)?.edit;
     if (
       !isCanvasGraphEditCommand(command) ||
       initial.command_key !== commandKey(command) ||
       initial.project_edge_restore_index !== null ||
       initial.project_identity !== identity(target.workspace) ||
       (retrySourceTaskTitle !== undefined &&
-        (Array.isArray(inverse) ||
-          inverse.type !== "updateTaskFields" ||
-          inverse.fields.title !== retrySourceTaskTitle)) ||
+        (prior?.type !== "updateTaskFields" || prior.fields.title !== retrySourceTaskTitle)) ||
       ("command" in recovery &&
         (!("canvasWorkspace" in recovery) ||
           !sameWorkspaceRef(target.workspace, recovery.canvasWorkspace) ||
@@ -335,18 +335,18 @@ export async function settleProjectGraphEdit(
     const sourceVersion = stringColumn(pending, "graph_version_before");
     const edgeRestoreIndex = pending.project_edge_restore_index;
     if (!isProjectGraphCommand(command) && !isCanvasGraphEditCommand(command)) return conflict;
-    const prior =
-      inverseCommand && !Array.isArray(inverseCommand) && canvasFieldEdit(inverseCommand);
+    const restoration = inverseCommand && canvasFieldRestoration(inverseCommand);
     const partialVersion =
       prompt &&
-      prior &&
+      restoration &&
       target.canvas &&
       "command" in recovery &&
       recovery.command.baseGraphVersion !== undefined &&
       recovery.command.baseGraphVersion !== graphVersion &&
       recovery.command.baseGraphVersion !== sourceVersion
         ? canvasContentVersion(
-            restoreCanvasFieldEdit(target.canvas.manifest, prior).nextManifest,
+            restoreCanvasFieldEdit(target.canvas.manifest, restoration.edit, restoration.overrides)
+              .nextManifest,
             target.canvas.promptMarkdownByPath
           )
         : undefined;
@@ -386,7 +386,8 @@ export async function settleProjectGraphEdit(
       if (!inverse) return conflict;
       if (
         retrySourceTaskTitle !== undefined &&
-        (inverse.type !== "updateTaskFields" || inverse.fields.title !== retrySourceTaskTitle)
+        (restoration?.edit.type !== "updateTaskFields" ||
+          restoration.edit.fields.title !== retrySourceTaskTitle)
       )
         return conflict;
       canvasReceipt = {

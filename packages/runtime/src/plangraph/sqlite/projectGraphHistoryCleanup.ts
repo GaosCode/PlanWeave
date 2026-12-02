@@ -128,7 +128,6 @@ function replayedHistory(
   commandJson: string,
   operation: Record<string, unknown>
 ): CompletedReplay | undefined {
-  const command = parsePlanGraphCommand(JSON.parse(commandJson));
   const receipt = {
     kind: "replayed",
     workspace: target.workspace,
@@ -137,19 +136,25 @@ function replayedHistory(
     direction
   } as const;
   if (!target.canvas) {
+    const command = parsePlanGraphCommand(JSON.parse(commandJson));
     return isProjectGraphCommand(command) ? { ...receipt, command } : undefined;
   }
-  const inverse = parsePlanGraphCommand(
-    JSON.parse(stringColumn(operation, direction === "undo" ? "command_json" : "inverse_json"))
+  const forward = parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json")));
+  const inverse = parsePlanGraphCommandArrayOrSingle(
+    JSON.parse(stringColumn(operation, "inverse_json"))
   );
-  if (!isCanvasGraphEditCommand(command) || !isCanvasGraphEditPair(command, inverse)) {
-    return;
-  }
+  if (!isCanvasGraphEditCommand(forward) || !isCanvasGraphEditPair(forward, inverse)) return;
+  const primary = Array.isArray(inverse) ? inverse[0] : inverse;
+  const undo = direction === "undo";
   return {
     ...receipt,
-    command: commandForReplay(command),
+    command: commandForReplay(undo ? primary : forward),
     canvas: {
-      inverse: commandForReplay(inverse),
+      inverse: undo
+        ? commandForReplay(forward)
+        : Array.isArray(inverse)
+          ? inverse.map(commandForReplay)
+          : commandForReplay(inverse),
       contentChanged: operation.graph_version_before !== operation.graph_version_after,
       packageFingerprint: target.canvas.graph.packageFingerprint,
       affected: parseAffected(stringColumn(operation, "affected_json"))
@@ -201,7 +206,8 @@ function takeReplayAcknowledgement(
     stringColumn(ack, "command_json"),
     operation
   );
-  if (!replay) return replayConflict(target);
+  if (!replay || (target.canvas && jsonString(replay.command) !== ack.command_json))
+    return replayConflict(target);
   discardReplayAcknowledgement(db, historyKey);
   return replay;
 }

@@ -835,6 +835,7 @@
         "plangraphDependencyHistory.test.ts",
         "plangraphCanvasEditRecovery.test.ts",
         "plangraphCanvasFieldEditRecovery.test.ts",
+        "plangraphCanvasExecutorPromptHistory.test.ts",
         "plangraphCanvasPromptHistory.test.ts",
         "plangraphCanvasTaskPromptRecovery.test.ts",
         "plangraphCanvasTaskTitleHistory.test.ts",

@@ -9,6 +9,7 @@ import { manifestSchema } from "../../schema/manifest.js";
 import type { PlanPackageManifest, ProjectWorkspace } from "../../types.js";
 import {
   applyCanvasFieldEdit,
+  canvasFieldRestoration,
   isCanvasGraphEditCommand,
   isCanvasGraphEditPair,
   restoreCanvasFieldEdit,
@@ -53,7 +54,8 @@ export async function finishPartialFieldWrite(
     return false;
   const { command, inverse } = write;
   const forward = canvasFieldEdit(command);
-  const back = canvasFieldEdit(inverse);
+  const restoration = canvasFieldRestoration(inverse);
+  const back = restoration?.edit;
   const undo = write.direction === "undo";
   const from = undo ? forward : back;
   const to = undo ? back : forward;
@@ -94,7 +96,7 @@ export async function finishPartialFieldWrite(
       const before = withPromptText(current.promptMarkdownByPath, paths, prior);
       if (canvasContentVersion(current.manifest, before) !== write.source) return false;
       const mutation = undo
-        ? restoreCanvasFieldEdit(current.manifest, to)
+        ? restoreCanvasFieldEdit(current.manifest, to, restoration?.overrides)
         : applyCanvasFieldEdit(current.manifest, to);
       const manifest = manifestSchema.parse(mutation.nextManifest);
       if (

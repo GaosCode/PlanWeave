@@ -243,15 +243,20 @@ export function buildPlanPackageTaskFieldEditMutation(
 export function buildPlanPackageTaskFieldRestoreMutation(
   manifest: PlanPackageManifest,
   taskId: string,
-  fields: Pick<PlanPackageTaskFieldEditInput, "title" | "acceptance" | "promptMarkdown">
+  fields: Pick<
+    PlanPackageTaskFieldEditInput,
+    "title" | "acceptance" | "promptMarkdown" | "executor"
+  >,
+  blockExecutors?: ReadonlyMap<string, string>
 ): PlanPackageTaskFieldEditMutation {
-  return taskFieldEditMutation(manifest, { taskId, ...fields }, true);
+  return taskFieldEditMutation(manifest, { taskId, ...fields }, true, blockExecutors);
 }
 
 function taskFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageTaskFieldEditInput,
-  restoreFields = false
+  restoreFields = false,
+  blockExecutors?: ReadonlyMap<string, string>
 ): PlanPackageTaskFieldEditMutation {
   const task = requireTask(manifest, input.taskId);
   const updatedFields: string[] = [];
@@ -267,12 +272,16 @@ function taskFieldEditMutation(
     updatedFields.push("prompt");
   }
   if (input.executor !== undefined) {
-    const executor = optionalText(input.executor);
+    const executor = restoreFields ? (input.executor ?? undefined) : optionalText(input.executor);
     nextTask = {
       ...nextTask,
-      ...(executor === undefined ? { executor: undefined } : { executor }),
-      blocks: nextTask.blocks.map((block) => ({ ...block, executor: undefined }))
+      blocks: nextTask.blocks.map(({ executor: _previous, ...block }) => {
+        const original = blockExecutors?.get(block.id);
+        return original === undefined ? block : { ...block, executor: original };
+      })
     };
+    if (executor === undefined) delete nextTask.executor;
+    else nextTask.executor = executor;
     updatedFields.push("executor");
   }
   if (input.acceptance !== undefined) {

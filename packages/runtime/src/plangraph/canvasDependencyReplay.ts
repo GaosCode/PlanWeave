@@ -31,6 +31,7 @@ export type CanvasHistoryReplay = {
   targetVersion: string;
   loaded: LoadedPlanGraphPackage;
   settlement?: CanvasReplaySettlement;
+  blockExecutorRestores?: ReadonlyMap<string, string>;
 };
 
 export function isCanvasDependencyReplayCommand(

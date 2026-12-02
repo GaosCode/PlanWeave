@@ -109,6 +109,8 @@ export type CanvasGraphEditCommand =
   | UpdateTaskPromptCommand
   | UpdateBlockPromptCommand;
 
+export type CanvasGraphEditInverse = CanvasGraphEditCommand | CanvasFieldEditCommand[];
+
 export type ProjectGraphHistorySettlement =
   | { kind: "conflict"; graphVersion: string; canvas?: true }
   | ({
@@ -124,7 +126,7 @@ export type ProjectGraphHistorySettlement =
           canvas: {
             packageFingerprint: string;
             contentChanged: boolean;
-            inverse: CanvasGraphEditCommand;
+            inverse: CanvasGraphEditInverse;
             affected: PlanGraphAffectedRefs;
           };
         }
@@ -168,7 +170,7 @@ export type RecordedCanvasGraphEdit = {
   canvas: {
     workspace: ProjectWorkspace;
     command: CanvasGraphEditCommand;
-    inverse: CanvasGraphEditCommand;
+    inverse: CanvasGraphEditInverse;
     packageFingerprint: string;
     affected: PlanGraphAffectedRefs;
   };

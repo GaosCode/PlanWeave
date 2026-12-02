@@ -36,7 +36,9 @@ export function canvasFieldEdit(command: PlanGraphCommand): CanvasFieldEditComma
         key === "title" ||
         key === "promptMarkdown" ||
         key === "basePromptHash" ||
-        (command.type === "updateTaskFields" && key === "acceptance")
+        (command.type === "updateTaskFields" &&
+          (key === "acceptance" ||
+            (key === "executor" && command.fields.promptMarkdown !== undefined)))
     )
   )
     return command;
