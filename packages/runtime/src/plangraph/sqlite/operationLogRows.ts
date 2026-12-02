@@ -1,4 +1,4 @@
-import { canvasFieldEdit, canvasFieldEditRef } from "../canvasPromptEdit.js";
+import { canvasFieldEdit, canvasFieldEditRef, editedFieldNames } from "../canvasPromptEdit.js";
 import { stableJson } from "../hash.js";
 import {
   parsePlanGraphCommand,
@@ -158,6 +158,9 @@ function operationLogReplay(
     command,
     inverse,
     undoneAt: nullableStringColumn(row, "undone_at"),
+    ...(typeof row.source_manifest_text === "string" && {
+      sourceManifestText: row.source_manifest_text
+    }),
     ...(edgeRestoreIndex === undefined ? {} : { edgeRestoreIndex })
   };
 }
@@ -188,12 +191,7 @@ export async function tryOperationLogCoalescingEntry(
 
 export function promptHistoryTarget(command: PlanGraphCommand): string | null {
   const edit = canvasFieldEdit(command);
-  if (
-    edit?.fields.promptMarkdown !== undefined &&
-    edit.fields.title === undefined &&
-    edit.fields.executor === undefined &&
-    (edit.type !== "updateTaskFields" || edit.fields.acceptance === undefined)
-  ) {
+  if (edit?.fields.promptMarkdown !== undefined && editedFieldNames(edit).length === 1) {
     return (edit.type === "updateTaskFields" ? "task:" : "block:") + canvasFieldEditRef(edit);
   }
   return null;

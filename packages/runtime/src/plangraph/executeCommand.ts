@@ -1,12 +1,8 @@
-import {
-  canvasFieldEdit,
-  canvasFieldEditRef,
-  canvasEditTargetPrompts
-} from "./canvasPromptEdit.js";
+import { canvasFieldEdit, canvasEditTargetPrompts } from "./canvasPromptEdit.js";
+import { legacyCommittedFieldSource } from "./legacyFieldManifestVersion.js";
 import { packageFilePath } from "./packageRepository.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
-import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
 import type { PlanPackageGraphMutation } from "../graph/mutation.js";
@@ -23,7 +19,7 @@ import {
   isCanvasGraphEditCommand,
   isCanvasGraphEditPair,
   restoreCanvasFieldEdit,
-  verifiedCanvasEditInverse
+  stageCanvasGraphEdit
 } from "./canvasGraphEdit.js";
 import {
   matchesCanvasReplayTarget,
@@ -49,11 +45,7 @@ import {
   prepareReviewPipelineInverse,
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
-import {
-  graphVersionFromPackageFingerprint,
-  packageFingerprintFromContent,
-  stableJson
-} from "./hash.js";
+import { stableJson } from "./hash.js";
 import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 import {
   appliedProjectGraphCommand,
@@ -714,37 +706,17 @@ async function executePlanGraphCommandLocked(
         return replaySettlement ? stageCanvasReplay(canvasReplay, replaySettlement) : true;
       }
     : editRecovery && editLog
-      ? async (manifest: PlanPackageManifest) => {
-          const { promptPaths, promptMarkdownByPath } = await canvasEditTargetPrompts(
-            loaded,
-            editRecovery.command
-          );
-          const historyInverse = verifiedCanvasEditInverse(
-            editRecovery.command,
-            inverse,
-            { manifest, promptMarkdownByPath },
-            loaded.graph.graphVersion,
-            promptPaths
-          );
-          if (!historyInverse) {
-            return diagnostic(
-              "history_inverse_mismatch",
-              "The recorded edit and its inverse would not reproduce the original and changed canvas versions.",
-              fields ? canvasFieldEditRef(fields) : "edges"
-            );
-          }
+      ? async (manifest: PlanPackageManifest, sourceText?: string) => {
           try {
-            return await editLog.stageProjectGraphEdit({
-              sourceBefore: "canvas_package",
-              workspaceRef: await capturePackageStorageIdentity(loaded.workspace),
-              command: editRecovery.command,
-              inverse: historyInverse,
+            return await stageCanvasGraphEdit(
+              loaded,
+              editRecovery.command,
+              inverse,
               affected,
-              graphVersionBefore: loaded.graph.graphVersion,
-              graphVersionAfter: graphVersionFromPackageFingerprint(
-                packageFingerprintFromContent(manifest, promptMarkdownByPath)
-              )
-            });
+              manifest,
+              sourceText,
+              editLog
+            );
           } catch (error) {
             return invalidCanvasHistoryPayload(error);
           }
@@ -753,14 +725,23 @@ async function executePlanGraphCommandLocked(
   const commitDiagnostics = await dependencies.repository.commit({
     projectRoot: options.projectRoot,
     mutation,
+    fieldHistory:
+      fields && (editRecovery || canvasReplay)
+        ? {
+            restoreManifestText:
+              canvasReplay?.direction === "undo"
+                ? replaySettlement?.entry.sourceManifestText
+                : undefined
+          }
+        : undefined,
     history: {
       indexPath: options.indexPath,
       changesHistory: recordOperation || historyReplay !== undefined
     },
     beforeWrite:
       stage &&
-      (async (manifest) => {
-        const staged = await stage(manifest);
+      (async (manifest, sourceText) => {
+        const staged = await stage(manifest, sourceText);
         if (typeof staged !== "boolean") return staged;
         if (!staged) {
           return diagnostic(
@@ -859,6 +840,7 @@ async function applyHistoryCommand(
   inverseOf: PlanGraphCommand | undefined,
   projectReplay: Omit<ProjectGraphHistoryReplay, "expectedVersion" | "recoveryChanges"> & {
     recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string };
+    legacySource?: string;
   },
   log: PlanGraphOperationLog
 ): Promise<PlanGraphCommandResult> {
@@ -936,6 +918,7 @@ async function applyHistoryCommand(
       {
         direction: projectReplay.direction,
         blockExecutorRestores: restoration?.overrides,
+        legacySource: projectReplay.legacySource,
         targetVersion: projectReplay.targetVersion,
         loaded,
         settlement: {
@@ -1055,26 +1038,44 @@ async function replayPlanGraphHistory(
   const latest = (excludedIds?: readonly number[]) =>
     undo ? log.latestUndoable(excludedIds) : log.latestRedoable(excludedIds);
   const mark = (id: number) => (undo ? log.markUndone(id) : log.markRedone(id));
-  const replay = (
+  const replay = async (
     entry: PlanGraphOperationLogEntry,
     recovery?: { changes: ProjectGraphHistoryChange[]; projectVersion: string },
     cursorId = entry.id
-  ) =>
-    applyHistoryCommand(
-      options,
-      undo ? entry.inverse : entry.command,
-      undo ? entry.graphVersionAfter : entry.graphVersionBefore,
-      entry.workspaceRef,
-      undo ? entry.command : undefined,
-      {
-        direction,
-        targetVersion: undo ? entry.graphVersionBefore : entry.graphVersionAfter,
-        entry,
-        cursorId,
-        recovery
-      },
-      log
-    );
+  ) => {
+    const apply = (legacySource?: string) =>
+      applyHistoryCommand(
+        options,
+        undo ? entry.inverse : entry.command,
+        undo ? entry.graphVersionAfter : (legacySource ?? entry.graphVersionBefore),
+        entry.workspaceRef,
+        undo ? entry.command : undefined,
+        {
+          direction,
+          targetVersion: undo
+            ? (legacySource ?? entry.graphVersionBefore)
+            : entry.graphVersionAfter,
+          legacySource,
+          entry,
+          cursorId,
+          recovery
+        },
+        log
+      );
+
+    const result = await apply();
+    if (
+      !result.ok &&
+      canvasFieldEdit(entry.command) &&
+      entry.sourceManifestText === undefined &&
+      result.diagnostics.some((issue) => issue.code === "graph_version_conflict")
+    ) {
+      const canvas = await dependencies.repository.load(entry.workspaceRef);
+      const source = await legacyCommittedFieldSource(canvas, entry, direction);
+      if (source) return apply(source);
+    }
+    return result;
+  };
 
   try {
     const edit = await log.settleProjectGraphEdit({ history: true });
@@ -1168,7 +1169,7 @@ async function replayPlanGraphHistory(
         )
       : emptyHistory(direction);
     if (selected && !recovered.ok)
-      return selected.command.type === "reconnectTaskDependency" ? recovered : result;
+      return usesCanvasReplayDuringProjectHistoryCleanup(selected.command) ? recovered : result;
     if (
       !selected ||
       (!isProjectGraphCommand(selected.command) &&

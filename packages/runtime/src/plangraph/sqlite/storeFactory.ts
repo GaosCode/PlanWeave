@@ -48,7 +48,7 @@ import {
 import { ensureSchema } from "./schema.js";
 
 const historyReplayColumns = `id, workspace_ref_json, created_at, graph_version_before,
-  graph_version_after, command_json, inverse_json, undone_at`;
+  graph_version_after, command_json, inverse_json, undone_at, source_manifest_text`;
 const edgeRestoreIndexColumn = `CASE
   WHEN typeof(project_edge_restore_index) = 'integer'
     AND project_edge_restore_index NOT BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}

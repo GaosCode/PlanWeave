@@ -193,16 +193,8 @@ export const blockCommandHandler: PlanGraphCommandHandler<BlockCommand> = {
     }
     if (command.type === "updateBlockFields") {
       return buildPlanPackageBlockFieldEditMutation(loaded.manifest, {
-        blockRef: command.blockRef,
-        title: command.fields.title,
-        promptMarkdown: command.fields.promptMarkdown,
-        executor: command.fields.executor,
-        dependsOn: command.fields.dependsOn,
-        sharedResources: command.fields.sharedResources,
-        requiredCapabilities: command.fields.requiredCapabilities,
-        reviewRequired: command.fields.reviewRequired,
-        maxFeedbackCycles: command.fields.maxFeedbackCycles,
-        reviewHook: command.fields.reviewHook
+        ...command.fields,
+        blockRef: command.blockRef
       });
     }
     if (command.type === "addBlock" || command.type === "restoreBlock") {

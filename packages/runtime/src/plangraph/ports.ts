@@ -53,8 +53,10 @@ export type PlanGraphPackageRepository = {
   commit(options: {
     projectRoot: PackageWorkspaceRef;
     mutation: PlanPackageGraphMutation;
+    fieldHistory?: { restoreManifestText?: string };
     beforeWrite?: (
-      manifest: PlanPackageManifest
+      manifest: PlanPackageManifest,
+      sourceText?: string
     ) => Promise<PlanGraphCommandDiagnostic | undefined>;
     history?: CanvasOperationHistoryWrite;
   }): Promise<PlanGraphCommandDiagnostic[]>;
@@ -72,6 +74,7 @@ export type PlanGraphOperationLogEntry = {
   createdAt: string;
   undoneAt: string | null;
   edgeRestoreIndex?: number;
+  sourceManifestText?: string;
 };
 
 export type ProjectGraphHistoryChange = Pick<

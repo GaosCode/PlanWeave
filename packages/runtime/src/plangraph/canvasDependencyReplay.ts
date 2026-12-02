@@ -31,6 +31,7 @@ export type CanvasHistoryReplay = {
   targetVersion: string;
   loaded: LoadedPlanGraphPackage;
   settlement?: CanvasReplaySettlement;
+  legacySource?: string;
   blockExecutorRestores?: ReadonlyMap<string, string>;
 };
 
@@ -112,7 +113,7 @@ export function recoverLegacyCanvasReconnectOrder(
 }
 
 export async function stageCanvasReplay(
-  { direction, targetVersion, loaded }: CanvasHistoryReplay,
+  { direction, targetVersion, loaded, legacySource }: CanvasHistoryReplay,
   { entry, log, recovery }: CanvasReplaySettlement
 ): Promise<boolean> {
   const canvasWorkspace = await capturePackageStorageIdentity(loaded.workspace);
@@ -134,13 +135,19 @@ export async function stageCanvasReplay(
       canvasWorkspace,
       projectGraphVersion: recovery?.projectVersion
     },
-    changes: recovery?.changes ?? [
+    changes: [
+      ...(recovery?.changes.filter((change) => change.id !== id) ?? []),
       {
         id,
         graphVersionBefore,
         graphVersionAfter,
         undoneAt,
-        replacement: { graphVersionBefore, graphVersionAfter, command, replayDirection: direction }
+        replacement: {
+          graphVersionBefore: legacySource ?? graphVersionBefore,
+          graphVersionAfter,
+          command,
+          replayDirection: direction
+        }
       }
     ]
   });

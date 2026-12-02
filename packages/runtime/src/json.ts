@@ -51,6 +51,14 @@ export async function writeJsonFile(
   value: unknown,
   options?: WriteJsonFileOptions
 ): Promise<void> {
+  return writeTextFileAtomically(path, `${JSON.stringify(value, null, 2)}\n`, options);
+}
+
+export async function writeTextFileAtomically(
+  path: string,
+  text: string,
+  options?: WriteJsonFileOptions
+): Promise<void> {
   const directory = dirname(path);
   const temporaryPath = join(
     directory,
@@ -59,7 +67,7 @@ export async function writeJsonFile(
   const doRename = options?.rename ?? rename;
   await mkdir(directory, { recursive: true });
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await writeFile(temporaryPath, text, "utf8");
     await renameWithRetry(doRename, temporaryPath, path);
   } catch (error) {
     await rm(temporaryPath, { force: true });

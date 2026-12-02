@@ -184,6 +184,8 @@ export function ensureSchema(db: SqliteDatabase): void {
     }
   }
   const replayTables = [
+    ["operation_log", [["source_manifest_text", "TEXT"]]],
+    ["pending_project_graph_edit", [["source_manifest_text", "TEXT"]]],
     [
       "pending_project_graph_history_cleanup",
       [

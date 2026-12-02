@@ -4,15 +4,18 @@ import type {
   ReviewPipelinePromptWrite
 } from "./reviewPipelinePromptSchema.js";
 import type { DesktopLayoutNode } from "../desktop/types/desktopLayoutSchema.js";
-import type { PlanPackageExecutionPolicyFieldEditInput } from "../graph/fieldEditMutation.js";
+import type {
+  PlanPackageExecutionPolicyFieldEditInput,
+  PlanPackageTaskFieldEditInput,
+  PlanPackageBlockFieldEditInput
+} from "../graph/fieldEditMutation.js";
 import type { ProjectTaskRef } from "../projectGraph/types.js";
 import type {
   ManifestBlock,
   ManifestEdge,
   ManifestReviewBlock,
   ManifestTaskNode,
-  PackageWorkspaceRef,
-  ReviewHookDefinition
+  PackageWorkspaceRef
 } from "../types.js";
 
 export type PlanGraphCommandBase = {
@@ -57,30 +60,13 @@ export type UpdateBlockPromptCommand = PlanGraphCommandBase & {
 export type UpdateTaskFieldsCommand = PlanGraphCommandBase & {
   type: "updateTaskFields";
   taskId: string;
-  fields: {
-    title?: string;
-    promptMarkdown?: string;
-    executor?: string | null;
-    acceptance?: string[];
-    basePromptHash?: string;
-  };
+  fields: Omit<PlanPackageTaskFieldEditInput, "taskId"> & { basePromptHash?: string };
 };
 
 export type UpdateBlockFieldsCommand = PlanGraphCommandBase & {
   type: "updateBlockFields";
   blockRef: string;
-  fields: {
-    title?: string;
-    promptMarkdown?: string;
-    executor?: string | null;
-    dependsOn?: string[];
-    sharedResources?: string[];
-    requiredCapabilities?: string[];
-    reviewRequired?: boolean;
-    maxFeedbackCycles?: number;
-    reviewHook?: ReviewHookDefinition | null;
-    basePromptHash?: string;
-  };
+  fields: Omit<PlanPackageBlockFieldEditInput, "blockRef"> & { basePromptHash?: string };
 };
 
 export type BulkUpdateBlocksCommand = PlanGraphCommandBase & {

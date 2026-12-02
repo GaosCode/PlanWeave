@@ -17,7 +17,8 @@ import { dirname } from "node:path";
 import type { ZodError } from "zod";
 import { affectedTaskIdsForManifestChange } from "./affectedTasks.js";
 import { compileTaskGraph } from "./compileTaskGraph.js";
-import { writeJsonFile } from "../json.js";
+import { manifestFromHistory } from "./manifestFileRepresentation.js";
+import { writeJsonFile, writeTextFileAtomically } from "../json.js";
 import { withCurrentProjectWorkspace } from "../project.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { withCanvasStorageMutation } from "../package/withCanvasStorageMutation.js";
@@ -255,7 +256,11 @@ export function checkPlanPackageGraphMutationVersion(
 export async function commitPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
-  beforeWrite?: (manifest: PlanPackageManifest) => Promise<ValidationIssue | undefined>;
+  fieldHistory?: { restoreManifestText?: string };
+  beforeWrite?: (
+    manifest: PlanPackageManifest,
+    sourceText?: string
+  ) => Promise<ValidationIssue | undefined>;
   history?: CanvasOperationHistoryWrite;
 }): Promise<GraphEditResult> {
   const { workspace } = await loadPackage(options.projectRoot);
@@ -277,7 +282,11 @@ export async function commitPlanPackageGraphMutation(options: {
 export async function commitStagedPlanPackageGraphMutation(options: {
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
-  beforeWrite?: (manifest: PlanPackageManifest) => Promise<ValidationIssue | undefined>;
+  fieldHistory?: { restoreManifestText?: string };
+  beforeWrite?: (
+    manifest: PlanPackageManifest,
+    sourceText?: string
+  ) => Promise<ValidationIssue | undefined>;
 }): Promise<GraphEditResult> {
   const prepared = prepareManifestForWrite(options.mutation.nextManifest);
   if (!prepared.ok) {
@@ -297,17 +306,42 @@ export async function commitStagedPlanPackageGraphMutation(options: {
           workspaceRoot: dirname(workspace.projectFile),
           target: workspace.packageDir
         });
-        const current = await loadPackage(workspace);
+        const current = await loadPackage(workspace, {
+          captureManifestRepresentation: options.fieldHistory !== undefined
+        });
         const conflict = checkPlanPackageGraphMutationVersion(current.manifest, options.mutation);
         if (conflict) return conflict;
         const sideEffects = await preparePromptReferenceSideEffects(
           workspace.packageDir,
           options.mutation
         );
-        const rejected = await options.beforeWrite?.(prepared.value.manifest);
+        const preserveSource =
+          current.noncanonicalManifestText !== undefined &&
+          stableJson(current.manifest) === stableJson(prepared.value.manifest);
+        const restore =
+          options.fieldHistory?.restoreManifestText ??
+          (preserveSource ? current.noncanonicalManifestText : undefined);
+        const target = options.fieldHistory
+          ? manifestFromHistory(prepared.value.manifest, restore)
+          : prepared.value.manifest;
+        if (!target)
+          return result(
+            current.manifest,
+            [],
+            [
+              issue(
+                "graph_version_conflict",
+                "The original manifest does not match the restored fields.",
+                "manifest.json"
+              )
+            ]
+          );
+        const rejected = await options.beforeWrite?.(target, current.noncanonicalManifestText);
         if (rejected) return result(current.manifest, [], [rejected]);
         await applyMutationSideEffectsWithRollback(workspace.packageDir, sideEffects, () =>
-          writeJsonFile(workspace.manifestFile, prepared.value.manifest)
+          restore === undefined
+            ? writeJsonFile(workspace.manifestFile, target)
+            : writeTextFileAtomically(workspace.manifestFile, restore)
         );
         return result(
           prepared.value.manifest,

@@ -1,6 +1,7 @@
 import { renameSync } from "node:fs";
 import { dirname } from "node:path";
-import { writeJsonFile } from "../../json.js";
+import { manifestFromHistory } from "../../graph/manifestFileRepresentation.js";
+import { writeJsonFile, writeTextFileAtomically } from "../../json.js";
 import { withProjectMutationLock } from "../../fs/withProjectMutationLock.js";
 import { withCanvasStorageMutation } from "../../package/withCanvasStorageMutation.js";
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
@@ -37,6 +38,7 @@ type InterruptedFieldWrite = {
   source: string;
   target: string;
   projectVersion?: string;
+  sourceManifestText?: string;
 };
 
 class HistoryChanged extends Error {}
@@ -98,8 +100,13 @@ export async function finishPartialFieldWrite(
       const mutation = undo
         ? restoreCanvasFieldEdit(current.manifest, to, restoration?.overrides)
         : applyCanvasFieldEdit(current.manifest, to);
-      const manifest = manifestSchema.parse(mutation.nextManifest);
+      const restoreText = undo ? write.sourceManifestText : undefined;
+      const manifest = manifestFromHistory(
+        manifestSchema.parse(mutation.nextManifest),
+        restoreText
+      );
       if (
+        !manifest ||
         canvasContentVersion(manifest, current.promptMarkdownByPath) !== write.target ||
         !verifiedCanvasEditInverse(
           command,
@@ -108,18 +115,20 @@ export async function finishPartialFieldWrite(
             ? { manifest: current.manifest, promptMarkdownByPath: before }
             : { manifest, promptMarkdownByPath: current.promptMarkdownByPath },
           undo ? write.target : write.source,
-          paths
+          paths,
+          write.sourceManifestText
         )
       )
         return false;
       try {
-        await writeJsonFile(current.workspace.manifestFile, manifest, {
-          rename: async (temporary, destination) =>
-            operationHistoryTransaction(db, () => {
-              if (!historyMatches()) throw new HistoryChanged();
-              renameSync(temporary, destination);
-            })
-        });
+        const rename = async (temporary: string, destination: string) =>
+          operationHistoryTransaction(db, () => {
+            if (!historyMatches()) throw new HistoryChanged();
+            renameSync(temporary, destination);
+          });
+        if (restoreText !== undefined)
+          await writeTextFileAtomically(current.workspace.manifestFile, restoreText, { rename });
+        else await writeJsonFile(current.workspace.manifestFile, manifest, { rename });
       } catch (error) {
         if (error instanceof HistoryChanged) return false;
         throw error;

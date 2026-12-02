@@ -18,6 +18,7 @@ export type LoadedPlanPackage = {
   workspace: ProjectWorkspace;
   manifest: PlanPackageManifest;
   manifestHash?: string;
+  noncanonicalManifestText?: string;
   manifestFingerprint?: FileFingerprint;
   manifestContent?: Omit<Awaited<ReturnType<typeof readBoundedUtf8File>>, "content">;
 };
@@ -34,6 +35,7 @@ export async function loadPackage(
     boundedManifest?: boolean;
     manifestReadBudget?: ContentReadBudget;
     fingerprintManifest?: boolean;
+    captureManifestRepresentation?: boolean;
     manifestContentHash?: boolean;
   } = {}
 ): Promise<LoadedPlanPackage> {
@@ -50,7 +52,11 @@ export async function loadPackage(
     : undefined;
   if (bounded) {
     const { content, ...manifestContent } = bounded;
-    return { workspace, manifest: manifestSchema.parse(JSON.parse(content)), manifestContent };
+    return {
+      workspace,
+      ...parsedManifest(content, options.captureManifestRepresentation),
+      manifestContent
+    };
   }
   const path =
     options.fingerprintManifest || options.manifestContentHash
@@ -58,15 +64,23 @@ export async function loadPackage(
       : join(workspace.packageDir, "manifest.json");
   const metadata = options.fingerprintManifest ? await stat(path) : null;
   const bytes = await readFile(path);
-  const manifest = manifestSchema.parse(JSON.parse(bytes.toString("utf8")));
-  if (!options.fingerprintManifest && !options.manifestContentHash) return { workspace, manifest };
+  const content = parsedManifest(bytes.toString("utf8"), options.captureManifestRepresentation);
+  if (!options.fingerprintManifest && !options.manifestContentHash)
+    return { workspace, ...content };
   const manifestHash = createHash("sha256").update(bytes).digest("hex");
   return {
     workspace,
-    manifest,
+    ...content,
     manifestHash,
     ...(metadata
       ? { manifestFingerprint: { path, hash: manifestHash, mtimeMs: metadata.mtimeMs } }
       : {})
   };
+}
+
+function parsedManifest(text: string, capture?: boolean) {
+  const manifest = manifestSchema.parse(JSON.parse(text));
+  return capture && text !== `${JSON.stringify(manifest, null, 2)}\n`
+    ? { manifest, noncanonicalManifestText: text }
+    : { manifest };
 }

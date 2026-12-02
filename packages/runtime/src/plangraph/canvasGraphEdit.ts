@@ -1,5 +1,15 @@
+import {
+  manifestAfterSerialization,
+  manifestFromHistory
+} from "../graph/manifestFileRepresentation.js";
 import { packageFilePath } from "./packageRepository.js";
-import { canvasFieldEdit, canvasFieldEditRef, withPromptText } from "./canvasPromptEdit.js";
+import {
+  canvasFieldEdit,
+  canvasFieldEditRef,
+  canvasEditTargetPrompts,
+  editedFieldNames,
+  withPromptText
+} from "./canvasPromptEdit.js";
 import {
   buildPlanPackageBlockFieldEditMutation,
   buildPlanPackageBlockFieldRestoreMutation,
@@ -12,15 +22,25 @@ import {
   isCanvasDependencyReplayPair
 } from "./canvasDependencyReplay.js";
 import { dependencyCommandHandler } from "./commandHandlers/dependencyCommands.js";
-import { isPlanGraphCommandDiagnostic, taskFromManifest } from "./commandHandlers/types.js";
+import { capturePackageStorageIdentity } from "../package/packageStorageIdentity.js";
+import {
+  diagnostic,
+  isPlanGraphCommandDiagnostic,
+  taskFromManifest
+} from "./commandHandlers/types.js";
 import type { PlanPackageManifest } from "../types.js";
-import type { AppliedPlanGraphCommand, PlanGraphCommand } from "./commands.js";
+import type {
+  AppliedPlanGraphCommand,
+  PlanGraphCommand,
+  PlanGraphAffectedRefs
+} from "./commands.js";
 import { graphVersionFromPackageFingerprint, packageFingerprintFromContent } from "./hash.js";
 import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   CanvasFieldEditCommand,
   CanvasGraphEditCommand,
   CanvasGraphEditInverse,
+  PlanGraphOperationLog,
   RecordedCanvasGraphEdit
 } from "./ports.js";
 
@@ -32,8 +52,8 @@ export function isCanvasGraphEditCommand(
 
 export function applyCanvasFieldEdit(manifest: PlanPackageManifest, edit: CanvasFieldEditCommand) {
   return edit.type === "updateTaskFields"
-    ? buildPlanPackageTaskFieldEditMutation(manifest, { taskId: edit.taskId, ...edit.fields })
-    : buildPlanPackageBlockFieldEditMutation(manifest, { blockRef: edit.blockRef, ...edit.fields });
+    ? buildPlanPackageTaskFieldEditMutation(manifest, { ...edit.fields, taskId: edit.taskId })
+    : buildPlanPackageBlockFieldEditMutation(manifest, { ...edit.fields, blockRef: edit.blockRef });
 }
 
 export function canvasFieldRestoration(inverse: PlanGraphCommand | PlanGraphCommand[]) {
@@ -88,9 +108,8 @@ export function isCanvasGraphEditPair(
     !forward ||
     !back ||
     forward.type !== back.type ||
-    (forward.fields.executor === undefined) !== (back.fields.executor === undefined) ||
     canvasFieldEditRef(forward) !== canvasFieldEditRef(back) ||
-    (forward.fields.promptMarkdown === undefined) !== (back.fields.promptMarkdown === undefined)
+    JSON.stringify(editedFieldNames(forward)) !== JSON.stringify(editedFieldNames(back))
   )
     return false;
   const { title } = forward.fields;
@@ -113,7 +132,8 @@ export function verifiedCanvasEditInverse(
   inverse: PlanGraphCommand | PlanGraphCommand[],
   target: Pick<LoadedPlanGraphPackage, "manifest" | "promptMarkdownByPath">,
   sourceVersion: string,
-  promptPaths: string[] = []
+  promptPaths: string[] = [],
+  sourceText?: string
 ): CanvasGraphEditInverse | undefined {
   const version = (
     manifest: PlanPackageManifest,
@@ -156,9 +176,13 @@ export function verifiedCanvasEditInverse(
     )
       return;
     const restored = restoreCanvasFieldEdit(manifest, back, overrides).nextManifest;
-    if (version(restored, originalPrompts) !== sourceVersion) return;
-    const reapplied = applyCanvasFieldEdit(restored, forward);
-    return version(reapplied.nextManifest) === version(manifest) ? inverse : undefined;
+    const source = manifestFromHistory(restored, sourceText);
+    if (!source || version(source, originalPrompts) !== sourceVersion) return;
+    const reapplied = applyCanvasFieldEdit(source, forward);
+    return version(manifestAfterSerialization(reapplied.nextManifest)) ===
+      version(manifestAfterSerialization(manifest))
+      ? inverse
+      : undefined;
   }
   if (
     !isCanvasDependencyReplayPair(command, inverse) ||
@@ -196,4 +220,44 @@ export function appliedCanvasEdit(recorded: RecordedCanvasGraphEdit): AppliedPla
     diagnostics: [],
     operationId: recorded.operationId
   };
+}
+
+export async function stageCanvasGraphEdit(
+  loaded: LoadedPlanGraphPackage,
+  command: CanvasGraphEditCommand,
+  inverse: PlanGraphCommand | PlanGraphCommand[],
+  affected: PlanGraphAffectedRefs,
+  manifest: PlanPackageManifest,
+  sourceText: string | undefined,
+  editLog: PlanGraphOperationLog
+) {
+  const fields = canvasFieldEdit(command);
+  const { promptPaths, promptMarkdownByPath } = await canvasEditTargetPrompts(loaded, command);
+  const historyInverse = verifiedCanvasEditInverse(
+    command,
+    inverse,
+    { manifest, promptMarkdownByPath },
+    loaded.graph.graphVersion,
+    promptPaths,
+    sourceText
+  );
+  if (!historyInverse) {
+    return diagnostic(
+      "history_inverse_mismatch",
+      "The recorded edit and its inverse would not reproduce the original and changed canvas versions.",
+      fields ? canvasFieldEditRef(fields) : "edges"
+    );
+  }
+  return editLog.stageProjectGraphEdit({
+    sourceBefore: "canvas_package",
+    workspaceRef: await capturePackageStorageIdentity(loaded.workspace),
+    command: command,
+    inverse: historyInverse,
+    sourceManifestText: sourceText,
+    affected,
+    graphVersionBefore: loaded.graph.graphVersion,
+    graphVersionAfter: graphVersionFromPackageFingerprint(
+      packageFingerprintFromContent(manifest, promptMarkdownByPath)
+    )
+  });
 }

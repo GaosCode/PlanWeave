@@ -25,23 +25,14 @@ export function canvasFieldEdit(command: PlanGraphCommand): CanvasFieldEditComma
           baseGraphVersion: command.baseGraphVersion
         };
   }
-  if (command.type !== "updateTaskFields" && command.type !== "updateBlockFields") return;
-  if (
-    (typeof command.fields.title === "string" ||
-      typeof command.fields.promptMarkdown === "string" ||
-      (command.type === "updateTaskFields" && Array.isArray(command.fields.acceptance))) &&
-    Object.entries(command.fields).every(
-      ([key, value]) =>
-        value === undefined ||
-        key === "title" ||
-        key === "promptMarkdown" ||
-        key === "basePromptHash" ||
-        (command.type === "updateTaskFields" &&
-          (key === "acceptance" ||
-            (key === "executor" && command.fields.promptMarkdown !== undefined)))
-    )
-  )
-    return command;
+  if (command.type === "updateTaskFields" || command.type === "updateBlockFields") return command;
+}
+
+export function editedFieldNames(edit: CanvasFieldEditCommand): string[] {
+  return Object.entries(edit.fields)
+    .filter(([key, value]) => key !== "basePromptHash" && value !== undefined)
+    .map(([key]) => key)
+    .sort();
 }
 
 export function canvasFieldEditRef(command: CanvasFieldEditCommand): string {
@@ -114,7 +105,7 @@ export function matchesPromptRetryBase(
   sourceMarkdown: string,
   targetMarkdown: string,
   sourceVersion: string,
-  targetVersion: string,
+  targetVersion: string | undefined,
   partialVersion?: string
 ) {
   const version = retry.baseGraphVersion;
@@ -125,7 +116,7 @@ export function matchesPromptRetryBase(
   return (
     matchesBase(command.baseGraphVersion, command.fields.basePromptHash) ||
     matchesBase(sourceVersion, sha256Hex(sourceMarkdown)) ||
-    matchesBase(targetVersion, sha256Hex(targetMarkdown)) ||
+    (targetVersion !== undefined && matchesBase(targetVersion, sha256Hex(targetMarkdown))) ||
     (partialVersion !== undefined && matchesBase(partialVersion, sha256Hex(targetMarkdown)))
   );
 }

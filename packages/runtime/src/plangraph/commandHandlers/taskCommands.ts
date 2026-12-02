@@ -128,11 +128,8 @@ export const taskCommandHandler: PlanGraphCommandHandler<TaskCommand> = {
     }
     if (command.type === "updateTaskFields") {
       return buildPlanPackageTaskFieldEditMutation(loaded.manifest, {
-        taskId: command.taskId,
-        title: command.fields.title,
-        promptMarkdown: command.fields.promptMarkdown,
-        executor: command.fields.executor,
-        acceptance: command.fields.acceptance
+        ...command.fields,
+        taskId: command.taskId
       });
     }
     if (command.type === "addTask" || command.type === "restoreTask") {

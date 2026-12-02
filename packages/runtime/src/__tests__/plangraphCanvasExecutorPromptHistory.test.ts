@@ -72,9 +72,32 @@ for (const overrides of [false, true]) {
   )(`preserves executor and Prompt history with block overrides=${overrides} (%s)`, async (scenario) => {
     const { root, canvas } = await canvasWithOrderedDependencies(false);
     if (overrides) {
+      await expect(
+        executePlanGraphCommand({
+          projectRoot: canvas,
+          recordOperation: false,
+          command: {
+            type: "addBlock",
+            snapshot: {
+              taskId: "T-001",
+              block: {
+                id: "B-002",
+                type: "implementation",
+                title: "Additional step",
+                prompt: "nodes/T-001/blocks/B-002.prompt.md",
+                depends_on: []
+              },
+              promptMarkdown: "Another step",
+              insertIndex: 1,
+              affectedDependsOn: []
+            }
+          }
+        })
+      ).resolves.toMatchObject({ ok: true });
       for (const change of [
         { type: "updateTaskFields", taskId: "T-001", fields: { executor: "manual" } },
-        { type: "updateBlockFields", blockRef: "T-001#B-001", fields: { executor: "opencode" } }
+        { type: "updateBlockFields", blockRef: "T-001#B-001", fields: { executor: "opencode" } },
+        { type: "updateBlockFields", blockRef: "T-001#R-001", fields: { executor: "manual" } }
       ] as const)
         await expect(
           executePlanGraphCommand({ projectRoot: canvas, recordOperation: false, command: change })
@@ -111,11 +134,16 @@ for (const overrides of [false, true]) {
       };
     };
     try {
+      if (scenario === "partial") {
+        const old = JSON.parse((await readFile(canvas.manifestFile)).toString());
+        old.nodes[0].blocks[1].parallel = { sharedResources: [] };
+        await writeFile(canvas.manifestFile, `${JSON.stringify(old, null, 4)}\r\n`);
+      }
       const original = await state();
       expect(original.files).toMatchObject({
         edges: originalEdges,
         executor: overrides ? "manual" : undefined,
-        blocks: [overrides ? "opencode" : undefined, undefined]
+        blocks: overrides ? ["opencode", undefined, "manual"] : [undefined, undefined]
       });
       expect(original.history).toMatchObject({
         rows: [{ id: 1, undone_at: expect.any(String) }],
@@ -137,7 +165,7 @@ for (const overrides of [false, true]) {
           edges: originalEdges,
           body: Buffer.from(body),
           executor: "codex",
-          blocks: [undefined, undefined]
+          blocks: overrides ? [undefined, undefined, undefined] : [undefined, undefined]
         });
         expect(interrupted.pending).toHaveLength(1);
         if (scenario === "source") {
@@ -166,7 +194,7 @@ for (const overrides of [false, true]) {
         edges: originalEdges,
         body: Buffer.from(body),
         executor: "codex",
-        blocks: [undefined, undefined]
+        blocks: overrides ? [undefined, undefined, undefined] : [undefined, undefined]
       });
       expect(target.history).toMatchObject({
         rows: [{ id: 2, undone_at: null }],

@@ -56,35 +56,48 @@ export type PlanPackageExecutionPolicyFieldEditInput = {
   maxConcurrent?: number;
 };
 
+type TaskFields = Omit<PlanPackageTaskFieldEditInput, "taskId">;
+type BlockFields = Omit<PlanPackageBlockFieldEditInput, "blockRef">;
+
+function normalizedTextFields(fields: Pick<TaskFields, "title" | "executor" | "promptMarkdown">) {
+  return {
+    title: fields.title?.trim(),
+    executor: typeof fields.executor === "string" ? fields.executor.trim() : fields.executor,
+    promptMarkdown: fields.promptMarkdown
+  };
+}
+
+export function normalizeTaskFields(fields: TaskFields) {
+  return {
+    ...normalizedTextFields(fields),
+    acceptance: fields.acceptance?.map((item) => item.trim())
+  } satisfies Record<keyof TaskFields, unknown>;
+}
+
+export function normalizeBlockFields(fields: BlockFields) {
+  return {
+    ...normalizedTextFields(fields),
+    dependsOn: fields.dependsOn?.map((item) => item.trim()),
+    sharedResources: fields.sharedResources && [
+      ...new Set(fields.sharedResources.map((item) => item.trim()))
+    ],
+    requiredCapabilities: fields.requiredCapabilities,
+    reviewRequired: fields.reviewRequired,
+    maxFeedbackCycles: fields.maxFeedbackCycles,
+    reviewHook: fields.reviewHook
+  } satisfies Record<keyof BlockFields, unknown>;
+}
+
 function nonEmpty(value: string, field: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    throw new Error(`${field} must not be empty.`);
-  }
-  return trimmed;
-}
-
-function optionalText(value: string | null): string | undefined {
-  if (value === null) {
-    return undefined;
-  }
-  return nonEmpty(value, "executor");
-}
-
-export function normalizeTaskAcceptance(criteria: string[]): string[] {
-  return criteria.map((criterion) => criterion.trim());
+  if (!value) throw new Error(`${field} must not be empty.`);
+  return value;
 }
 
 function validatedTaskAcceptance(criteria: string[]): string[] {
-  const normalized = normalizeTaskAcceptance(criteria);
-  if (normalized.length === 0) throw new Error("acceptance must include at least one item.");
-  const emptyIndex = normalized.indexOf("");
+  if (criteria.length === 0) throw new Error("acceptance must include at least one item.");
+  const emptyIndex = criteria.indexOf("");
   if (emptyIndex !== -1) throw new Error(`acceptance[${emptyIndex}] must not be empty.`);
-  return normalized;
-}
-
-function stringArray(value: string[], field: string): string[] {
-  return value.map((item, index) => nonEmpty(item, `${field}[${index}]`));
+  return criteria;
 }
 
 function normalizeMaxFeedbackCycles(value: number): number {
@@ -156,9 +169,9 @@ function editImplementationBlock(
   const fields: string[] = [];
   let next = block;
   if (input.sharedResources !== undefined) {
-    const sharedResources = [
-      ...new Set(input.sharedResources.map((resource) => nonEmpty(resource, "shared resource")))
-    ];
+    const sharedResources = input.sharedResources.map((resource) =>
+      nonEmpty(resource, "shared resource")
+    );
     next = {
       ...next,
       ...(sharedResources.length === 0
@@ -237,16 +250,13 @@ export function buildPlanPackageTaskFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageTaskFieldEditInput
 ): PlanPackageTaskFieldEditMutation {
-  return taskFieldEditMutation(manifest, input);
+  return taskFieldEditMutation(manifest, { taskId: input.taskId, ...normalizeTaskFields(input) });
 }
 
 export function buildPlanPackageTaskFieldRestoreMutation(
   manifest: PlanPackageManifest,
   taskId: string,
-  fields: Pick<
-    PlanPackageTaskFieldEditInput,
-    "title" | "acceptance" | "promptMarkdown" | "executor"
-  >,
+  fields: TaskFields,
   blockExecutors?: ReadonlyMap<string, string>
 ): PlanPackageTaskFieldEditMutation {
   return taskFieldEditMutation(manifest, { taskId, ...fields }, true, blockExecutors);
@@ -272,7 +282,7 @@ function taskFieldEditMutation(
     updatedFields.push("prompt");
   }
   if (input.executor !== undefined) {
-    const executor = restoreFields ? (input.executor ?? undefined) : optionalText(input.executor);
+    const executor = input.executor === null ? undefined : nonEmpty(input.executor, "executor");
     nextTask = {
       ...nextTask,
       blocks: nextTask.blocks.map(({ executor: _previous, ...block }) => {
@@ -308,13 +318,16 @@ export function buildPlanPackageBlockFieldEditMutation(
   manifest: PlanPackageManifest,
   input: PlanPackageBlockFieldEditInput
 ): PlanPackageBlockFieldEditMutation {
-  return blockFieldEditMutation(manifest, input);
+  return blockFieldEditMutation(manifest, {
+    blockRef: input.blockRef,
+    ...normalizeBlockFields(input)
+  });
 }
 
 export function buildPlanPackageBlockFieldRestoreMutation(
   manifest: PlanPackageManifest,
   blockRef: string,
-  fields: Pick<PlanPackageBlockFieldEditInput, "title" | "promptMarkdown">
+  fields: BlockFields
 ): PlanPackageBlockFieldEditMutation {
   return blockFieldEditMutation(manifest, { blockRef, ...fields }, true);
 }
@@ -345,13 +358,16 @@ function blockFieldEditMutation(
     updatedFields.push("prompt");
   }
   if (input.executor !== undefined) {
-    const executor = optionalText(input.executor);
-    nextBlock =
-      executor === undefined ? { ...nextBlock, executor: undefined } : { ...nextBlock, executor };
+    nextBlock = { ...nextBlock };
+    if (input.executor === null) delete nextBlock.executor;
+    else nextBlock.executor = nonEmpty(input.executor, "executor");
     updatedFields.push("executor");
   }
   if (input.dependsOn !== undefined) {
-    nextBlock = { ...nextBlock, depends_on: stringArray(input.dependsOn, "dependsOn") };
+    nextBlock = {
+      ...nextBlock,
+      depends_on: input.dependsOn.map((id, index) => nonEmpty(id, `dependsOn[${index}]`))
+    };
     updatedFields.push("depends_on");
   }
   if (nextBlock.type === "implementation") {

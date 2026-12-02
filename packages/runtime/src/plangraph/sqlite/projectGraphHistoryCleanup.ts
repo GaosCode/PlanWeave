@@ -1,5 +1,6 @@
 import { loadProjectGraphForWorkspace } from "../../projectGraph/index.js";
 import type { ProjectWorkspace } from "../../types.js";
+import { legacyCommittedFieldSource } from "../legacyFieldManifestVersion.js";
 import { isCanvasGraphEditCommand, isCanvasGraphEditPair } from "../canvasGraphEdit.js";
 import { commandForReplay } from "../commands.js";
 import { parsePlanGraphCommand, parsePlanGraphCommandArrayOrSingle } from "../commandSchema.js";
@@ -62,9 +63,9 @@ function replayOperation(
 ) {
   return db
     .prepare(
-      `SELECT command_json, inverse_json, affected_json, graph_version_before, graph_version_after,
+      `SELECT command_json, inverse_json, affected_json, source_manifest_text, graph_version_before, graph_version_after,
          json_array(?, ?, workspace_ref_json, graph_version_before, graph_version_after,
-           command_json, inverse_json, undone_at, project_edge_restore_index${canvas ? ", affected_json" : ""}) AS replay_state
+           command_json, inverse_json, undone_at, project_edge_restore_index${canvas ? ", affected_json" : ""}) || COALESCE(source_manifest_text, '') AS replay_state
      FROM operation_log WHERE ${activeHistory} AND id = ?`
     )
     .get(workspace.id, workspace.projectFile, workspace.rootPath, id);
@@ -367,6 +368,28 @@ export async function settleProjectGraphHistoryCleanup(
     };
     if (
       initial &&
+      initial.entry_before !== initial.replacement_before &&
+      [initial.cleanup_after, initial.replay_before].includes(graph.graphVersion)
+    ) {
+      const operation = replayOperation(db, workspace, numberColumn(initial, "operation_id"), true);
+      if (!operation) return replayConflict(replayTarget);
+      const source = await legacyCommittedFieldSource(
+        target,
+        {
+          command: parsePlanGraphCommand(JSON.parse(stringColumn(operation, "command_json"))),
+          inverse: parsePlanGraphCommandArrayOrSingle(
+            JSON.parse(stringColumn(operation, "inverse_json"))
+          ),
+          graphVersionBefore: stringColumn(operation, "graph_version_before"),
+          graphVersionAfter: stringColumn(operation, "graph_version_after"),
+          sourceManifestText: nullableStringColumn(operation, "source_manifest_text") ?? undefined
+        },
+        graph.graphVersion === initial.entry_after ? "undo" : "redo"
+      );
+      if (!source || source !== initial.replacement_before) return replayConflict(replayTarget);
+    }
+    if (
+      initial &&
       directionToAcknowledge &&
       initial.replay_direction === directionToAcknowledge &&
       initial.replay_before !== graph.graphVersion &&
@@ -385,6 +408,7 @@ export async function settleProjectGraphHistoryCleanup(
           binding: canvasBinding,
           command,
           inverse,
+          sourceManifestText: nullableStringColumn(operation, "source_manifest_text") ?? undefined,
           direction: directionToAcknowledge,
           source: stringColumn(initial, "replay_before"),
           target: stringColumn(initial, "cleanup_after"),
@@ -439,9 +463,9 @@ function admittedReplayOperation(
       (latestCursorId(db, historyKey, direction === "undo" ? "redo" : "undo") !==
         pending.replay_peer_cursor ||
         pending.replay_before !==
-          (direction === "undo" ? pending.entry_after : pending.entry_before) ||
+          (direction === "undo" ? pending.entry_after : pending.replacement_before) ||
         pending.cleanup_after !==
-          (direction === "undo" ? pending.entry_before : pending.entry_after) ||
+          (direction === "undo" ? pending.replacement_before : pending.entry_after) ||
         jsonString(
           parsePlanGraphCommand(JSON.parse(stringColumn(pending, "replacement_command")))
         ) !==

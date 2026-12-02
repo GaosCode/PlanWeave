@@ -57,6 +57,7 @@ export function encodeOperationLogEntry(entry: PlanGraphOperationLogAppend) {
     commandJson: jsonString(entry.command),
     inverseJson: jsonString(entry.inverse),
     affectedJson: jsonString(entry.affected),
+    sourceManifestText: entry.sourceManifestText ?? null,
     edgeRestoreIndex: entry.edgeRestoreIndex ?? null
   };
 }
@@ -69,8 +70,8 @@ export function insertOperationLogEntry(
   const result = db
     .prepare(`INSERT INTO operation_log
     (project_root, workspace_ref_json, graph_version_before, graph_version_after, command_json,
-     inverse_json, affected_json, created_at, project_edge_restore_index)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+     inverse_json, affected_json, created_at, project_edge_restore_index, source_manifest_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       historyKey,
       entry.workspaceRefJson,
@@ -80,7 +81,8 @@ export function insertOperationLogEntry(
       entry.inverseJson,
       entry.affectedJson,
       new Date().toISOString(),
-      entry.edgeRestoreIndex
+      entry.edgeRestoreIndex,
+      entry.sourceManifestText
     );
   requireOperationHistoryChanges(result, 1, "insert a PlanGraph operation history row");
   const id = Number(result.lastInsertRowid);
