@@ -838,6 +838,7 @@
         "plangraphCanvasExecutorPromptHistory.test.ts",
         "plangraphCanvasFieldHistoryContract.test.ts",
         "plangraphLegacyManifestFields.test.ts",
+        "plangraphLegacyCheckpoint.test.ts",
         "plangraphLegacyLayoutSearch.test.ts",
         "plangraphCanvasPromptHistory.test.ts",
         "plangraphCanvasPromptRetryForms.test.ts",

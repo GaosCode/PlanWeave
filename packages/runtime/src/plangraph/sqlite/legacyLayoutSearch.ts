@@ -122,6 +122,23 @@ async function guardState(scope: SearchScope) {
   }
 }
 
+function checkpointDigest(key: string, position: string, witness: string | null) {
+  return sha256Hex(stableJson(["legacy-layout-checkpoint/v1", key, position, witness]));
+}
+
+function resumeCandidate(key: string, row: Record<string, unknown> | undefined, end: bigint) {
+  const position = row?.next_candidate;
+  if (
+    typeof position !== "string" ||
+    position.length > end.toString().length ||
+    !/^[1-9]\d*$/.test(position) ||
+    row?.checkpoint_digest !== checkpointDigest(key, position, null)
+  )
+    return 1n;
+  const next = BigInt(position);
+  return next <= end ? next : 1n;
+}
+
 export async function findLegacyLayout(
   scope: SearchScope,
   key: string,
@@ -131,22 +148,27 @@ export async function findLegacyLayout(
   if (!layout.count) return;
   const read = (db: SqliteDatabase) =>
     db
-      .prepare("SELECT next_candidate,witness FROM legacy_field_layout_search WHERE proof_key=?")
+      .prepare(
+        "SELECT next_candidate,witness,checkpoint_digest FROM legacy_field_layout_search WHERE proof_key=?"
+      )
       .get(key);
   const slice = (db: SqliteDatabase) => {
     const row = read(db);
-    if (row && typeof row.witness === "string") {
-      const mask = /^[1-9]\d*$/.test(row.witness) ? BigInt(row.witness) : 0n;
+    if (row && row.witness !== null) {
+      const mask =
+        typeof row.witness === "string" && /^[1-9]\d*$/.test(row.witness)
+          ? BigInt(row.witness)
+          : 0n;
       if (mask > 0n && mask < layout.limit && layout.matches(mask, digest))
         return { finished: true, mask };
-      db.prepare("DELETE FROM legacy_field_layout_search WHERE proof_key=? AND witness=?").run(
+      db.prepare("DELETE FROM legacy_field_layout_search WHERE proof_key=? AND witness IS ?").run(
         key,
         row.witness
       );
       return { finished: false };
     }
-    const start = BigInt(row ? stringColumn(row, "next_candidate") : "1");
-    if (start >= layout.end) return { finished: true };
+    const start = resumeCandidate(key, row, layout.end);
+    if (start === layout.end) return { finished: true };
     let next = start;
     let mask: bigint | undefined;
     const deadline = performance.now() + sliceMs;
@@ -155,15 +177,22 @@ export async function findLegacyLayout(
       if (candidate !== undefined && layout.matches(candidate, digest)) mask = candidate;
       next++;
     } while (mask === undefined && next < layout.end && performance.now() < deadline);
-    db.prepare(`INSERT INTO legacy_field_layout_search(proof_key,next_candidate,witness) VALUES(?,?,?)
-   ON CONFLICT(proof_key) DO UPDATE SET next_candidate=excluded.next_candidate,witness=excluded.witness
-   WHERE next_candidate=? AND witness IS NULL`).run(
-      key,
-      String(next),
-      mask?.toString() ?? null,
-      String(start)
-    );
-    return { finished: mask !== undefined || next === layout.end, mask };
+    const position = String(next);
+    const witness = mask?.toString() ?? null;
+    const written = db
+      .prepare(`INSERT INTO legacy_field_layout_search(proof_key,next_candidate,witness,checkpoint_digest)
+      VALUES(?,?,?,?) ON CONFLICT(proof_key) DO UPDATE SET
+        next_candidate=excluded.next_candidate, witness=excluded.witness, checkpoint_digest=excluded.checkpoint_digest
+      WHERE next_candidate IS ? AND checkpoint_digest IS ? AND witness IS NULL`)
+      .run(
+        key,
+        position,
+        witness,
+        checkpointDigest(key, position, witness),
+        row?.next_candidate ?? null,
+        row?.checkpoint_digest ?? null
+      );
+    return { finished: written.changes > 0 && (mask !== undefined || next === layout.end), mask };
   };
   const first = await withLegacyLayoutCache(scope.indexPath, slice);
   if (first.finished) return first.mask;

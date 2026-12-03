@@ -1,75 +1,13 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { finishUndo, legacyPlanningEdit, startUndo } from "./legacyLayoutHistoryTestHelpers.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { open, readFile, readdir, truncate, writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
-import { updateBlockPlanning } from "../desktop/graphApi.js";
-import { createSqlitePlanGraphStore, loadPlanGraphPackage } from "../plangraph/index.js";
+import { loadPlanGraphPackage } from "../plangraph/index.js";
 import { legacyLayoutCachePath } from "../plangraph/sqlite/legacyLayoutSearch.js";
 import { openDatabase } from "../plangraph/sqlite/connection.js";
-import { resolveProjectCanvasWorkspace } from "../projectGraph/index.js";
 import { runCanvasInFreshProcess, originalEdges } from "./canvasDependencyHistoryTestHelpers.js";
-import { basicManifest, createTestWorkspace } from "./promptTestHelpers.js";
-
-function startUndo(root: string) {
-  const script = `
-    const {undoPlanGraphCommand}=await import(${JSON.stringify(new URL("../plangraph/index.ts", import.meta.url).href)});
-    const {resolveProjectCanvasWorkspace}=await import(${JSON.stringify(new URL("../projectGraph/index.ts", import.meta.url).href)});
-    const projectRoot=await resolveProjectCanvasWorkspace(process.argv[1],"default");
-    console.log(JSON.stringify(await undoPlanGraphCommand({projectRoot})));
-  `;
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "-e", script, root],
-    { stdio: ["ignore", "pipe", "pipe"] }
-  );
-  let stdout = "",
-    stderr = "";
-  child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const closed = once(child, "close");
-  return {
-    child,
-    closed,
-    result: async () => {
-      const [code] = await closed;
-      expect(code, stderr).toBe(0);
-      return JSON.parse(stdout);
-    }
-  };
-}
-
-async function legacyPlanningEdit(count: number) {
-  const manifest = basicManifest();
-  const task = manifest.nodes[0];
-  manifest.nodes = Array.from({ length: count }, (_, index) => {
-    const id = `T-${String(index + 1).padStart(3, "0")}`;
-    return {
-      ...task,
-      id,
-      prompt: task.prompt.replace(task.id, id),
-      blocks: task.blocks.map((block) => ({ ...block, prompt: block.prompt.replace(task.id, id) }))
-    };
-  });
-  manifest.edges = [...originalEdges];
-  const { root } = await createTestWorkspace(manifest);
-  const canvas = await resolveProjectCanvasWorkspace(root, "default");
-  const raw = JSON.parse(await readFile(canvas.manifestFile, "utf8"));
-  for (let i = 0; i < count; i++) if (i % 2 === 0) raw.nodes[i].blocks[0].parallel = {};
-  await writeFile(canvas.manifestFile, JSON.stringify(raw));
-  const source = await loadPlanGraphPackage(canvas);
-  const expected = Buffer.from(`${JSON.stringify(source.manifest, null, 2)}\n`);
-  await expect(
-    updateBlockPlanning(canvas, "T-001#B-001", { sharedResources: ["both"] })
-  ).resolves.toMatchObject({ ok: true });
-  const saved = await readFile(canvas.manifestFile);
-  const store = await createSqlitePlanGraphStore({ projectRoot: canvas });
-  const db = await openDatabase(store.indexPath);
-  db.exec("UPDATE operation_log SET source_manifest_text=NULL");
-  return { root, canvas, source, expected, saved, store, db };
-}
 
 it("reopens and proves mixed empty policies for an old planning row before moving either cursor", async () => {
   const { root, canvas, source, expected, saved, store, db } = await legacyPlanningEdit(18);
@@ -118,6 +56,11 @@ it("reopens and proves mixed empty policies for an old planning row before movin
         stopped.child.kill();
     }
     const checkpoint = cursor();
+    cache.exec(`CREATE TRIGGER retain_checkpoint BEFORE DELETE ON legacy_field_layout_search
+      BEGIN SELECT RAISE(ABORT,'discarded healthy checkpoint'); END;
+      CREATE TRIGGER resume_checkpoint BEFORE UPDATE ON legacy_field_layout_search WHEN CAST(NEW.next_candidate AS INTEGER) <= ${checkpoint}
+      BEGIN SELECT RAISE(ABORT,'restarted healthy checkpoint'); END`);
+
     expect(await readFile(canvas.manifestFile)).toEqual(saved);
     expect(db.prepare("SELECT * FROM operation_log").all()).toEqual(before);
     const resumed = startUndo(root);
@@ -136,6 +79,15 @@ it("reopens and proves mixed empty policies for an old planning row before movin
         resumed.child.kill();
     }
     const proof = progress();
+    if (
+      cache
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('legacy_field_layout_search') WHERE name='checkpoint_digest'"
+        )
+        .get()
+    ) {
+      cache.exec("UPDATE legacy_field_layout_search SET checkpoint_digest=NULL");
+    }
     cache.exec(
       "CREATE TRIGGER reject_rescan BEFORE UPDATE ON legacy_field_layout_search BEGIN SELECT RAISE(ABORT,'layout was already proved'); END"
     );
@@ -180,31 +132,9 @@ it.each([
   "cache checkpoint write",
   "cache and external manifest"
 ] as const)("recovers damaged layout progress across processes with %s", async (damage) => {
-  const { root, canvas, source, expected, saved, store, db } = await legacyPlanningEdit(18);
+  const { root, canvas, expected, saved, store, db, snapshot, rows, contents, cursors } =
+    await legacyPlanningEdit(18);
   const cachePath = legacyLayoutCachePath(store.indexPath);
-  const rows = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
-  const cursors = async () => [
-    (await store.log.latestUndoable())?.id,
-    (await store.log.latestRedoable())?.id
-  ];
-  const contents = async () => ({
-    bytes: await readFile(canvas.manifestFile),
-    prompts: await Promise.all(
-      [...source.promptMarkdownByPath.keys()].map((path) => readFile(join(canvas.packageDir, path)))
-    ),
-    edges: (await loadPlanGraphPackage(canvas)).manifest.edges
-  });
-  const snapshot = async () => ({
-    ...(await contents()),
-    cursors: await cursors(),
-    tables: [
-      "operation_log",
-      "retired_project_graph_history",
-      "pending_project_graph_edit",
-      "pending_project_graph_history_cleanup",
-      "completed_project_graph_history_replay"
-    ].map(rows)
-  });
   try {
     const progress = await openDatabase(cachePath);
     progress.exec("PRAGMA busy_timeout=1000");
@@ -279,15 +209,8 @@ it.each([
       await writeFile(canvas.manifestFile, saved);
     }
     const corrupt = await readFile(cachePath);
-    async function undo() {
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const result = await startUndo(root).result();
-        if (result.diagnostics?.[0]?.code !== "history_proof_pending") return result;
-      }
-      throw new Error("Layout proof did not finish");
-    }
     const results = await Promise.all(
-      Array.from({ length: damage === "cache alone" ? 2 : 1 }, undo)
+      Array.from({ length: damage === "cache alone" ? 2 : 1 }, () => finishUndo(root))
     );
     expect(results.filter((result) => result.ok)).toEqual([
       expect.objectContaining({ ok: true, operationId: 1 })

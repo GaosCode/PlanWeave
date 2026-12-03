@@ -61,8 +61,17 @@ export async function withLegacyLayoutCache<T>(
         CREATE TABLE IF NOT EXISTS legacy_field_layout_search (
           proof_key TEXT PRIMARY KEY,
           next_candidate TEXT NOT NULL,
-          witness TEXT
+          witness TEXT,
+          checkpoint_digest TEXT
         )`);
+      if (
+        !db
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('legacy_field_layout_search') WHERE name='checkpoint_digest'"
+          )
+          .get()
+      )
+        db.exec("ALTER TABLE legacy_field_layout_search ADD COLUMN checkpoint_digest TEXT");
       return await use(db);
     } finally {
       db.close();
