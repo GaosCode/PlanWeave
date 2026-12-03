@@ -7,11 +7,15 @@ import { projectGraphVersion } from "../projectGraphTransition.js";
 import { sha256Hex, stableJson } from "../hash.js";
 import type { legacyFieldLayout } from "../legacyFieldLayout.js";
 import { openDatabase, type SqliteDatabase } from "./connection.js";
+import { withLegacyLayoutCache } from "./legacyLayoutCache.js";
 import { stringColumn } from "./columns.js";
 import { activeHistory, redoOrder, undoOrder } from "./operationLogRows.js";
 import { loadCanvasHistoryTarget } from "./canvasHistoryTarget.js";
 
+export { legacyLayoutCachePath } from "./legacyLayoutCache.js";
+
 const sliceMs = 5;
+const batchMs = 50;
 const requestMs = 10_000;
 
 export function historyDatabasePath(db: SqliteDatabase) {
@@ -118,26 +122,6 @@ async function guardState(scope: SearchScope) {
   }
 }
 
-export function legacyLayoutCachePath(indexPath: string) {
-  return `${indexPath}.legacy-layout.sqlite`;
-}
-
-async function openProofCache(indexPath: string) {
-  const db = await openDatabase(legacyLayoutCachePath(indexPath));
-  try {
-    db.exec(`PRAGMA busy_timeout=250;
-    CREATE TABLE IF NOT EXISTS legacy_field_layout_search (
-      proof_key TEXT PRIMARY KEY,
-      next_candidate TEXT NOT NULL,
-      witness TEXT
-    )`);
-    return db;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-}
-
 export async function findLegacyLayout(
   scope: SearchScope,
   key: string,
@@ -181,38 +165,35 @@ export async function findLegacyLayout(
     );
     return { finished: mask !== undefined || next === layout.end, mask };
   };
-  const db = await openProofCache(scope.indexPath);
-  try {
-    const first = slice(db);
-    if (first.finished) return first.mask;
-    const token = await guardState(scope);
-    throw new LegacyLayoutWork(
-      async (deadline) => {
-        const cache = await openProofCache(scope.indexPath);
-        try {
-          while (performance.now() < deadline) {
+  const first = await withLegacyLayoutCache(scope.indexPath, slice);
+  if (first.finished) return first.mask;
+  const token = await guardState(scope);
+  throw new LegacyLayoutWork(
+    async (deadline) => {
+      while (performance.now() < deadline) {
+        const finished = await withLegacyLayoutCache(scope.indexPath, async (cache) => {
+          const batchDeadline = Math.min(deadline, performance.now() + batchMs);
+          do {
             await setImmediate();
             if (slice(cache).finished) return true;
-          }
+          } while (performance.now() < batchDeadline);
           return false;
-        } finally {
-          cache.close();
-        }
-      },
-      async () => {
-        const current = await loadCanvasHistoryTarget(
-          JSON.stringify(scope.workspace),
-          scope.workspace
-        );
-        const version = current?.graph.graphVersion;
-        return {
-          version,
-          matches: version === scope.graphVersion && (await guardState(scope)) === token
-        };
-      },
-      scope
-    );
-  } finally {
-    db.close();
-  }
+        });
+        if (finished) return true;
+      }
+      return false;
+    },
+    async () => {
+      const current = await loadCanvasHistoryTarget(
+        JSON.stringify(scope.workspace),
+        scope.workspace
+      );
+      const version = current?.graph.graphVersion;
+      return {
+        version,
+        matches: version === scope.graphVersion && (await guardState(scope)) === token
+      };
+    },
+    scope
+  );
 }

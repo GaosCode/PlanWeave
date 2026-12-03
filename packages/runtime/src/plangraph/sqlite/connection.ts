@@ -46,6 +46,11 @@ export async function openDatabase(
   if (!options.readOnly) await mkdir(dirname(indexPath), { recursive: true });
   const sqlite = loadSqliteModule();
   const db = new sqlite.DatabaseSync(indexPath, options);
-  db.exec("PRAGMA foreign_keys = ON");
-  return db;
+  try {
+    db.exec("PRAGMA foreign_keys = ON");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
