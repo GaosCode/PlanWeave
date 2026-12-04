@@ -9,9 +9,27 @@ import type {
 type OpenProjectInSession = (
   project: DesktopProjectSummary,
   canvasId?: string | null,
-  options?: { recordCanvasSelection?: boolean; isOwnerCurrent?: () => boolean }
+  options?: {
+    recordCanvasSelection?: boolean;
+    isOwnerCurrent?: () => boolean;
+    throwOnErrors?: boolean;
+  }
 ) => Promise<void>;
 type RefreshProjectDerivedState = (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
+
+type HistoryCommand = { synchronize?: () => Promise<void> };
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+type HistorySession = {
+  selection: DesktopSelectionReceipt;
+  canvasId: string | null;
+  needsOpen: boolean;
+  command: HistoryCommand;
+  needsSync: boolean;
+};
 
 export function useGraphHistoryActions({
   captureProjectSelection,
@@ -28,61 +46,110 @@ export function useGraphHistoryActions({
   selectedProject: DesktopProjectSummary | null;
   setError: (message: string | null) => void;
 }) {
-  const latestCommand = useRef(0);
-  const openingSelection = useRef<DesktopSelectionReceipt | null>(null);
+  const history = useRef<HistorySession | null>(null);
   const runGraphHistoryCommand = useCallback(
     async (command: "undo" | "redo") => {
-      if (!bridge || !selectedProject) {
-        return;
+      if (!bridge || !selectedProject) return;
+      const api = bridge;
+      const owner: HistoryCommand = {};
+      if (!history.current?.selection.isCurrent()) {
+        history.current = {
+          selection: captureProjectSelection(),
+          canvasId: selectedCanvasId,
+          needsOpen: false,
+          command: owner,
+          needsSync: false
+        };
       }
-      const commandId = ++latestCommand.current;
-      const isLatestCommand = () => latestCommand.current === commandId;
-      let selection = captureProjectSelection();
-      const canPublish = () => isLatestCommand() && selection.isCurrent();
+      const session = history.current;
+      session.command = owner;
+      const ownsCommand = () => session.command === owner;
+      let commandError: string | null = null;
+      let syncError: string | null = null;
+      let openError: string | null = null;
+      let syncId = 0;
+      const publishErrors = () => {
+        const errors = [commandError, syncError, openError].filter((error) => error !== null);
+        if (errors.length) setError(errors.join("\n"));
+      };
       const openCanvas = async (project: DesktopProjectSummary, canvasId: string | null) => {
-        const opening = openProjectInSession(project, canvasId, {
+        const loading = openProjectInSession(project, canvasId, {
           recordCanvasSelection: false,
-          isOwnerCurrent: isLatestCommand
+          throwOnErrors: true,
+          isOwnerCurrent: ownsCommand
         });
         const receipt = captureProjectSelection();
-        selection = receipt;
-        openingSelection.current = receipt;
+        const ownsOpening = () => ownsCommand() && receipt.isCurrent();
+        session.selection = receipt;
+        session.canvasId = canvasId;
+        session.needsOpen = true;
+        openError = null;
+        publishErrors();
         try {
-          await opening;
-        } finally {
-          if (openingSelection.current === receipt) openingSelection.current = null;
+          await loading;
+        } catch (caught) {
+          if (ownsOpening()) {
+            openError = errorMessage(caught);
+            publishErrors();
+          }
+          return false;
+        }
+        if (!ownsOpening()) return false;
+        session.needsOpen = false;
+        return true;
+      };
+      const synchronize = async () => {
+        const request = ++syncId;
+        const ownsRequest = () => ownsCommand() && syncId === request;
+        const isCurrent = () => ownsRequest() && session.selection.isCurrent();
+        try {
+          const overview = await api.getProjectOverview(selectedProject.rootPath);
+          if (!isCurrent()) return;
+          const previousSyncError = syncError;
+          syncError = null;
+          const canvasId = overview.activeCanvasId ?? null;
+          if (canvasId !== selectedCanvasId || canvasId !== session.canvasId || session.needsOpen) {
+            if (!(await openCanvas(overview, canvasId))) return;
+          } else {
+            await refreshProjectDerivedState({
+              includeLayout: true,
+              isOwnerCurrent: isCurrent,
+              throwOnErrors: true
+            });
+          }
+          if (!isCurrent()) return;
+          session.needsSync = false;
+          if (previousSyncError !== null && commandError === null) setError(null);
+          else publishErrors();
+        } catch (caught) {
+          if (isCurrent()) {
+            syncError = errorMessage(caught);
+            publishErrors();
+          }
         }
       };
+      const canvas = desktopCanvasReference(selectedProject, session.canvasId);
+      const mutation =
+        command === "undo" ? api.undoPlanGraphCommand(canvas) : api.redoPlanGraphCommand(canvas);
+      if (session.needsOpen) void openCanvas(selectedProject, session.canvasId);
+      let committed = false;
       try {
-        const canvas = desktopCanvasReference(selectedProject, selectedCanvasId);
-        const mutation =
-          command === "undo"
-            ? bridge.undoPlanGraphCommand(canvas)
-            : bridge.redoPlanGraphCommand(canvas);
-        const [execution, loading] = await Promise.allSettled([
-          mutation,
-          openingSelection.current?.isCurrent()
-            ? openCanvas(selectedProject, selectedCanvasId)
-            : undefined
-        ]);
-        if (!canPublish()) return;
-        if (execution.status === "rejected") throw execution.reason;
-        const result = execution.value;
-        if (!result.ok) {
-          setError(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
-          return;
-        }
-        if (loading.status === "rejected") throw loading.reason;
-        const overview = await bridge.getProjectOverview(selectedProject.rootPath);
-        if (!canPublish()) return;
-        if ((overview.activeCanvasId ?? null) !== selectedCanvasId) {
-          await openCanvas(overview, overview.activeCanvasId ?? null);
-          return;
-        }
-        await refreshProjectDerivedState({ includeLayout: true, isOwnerCurrent: canPublish });
+        const result = await mutation;
+        committed = result.ok || !!result.committed;
+        if (!result.ok)
+          commandError = result.diagnostics.map((diagnostic) => diagnostic.message).join("\n");
       } catch (caught) {
-        if (canPublish()) setError(caught instanceof Error ? caught.message : String(caught));
+        commandError = errorMessage(caught);
       }
+      if (!session.selection.isCurrent()) return;
+      if (committed) session.needsSync = true;
+      if (!ownsCommand()) {
+        if (committed) await session.command.synchronize?.();
+        return;
+      }
+      publishErrors();
+      owner.synchronize = synchronize;
+      if (session.needsSync) await synchronize();
     },
     [
       captureProjectSelection,

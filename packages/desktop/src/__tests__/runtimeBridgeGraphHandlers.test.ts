@@ -76,6 +76,45 @@ describe("runtime bridge handlers: graph and project", () => {
     });
   });
 
+  it("preserves input order across canvas resolution, releases a failed write and leaves other projects independent", async () => {
+    const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
+    registerRuntimeBridgeHandlers();
+    const undoHistory = electronMock.handlers.get(
+      desktopBridgeInvokeChannels.undoPlanGraphCommand
+    )!;
+    const redoHistory = electronMock.handlers.get(
+      desktopBridgeInvokeChannels.redoPlanGraphCommand
+    )!;
+    const timeline: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const resolve = async (root: string, canvas?: string | null) => {
+      timeline.push(`${root}/${canvas}`);
+      if (canvas === "first") await held;
+      throw new Error(String(canvas));
+    };
+    runtimeMock.resolveTaskCanvasWorkspace
+      .mockImplementationOnce(resolve)
+      .mockImplementationOnce(resolve)
+      .mockImplementationOnce(resolve);
+    const undo = undoHistory(null, { projectRoot: "/project", canvasId: "first" });
+    const redo = redoHistory(null, { projectRoot: "/project", canvasId: "next" });
+    const done = Promise.allSettled([undo, redo]);
+    await expect(
+      undoHistory(null, { projectRoot: "/other", canvasId: "independent" })
+    ).rejects.toThrow("independent");
+    const beforeRelease = [...timeline];
+    release();
+    expect((await done).map((r) => r.status === "rejected" && r.reason.message)).toEqual([
+      "first",
+      "next"
+    ]);
+    expect(beforeRelease).toEqual(["/project/first", "/other/independent"]);
+    expect(timeline.at(-1)).toBe("/project/next");
+  });
+
   it("passes desktop project snapshot requests to runtime without pre-resolving the canvas", async () => {
     const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
     registerRuntimeBridgeHandlers();

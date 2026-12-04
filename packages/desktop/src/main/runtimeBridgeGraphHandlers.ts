@@ -38,12 +38,33 @@ import {
   updateTaskTitle,
   validateGraphEdit
 } from "@planweave-ai/runtime";
-import type { DesktopGraphEditResult, GraphEditResult } from "@planweave-ai/runtime";
+import type {
+  DesktopCanvasReference,
+  DesktopGraphEditResult,
+  GraphEditResult
+} from "@planweave-ai/runtime";
 import { resolveDesktopCanvasReference } from "./runtimeBridgeCanvasReference.js";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
 
 async function invokeGraphEdit(promise: Promise<GraphEditResult>): Promise<DesktopGraphEditResult> {
   return cloneDesktopGraphEditResult(await promise);
+}
+
+const pendingHistory = new Map<string, Promise<DesktopGraphEditResult>>();
+
+async function invokeGraphHistory(
+  ref: DesktopCanvasReference,
+  command: typeof undoDesktopPlanGraphCommand
+) {
+  const apply = async () => invokeGraphEdit(command(await resolveDesktopCanvasReference(ref)));
+  const previous = pendingHistory.get(ref.projectRoot);
+  const result = previous ? previous.then(apply, apply) : apply();
+  pendingHistory.set(ref.projectRoot, result);
+  try {
+    return await result;
+  } finally {
+    if (pendingHistory.get(ref.projectRoot) === result) pendingHistory.delete(ref.projectRoot);
+  }
 }
 
 export const runtimeBridgeGraphHandlers = {
@@ -184,10 +205,8 @@ export const runtimeBridgeGraphHandlers = {
         layoutSnapshot === undefined ? undefined : desktopLayoutFileSchema.parse(layoutSnapshot)
       )
     ),
-  undoPlanGraphCommand: async (_event, ref) =>
-    invokeGraphEdit(undoDesktopPlanGraphCommand(await resolveDesktopCanvasReference(ref))),
-  redoPlanGraphCommand: async (_event, ref) =>
-    invokeGraphEdit(redoDesktopPlanGraphCommand(await resolveDesktopCanvasReference(ref))),
+  undoPlanGraphCommand: async (_event, ref) => invokeGraphHistory(ref, undoDesktopPlanGraphCommand),
+  redoPlanGraphCommand: async (_event, ref) => invokeGraphHistory(ref, redoDesktopPlanGraphCommand),
   getDesktopLayout: async (_event, ref) =>
     getDesktopLayout(await resolveDesktopCanvasReference(ref)),
   saveDesktopLayout: async (_event, ref, layout) =>

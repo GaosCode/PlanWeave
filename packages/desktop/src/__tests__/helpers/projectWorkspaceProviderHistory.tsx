@@ -1,51 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectWorkspaceValue } from "../../renderer/ProjectWorkspaceProvider";
-import {
-  deferred,
-  layout,
-  project,
-  projectDiagnostics,
-  projectSnapshot
-} from "./desktopProjectFixtures";
-import {
-  bridges,
-  cachedProjection,
-  locator,
-  ProviderHarness,
-  workspaceSettings
-} from "./projectWorkspaceProviderHarness";
-
-const defaultCanvas = { ...project.taskCanvases[0]!, canvasId: "default" };
-const source = { ...project, taskCanvases: [defaultCanvas, ...project.taskCanvases] };
-const restored = { ...source, activeCanvasId: "default" };
-const other = {
-  ...project,
-  projectId: "P-002",
-  rootPath: "/tmp/other",
-  workspaceRoot: "/tmp/other"
-};
-
-async function mountHistory(showGraph = false) {
-  let current!: ProjectWorkspaceValue;
-  const error = vi.fn();
-  bridges.desktop.target.listProjects = vi.fn().mockResolvedValue([source, other]);
-  const snapshot = vi.fn().mockResolvedValue(projectSnapshot());
-  bridges.desktop.target.getDesktopProjectSnapshot = snapshot;
-  const mounted = render(
-    <ProviderHarness
-      initialSettings={{ ...workspaceSettings(), lastOpenedWorkspaceLocator: null }}
-      onValue={(value) => {
-        current = value;
-      }}
-      onSettings={vi.fn()}
-      onError={error}
-      showGraph={showGraph}
-    />
-  );
-  await waitFor(() => expect(current.graphWorkspace.nodes.length).toBeGreaterThan(0));
-  return { current: () => current, error, snapshot, unmount: mounted.unmount };
-}
+import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktopProjectFixtures";
+import { bridges, cachedProjection, locator } from "./projectWorkspaceProviderHarness";
+import { mountHistory, other, restored, source } from "./projectWorkspaceHistoryFixture";
+import { registerHistoryBoundaryTests } from "./projectWorkspaceProviderHistoryBoundary";
 
 const delays = [
   "command success",
@@ -58,34 +16,6 @@ const delays = [
 
 export function registerProjectWorkspaceHistoryTests() {
   describe("project selection during graph history", () => {
-    it.each([
-      "success",
-      "diagnostic",
-      "rejection"
-    ] as const)("keeps the current redo error after a late undo command %s", async (outcome) => {
-      const ui = await mountHistory();
-      const previous = deferred<{ ok: boolean; diagnostics?: { message: string }[] }>();
-      bridges.desktop.target.undoPlanGraphCommand = vi.fn().mockReturnValue(previous.promise);
-      bridges.desktop.target.redoPlanGraphCommand = vi
-        .fn()
-        .mockRejectedValue(new Error("current redo"));
-      const overview = vi.fn().mockResolvedValue(source);
-      bridges.desktop.target.getProjectOverview = overview;
-      const undo = ui.current().graphWorkspace.handleUndoGraph();
-      await act(async () => {
-        await ui.current().graphWorkspace.handleRedoGraph();
-      });
-      await act(async () => {
-        if (outcome === "rejection") previous.reject(new Error("obsolete undo"));
-        else if (outcome === "diagnostic")
-          previous.resolve({ ok: false, diagnostics: [{ message: "obsolete undo" }] });
-        else previous.resolve({ ok: true });
-        await undo;
-      });
-      expect(overview).not.toHaveBeenCalled();
-      expect(ui.error).toHaveBeenLastCalledWith("current redo");
-    });
-
     it.each([
       "resolve",
       "reject"
@@ -155,6 +85,8 @@ export function registerProjectWorkspaceHistoryTests() {
       expect(ui.current().shell.projectLoading).toBe(false);
     });
 
+    registerHistoryBoundaryTests();
+
     it.each([
       "stay",
       "leave"
@@ -203,7 +135,10 @@ export function registerProjectWorkspaceHistoryTests() {
     ] as const)("publishes diagnostics only for a current history refresh (%s)", async (owner) => {
       const ui = await mountHistory();
       const oldDiagnostics = deferred<ReturnType<typeof projectDiagnostics>>();
-      const diagnostics = vi.fn().mockReturnValueOnce(oldDiagnostics.promise);
+      const diagnostics = vi
+        .fn()
+        .mockReturnValueOnce(oldDiagnostics.promise)
+        .mockResolvedValue(projectDiagnostics());
       bridges.desktop.target.getDesktopGraphDiagnostics = diagnostics;
       bridges.desktop.target.undoPlanGraphCommand = vi.fn().mockResolvedValue({ ok: true });
       bridges.desktop.target.getProjectOverview = vi.fn().mockResolvedValue(source);
