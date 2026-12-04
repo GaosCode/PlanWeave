@@ -502,7 +502,9 @@ export function buildSearchIndexFromCanvasIndexes(
   const diagnostics: ValidationIssue[] = [];
   const documents: DesktopSearchDocument[] = [];
   for (const index of indexes) {
-    documents.push(...index.documents);
+    for (const document of index.documents) {
+      documents.push(document);
+    }
     appendDesktopDiagnostics(diagnostics, index.diagnostics);
   }
   return { documents, diagnostics };

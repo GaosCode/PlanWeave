@@ -14,7 +14,7 @@ import {
   readDesktopProjectSearchIndexFromContext
 } from "../desktop/graph/projectProjectionModel.js";
 import { projectionContextCache } from "../desktop/graph/projectProjectionCache.js";
-import { searchDesktopSearchIndex } from "../desktop/graph/searchIndexModel.js";
+import * as searchIndexes from "../desktop/graph/searchIndexModel.js";
 import { writeJsonFile } from "../json.js";
 import { basicManifest, createTestWorkspace, writePromptFiles } from "./promptTestHelpers.js";
 
@@ -108,6 +108,84 @@ function expected(canvasId: string) {
   ];
 }
 const filters = { includeBodies: true, kinds: ["prompt", "run_record", "review_attempt"] as const };
+
+describe("large project search indexes", () => {
+  it.each([
+    "summary",
+    "body"
+  ] as const)("merges a 150000-document %s index through project search", async (largeTier) => {
+    const { root } = await createTestWorkspace();
+    const small = await createTaskCanvas(root, { name: "Small canvas" });
+    const indexFor = (canvasId: string, tier: "summary" | "body") => {
+      const count = canvasId === "default" && largeTier === tier ? 150_000 : 1;
+      const documents = Array.from({ length: count }, (_, i) => {
+        const marked = i === 0 || i === count - 1;
+        return searchIndexes.createDesktopSearchDocument({
+          kind: tier === "summary" ? "task" : "prompt",
+          tier,
+          canvasId,
+          canvasName: canvasId,
+          ref: tier + "-" + i,
+          title: tier === "summary" && marked ? "summary marker" : "Other",
+          body: tier === "body" && marked ? "body marker" : ""
+        });
+      });
+      return { documents, diagnostics: [] };
+    };
+    const summary = vi
+      .spyOn(searchIndexes, "buildSearchIndexForCanvas")
+      .mockImplementation(async ({ canvasId }) => indexFor(canvasId, "summary"));
+    const body = vi
+      .spyOn(searchIndexes, "buildSearchBodyIndexForCanvas")
+      .mockImplementation(async ({ canvasId }) => indexFor(canvasId, "body"));
+    try {
+      const summaryResults = await searchProjectWithDiagnostics(root, "summary marker", {
+        includeBodies: false,
+        limit: 2
+      });
+      const scopedHits = (result: typeof summaryResults) =>
+        result.results.map((item) => [item.canvasId, item.ref]);
+      expect(scopedHits(summaryResults)).toEqual(
+        largeTier === "summary"
+          ? [
+              ["default", "summary-0"],
+              ["default", "summary-149999"]
+            ]
+          : [
+              ["default", "summary-0"],
+              [small.canvasId, "summary-0"]
+            ]
+      );
+      expect(summaryResults.truncated).toBe(largeTier === "summary");
+      expect(
+        (await searchProjectWithDiagnostics(root, "body marker", { includeBodies: false })).results
+      ).toEqual([]);
+      expect(body).not.toHaveBeenCalled();
+      const scoped = await searchProjectWithDiagnostics(root, "body marker", {
+        canvasId: small.canvasId
+      });
+      expect(scopedHits(scoped)).toEqual([[small.canvasId, "body-0"]]);
+      expect(scoped.truncated).toBe(false);
+      expect(body.mock.calls.map(([input]) => input.canvasId)).toEqual([small.canvasId]);
+      const full = await searchProjectWithDiagnostics(root, "body marker", { limit: 2 });
+      expect(scopedHits(full)).toEqual(
+        largeTier === "body"
+          ? [
+              ["default", "body-0"],
+              ["default", "body-149999"]
+            ]
+          : [
+              ["default", "body-0"],
+              [small.canvasId, "body-0"]
+            ]
+      );
+      expect(full.truncated).toBe(largeTier === "body");
+    } finally {
+      body.mockRestore();
+      summary.mockRestore();
+    }
+  });
+});
 
 describe("selected canvas search body read budget", () => {
   it("reads no bodies for summary search and only selected bodies on cold search; reuses them", async () => {
@@ -231,9 +309,9 @@ describe("selected canvas search body read budget", () => {
     if (timing === "project after start") invalidateDesktopProjectProjection(root);
     if (timing === "canvas after start") invalidateDesktopCanvasProjection(root, "default");
     const index = await pending;
-    expect(searchDesktopSearchIndex(index, "scope needle", { canvasId: "default" })).toEqual(
-      expected("default")
-    );
+    expect(
+      searchIndexes.searchDesktopSearchIndex(index, "scope needle", { canvasId: "default" })
+    ).toEqual(expected("default"));
     expect(bodyReads([...bodies[1], ...bodies[2]])).toEqual([]);
     await expect(
       readDesktopProjectSearchIndexFromContext(context, {
@@ -264,9 +342,9 @@ describe("selected canvas search body read budget", () => {
         includeBodies: true,
         canvasId: "default"
       });
-      expect(searchDesktopSearchIndex(index, "scope needle", { canvasId: "default" })).toEqual(
-        expected("default")
-      );
+      expect(
+        searchIndexes.searchDesktopSearchIndex(index, "scope needle", { canvasId: "default" })
+      ).toEqual(expected("default"));
       expect(bodyReads(bodies[0])).toHaveLength(5);
       expect(bodyReads([...bodies[1], ...bodies[2]])).toEqual([]);
     } finally {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildSearchIndexFromCanvasIndexes,
   createDesktopSearchDocument,
   mergeSearchIndexBodies,
   searchDesktopSearchIndex,
@@ -41,6 +42,24 @@ function matchingDocuments(count: number): DesktopSearchDocument[] {
 }
 
 describe("desktop search index model", () => {
+  it("preserves document references, order and diagnostics across a 150000-document canvas", () => {
+    const documents = matchingDocuments(150_000);
+    const first = { code: "first_notice", message: "Large canvas", path: "large" };
+    const next = { code: "next_notice", message: "Small canvas", path: "small" };
+    const sibling = searchDocument({ ref: "sibling-first", canvasId: "small" });
+    const combined = buildSearchIndexFromCanvasIndexes([
+      { documents, diagnostics: [first] },
+      { documents: [sibling], diagnostics: [{ ...first }, next] }
+    ]);
+    expect(combined.documents).toHaveLength(150_001);
+    expect(documents.every((doc, index) => combined.documents[index] === doc)).toBe(true);
+    expect(combined.documents[0]!.ref).toBe("T-000");
+    expect(combined.documents[149_999]!.ref).toBe("T-149999");
+    expect(combined.documents[150_000]).toBe(sibling);
+    expect(combined.diagnostics).toEqual([first, next]);
+    expect(buildSearchIndexFromCanvasIndexes([])).toEqual({ documents: [], diagnostics: [] });
+  });
+
   it("ranks exact title matches ahead of title includes and body-only matches", () => {
     const results = searchDesktopSearchIndex(
       searchIndex([
