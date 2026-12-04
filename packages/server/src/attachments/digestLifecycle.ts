@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { commentContentSha256Schema } from "../comments/schemas.js";
+import { digestFileName } from "./digestFileName.js";
 import { inWriteTransaction, type SqliteDatabase } from "../sqlite.js";
 import { withAttachmentCleanup, withAttachmentCleanupFailure } from "./errors.js";
 
@@ -72,7 +72,7 @@ export class CommentAttachmentDigestLifecycle {
   }
 
   async withDigest<T>(digestSha256: string, action: () => Promise<T>): Promise<T> {
-    const digest = commentContentSha256Schema.parse(digestSha256);
+    const digest = digestFileName(digestSha256);
     const token = randomUUID();
     const claims = this.open();
     const deadline = performance.now() + 30_000;

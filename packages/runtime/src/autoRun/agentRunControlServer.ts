@@ -61,10 +61,13 @@ function positiveSafeInteger(value: number, field: string): number {
 }
 
 function frame(value: AgentRunControlResponse): Buffer {
-  const payload = Buffer.from(JSON.stringify(value), "utf8");
-  const result = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payload.byteLength);
-  result.writeUInt32BE(payload.byteLength, 0);
-  payload.copy(result, FRAME_HEADER_BYTES);
+  const json = JSON.stringify(value);
+  const size = Buffer.byteLength(json, "utf8");
+  if (size > AGENT_RUN_CONTROL_MAX_FRAME_BYTES)
+    throw new Error("Control response exceeds the protocol limit.");
+  const result = Buffer.allocUnsafe(FRAME_HEADER_BYTES + size);
+  result.writeUInt32BE(size, 0);
+  result.write(json, FRAME_HEADER_BYTES, size, "utf8");
   return result;
 }
 
@@ -278,11 +281,11 @@ export class AgentRunControlServer {
 
     socket.on("data", (chunk) => {
       if (terminal) return;
-      buffered = Buffer.concat([buffered, chunk]);
-      if (buffered.byteLength > MAX_BUFFERED_FRAME_BYTES) {
+      if (chunk.byteLength > MAX_BUFFERED_FRAME_BYTES - buffered.byteLength) {
         writeProtocolError("Control frame exceeds the protocol limit.");
         return;
       }
+      buffered = Buffer.concat([buffered, chunk]);
       void pump().catch(() => {
         if (!socket.destroyed) {
           socket.write(frame(this.error(null, "delivery_failed", "Control request failed.")));

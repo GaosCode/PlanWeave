@@ -8,6 +8,7 @@ import {
   commentContentSha256Schema,
   type CommentAttachmentMediaType
 } from "../comments/schemas.js";
+import { digestFileName } from "./digestFileName.js";
 import type { SqliteDatabase } from "../sqlite.js";
 import { COMMENT_ATTACHMENT_MAX_BYTES } from "../comments/limits.js";
 import { CommentAttachmentRepository } from "./repository.js";
@@ -110,7 +111,7 @@ export class CommentAttachmentBlobStore {
       if (actualSha256 !== expectedSha256) throw new Error("attachment_digest_mismatch");
 
       return {
-        publish: () => this.publishStaged(temporaryPath, expectedSha256, sizeBytes, mediaType),
+        publish: () => this.publishStaged(temporaryPath, actualSha256, sizeBytes, mediaType),
         dispose: () => this.removeStagingFile(temporaryPath)
       };
     } catch (error) {
@@ -136,16 +137,15 @@ export class CommentAttachmentBlobStore {
 
   private async publishStaged(
     temporaryPath: string,
-    expectedSha256: string,
+    digestSha256: string,
     sizeBytes: number,
     mediaType: CommentAttachmentMediaType
   ): Promise<CommentAttachmentBlobMetadata> {
-    const relativePath = relativePathSchema.parse(
-      `${expectedSha256.slice(0, 2)}/${expectedSha256}`
-    );
-    const finalDirectory = join(this.blobsDirectory, expectedSha256.slice(0, 2));
-    const finalPath = join(finalDirectory, expectedSha256);
+    const relativePath = `${digestSha256.slice(0, 2)}/${digestSha256}`;
+    const finalDirectory = join(this.blobsDirectory, digestSha256.slice(0, 2));
+    const finalPath = join(finalDirectory, digestSha256);
     await mkdir(finalDirectory, { recursive: true, mode: 0o700 });
+    await assertPathInsideRoot(this.blobsDirectory, finalDirectory);
     await chmod(finalDirectory, 0o700);
     await assertPathInsideRoot(this.blobsDirectory, finalPath);
 
@@ -157,7 +157,7 @@ export class CommentAttachmentBlobStore {
       const existing = await readFile(finalPath);
       if (
         existing.length !== sizeBytes ||
-        createHash("sha256").update(existing).digest("hex") !== expectedSha256
+        createHash("sha256").update(existing).digest("hex") !== digestSha256
       ) {
         throw new Error("attachment_blob_conflict");
       }
@@ -171,8 +171,8 @@ export class CommentAttachmentBlobStore {
         ) VALUES (?,?,?,?,?)
         ON CONFLICT(digest_sha256) DO NOTHING`
       )
-      .run(expectedSha256, sizeBytes, mediaType, relativePath, createdAt);
-    return this.getRequired(expectedSha256);
+      .run(digestSha256, sizeBytes, mediaType, relativePath, createdAt);
+    return this.getRequired(digestSha256);
   }
 
   private async removeStagingFile(temporaryPath: string): Promise<void> {
@@ -253,8 +253,10 @@ export class CommentAttachmentBlobStore {
   }
 
   private async resolveBlobPath(digestSha256: string): Promise<string> {
-    const relativePath = relativePathSchema.parse(`${digestSha256.slice(0, 2)}/${digestSha256}`);
-    const candidate = join(this.blobsDirectory, relativePath);
+    const name = digestFileName(digestSha256);
+    const directory = join(this.blobsDirectory, name.slice(0, 2));
+    const candidate = join(directory, name);
+    await assertPathInsideRoot(this.blobsDirectory, directory);
     await assertPathInsideRoot(this.blobsDirectory, candidate);
     return candidate;
   }
