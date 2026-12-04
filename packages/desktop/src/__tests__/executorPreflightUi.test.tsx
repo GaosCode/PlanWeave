@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   DesktopAgentDetection,
@@ -17,6 +17,10 @@ import { createTranslator } from "../renderer/i18n";
 import { resetAgentCapabilityProbeSessionCache } from "../renderer/components/agentCapabilityProbeSessionCache";
 import { defaultDesktopSettings, mergeDesktopSettings } from "../renderer/settings";
 import { SettingsAgentsSection } from "../renderer/settings/SettingsAgentsSection";
+import {
+  installSelectDomStubs,
+  registerSettingsExecutorPreflightCases
+} from "./helpers/settingsExecutorPreflightCases";
 import { BlockInspector } from "../renderer/inspector/BlockInspector";
 import { TaskInspector } from "../renderer/inspector/TaskInspector";
 import { FloatingAutoRunControl } from "../renderer/run/FloatingAutoRunControl";
@@ -68,35 +72,6 @@ function graphWithExecutors(
     executorOptions,
     ...patch
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, reject, resolve };
-}
-
-function installSelectDomStubs() {
-  Object.defineProperty(window.HTMLElement.prototype, "hasPointerCapture", {
-    configurable: true,
-    value: vi.fn(() => false)
-  });
-  Object.defineProperty(window.HTMLElement.prototype, "setPointerCapture", {
-    configurable: true,
-    value: vi.fn()
-  });
-  Object.defineProperty(window.HTMLElement.prototype, "releasePointerCapture", {
-    configurable: true,
-    value: vi.fn()
-  });
-  Object.defineProperty(window.HTMLElement.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn()
-  });
 }
 
 function acpAgent(kind: DesktopAgentDetection["kind"], name: string): DesktopAgentDetection {
@@ -888,134 +863,12 @@ describe("executor preflight desktop UI", () => {
     expect(await screen.findByText(t("acpModelManaged"))).toBeInTheDocument();
   });
 
-  it("runs selected graph executor preflight from settings and renders the full check list", async () => {
-    bridgeMock.api.testExecutorProfile.mockResolvedValue(preflightResult);
-
-    render(
-      <SettingsAgentsSection
-        agentDetectionRefreshing={false}
-        agents={[]}
-        canvasRef={canvasRef}
-        graph={graph}
-        refreshAgentDetections={vi.fn().mockResolvedValue(undefined)}
-        settings={defaultDesktopSettings}
-        t={t}
-        updateSettings={vi.fn()}
-      />
-    );
-
-    await userEvent.click(screen.getByTestId("settings-run-executor-preflight"));
-
-    expect(bridgeMock.api.testExecutorProfile).toHaveBeenCalledWith(canvasRef, "codex");
-    expect(await screen.findByTestId("executor-preflight-checks")).toHaveTextContent(
-      "profile_exists"
-    );
-    expect(screen.getByTestId("executor-preflight-checks")).toHaveTextContent("command_started");
-    expect(screen.getAllByText(/Command 'codex' could not be started/).length).toBeGreaterThan(0);
-  });
-
-  it("clears cached settings preflight results when the agent transport changes", async () => {
-    bridgeMock.api.testExecutorProfile.mockResolvedValue({
-      ...preflightResult,
-      message: "CLI preflight result"
-    });
-    const props = {
-      agentDetectionRefreshing: false,
-      agents: [],
-      canvasRef,
-      graph,
-      refreshAgentDetections: vi.fn().mockResolvedValue(undefined),
-      t,
-      updateSettings: vi.fn()
-    };
-    const { rerender } = render(
-      <SettingsAgentsSection
-        {...props}
-        settings={{
-          ...defaultDesktopSettings,
-          execution: { ...defaultDesktopSettings.execution, agentTransport: "cli" }
-        }}
-      />
-    );
-
-    await userEvent.click(screen.getByTestId("settings-run-executor-preflight"));
-    expect(await screen.findByText(/CLI preflight result/)).toBeInTheDocument();
-
-    rerender(
-      <SettingsAgentsSection
-        {...props}
-        settings={{
-          ...defaultDesktopSettings,
-          execution: { ...defaultDesktopSettings.execution, agentTransport: "acp" }
-        }}
-      />
-    );
-
-    expect(screen.queryByText(/CLI preflight result/)).not.toBeInTheDocument();
-  });
-
-  it("ignores stale executor preflight responses after the selected graph executor changes", async () => {
-    const codex = deferred<ExecutorPreflightResult>();
-    const opencode = deferred<ExecutorPreflightResult>();
-    bridgeMock.api.testExecutorProfile.mockImplementation((_ref: unknown, executorName: unknown) =>
-      executorName === "codex" ? codex.promise : opencode.promise
-    );
-
-    const { rerender } = render(
-      <SettingsAgentsSection
-        agentDetectionRefreshing={false}
-        agents={[]}
-        canvasRef={canvasRef}
-        graph={graphWithExecutors(["codex"])}
-        refreshAgentDetections={vi.fn().mockResolvedValue(undefined)}
-        settings={defaultDesktopSettings}
-        t={t}
-        updateSettings={vi.fn()}
-      />
-    );
-
-    await userEvent.click(screen.getByTestId("settings-run-executor-preflight"));
-    rerender(
-      <SettingsAgentsSection
-        agentDetectionRefreshing={false}
-        agents={[]}
-        canvasRef={canvasRef}
-        graph={graphWithExecutors(["opencode"], {
-          graphVersion: "pgv-next",
-          packageFingerprint: "pkg-next"
-        })}
-        refreshAgentDetections={vi.fn().mockResolvedValue(undefined)}
-        settings={defaultDesktopSettings}
-        t={t}
-        updateSettings={vi.fn()}
-      />
-    );
-    codex.resolve({
-      ...preflightResult,
-      name: "codex",
-      ok: true,
-      message: "stale codex preflight passed",
-      checks: []
-    });
-    await act(async () => {
-      await codex.promise;
-    });
-
-    expect(screen.queryByText("stale codex preflight passed")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByTestId("settings-run-executor-preflight"));
-    opencode.resolve({
-      ...preflightResult,
-      name: "opencode",
-      ok: true,
-      message: "opencode preflight passed",
-      checks: []
-    });
-    await act(async () => {
-      await opencode.promise;
-    });
-
-    expect(screen.getByText(/opencode preflight passed/)).toBeInTheDocument();
-  });
+  registerSettingsExecutorPreflightCases(
+    bridgeMock.api.testExecutorProfile,
+    canvasRef,
+    graph,
+    preflightResult
+  );
 
   it("tests inherited effective block executors without treating inherit as an executor name", async () => {
     bridgeMock.api.testExecutorProfile.mockResolvedValue({

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { DesktopCanvasReference, ExecutorPreflightResult } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
 
@@ -38,10 +38,11 @@ export function useExecutorPreflight({
   canvasRef,
   executorName
 }: UseExecutorPreflightArgs) {
-  const cacheRef = useRef(new Map<string, ExecutorPreflightResult>());
+  const cacheRef = useRef(
+    new Map<string, { requestId: number; result: ExecutorPreflightResult | null }>()
+  );
   const currentCacheKeyRef = useRef<string | null>(null);
-  const latestRequestRef = useRef<{ key: string; requestId: number } | null>(null);
-  const nextRequestIdRef = useRef(0);
+  const latestRequestIdRef = useRef(0);
   const [state, setState] = useState<ExecutorPreflightState>({
     error: null,
     loading: false,
@@ -50,14 +51,19 @@ export function useExecutorPreflight({
   const currentCacheKey =
     canvasRef && executorName ? preflightCacheKey(canvasRef, executorName, cacheKey) : null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const cache = cacheRef.current;
+    return () => {
+      currentCacheKeyRef.current = null;
+      cache.clear();
+      latestRequestIdRef.current += 1;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
     currentCacheKeyRef.current = currentCacheKey;
-    if (!currentCacheKey) {
-      setState({ error: null, loading: false, result: null });
-      return;
-    }
-    const cached = cacheRef.current.get(currentCacheKey) ?? null;
-    setState({ error: null, loading: false, result: cached });
+    const result = currentCacheKey ? (cacheRef.current.get(currentCacheKey)?.result ?? null) : null;
+    setState({ error: null, loading: false, result });
   }, [currentCacheKey]);
 
   const runPreflight = useCallback(async () => {
@@ -69,30 +75,23 @@ export function useExecutorPreflight({
       setState({ error: null, loading: false, result: null });
       return null;
     }
-    const requestId = nextRequestIdRef.current + 1;
-    nextRequestIdRef.current = requestId;
-    latestRequestRef.current = { key: currentCacheKey, requestId };
+    const requestId = ++latestRequestIdRef.current;
+    const cache = cacheRef.current;
+    const entry = { requestId, result: cache.get(currentCacheKey)?.result ?? null };
+    cache.set(currentCacheKey, entry);
+    const isCurrent = () =>
+      latestRequestIdRef.current === requestId && currentCacheKeyRef.current === currentCacheKey;
     setState((current) => ({ ...current, error: null, loading: true }));
     try {
       const result = await bridge.testExecutorProfile(canvasRef, executorName);
-      cacheRef.current.set(currentCacheKey, result);
-      if (
-        latestRequestRef.current?.requestId === requestId &&
-        latestRequestRef.current.key === currentCacheKey &&
-        currentCacheKeyRef.current === currentCacheKey
-      ) {
-        setState({ error: null, loading: false, result });
-      }
+      if (cache.get(currentCacheKey)?.requestId === requestId) entry.result = result;
+      if (isCurrent()) setState({ error: null, loading: false, result });
       return result;
     } catch (caught) {
-      const message = errorMessage(caught);
-      if (
-        latestRequestRef.current?.requestId === requestId &&
-        latestRequestRef.current.key === currentCacheKey &&
-        currentCacheKeyRef.current === currentCacheKey
-      ) {
-        setState({ error: message, loading: false, result: null });
+      if (cache.get(currentCacheKey)?.requestId === requestId && entry.result === null) {
+        cache.delete(currentCacheKey);
       }
+      if (isCurrent()) setState({ error: errorMessage(caught), loading: false, result: null });
       return null;
     }
   }, [bridgeUnavailableMessage, canvasRef, currentCacheKey, executorName]);
