@@ -432,6 +432,46 @@ describe("desktop search index model", () => {
     expect(results[0].match?.excerpt.length).toBeLessThanOrEqual(120);
   });
 
+  describe.each(["title", "body"] as const)("Unicode search ranges in %s", (field) => {
+    const prefix = "preface ".repeat(30);
+    it.each([
+      { source: "İX", query: "x", start: 1, text: "X" },
+      { source: "İX", query: "İ", start: 0, text: "İ" },
+      { source: "İX", query: "i", start: 0, text: "İ" },
+      { source: "İX", query: "\u0307", start: 0, text: "İ" },
+      { source: "İX", query: "\u0307x", start: 0, text: "İX" },
+      { source: "😀İX", query: "X", start: 3, text: "X" },
+      { source: "İ😀X", query: "😀", start: 1, text: "😀" },
+      { source: "İ😀X", query: "\ude00", start: 2, text: "\ude00" },
+      { source: "İΟΣ", query: "ος", start: 1, text: "ΟΣ" },
+      { source: "İxX", query: "X", start: 1, text: "x" },
+      { source: "ABC中文", query: "bc中", start: 1, text: "BC中" },
+      {
+        source: prefix + "İX" + " after".repeat(30),
+        query: "x",
+        start: prefix.length + 1,
+        text: "X"
+      }
+    ])("maps $query at original offset $start in $source", ({ source, query, start, text }) => {
+      const document = searchDocument({ ref: "T-001", title: "", body: "", [field]: source });
+      const [result] = searchDesktopSearchIndex(searchIndex([document]), query);
+      const match = result!.match!;
+      expect(match).toMatchObject({ field, start, length: text.length });
+      expect(source.slice(match.start, match.start + match.length)).toBe(text);
+      const relative = match.start - match.excerptStart;
+      expect(match.excerpt.slice(relative, relative + match.length)).toBe(text);
+      expect(match.excerpt).toBe(
+        source.slice(match.excerptStart, match.excerptStart + match.excerpt.length)
+      );
+      if (source.startsWith(prefix)) expect(match.excerptStart).toBeGreaterThan(0);
+    });
+
+    it("keeps whole-string contextual casing for final sigma", () => {
+      const document = searchDocument({ ref: "T-001", title: "", body: "", [field]: "İΟΣ" });
+      expect(searchDesktopSearchIndex(searchIndex([document]), "οσ")).toEqual([]);
+    });
+  });
+
   it("keeps match excerpt offsets aligned with the original source", () => {
     const body = `${"alpha\n".repeat(20)}wide   needle\tmatch ${"omega ".repeat(20)}`;
     const results = searchDesktopSearchIndex(

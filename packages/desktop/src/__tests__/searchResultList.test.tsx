@@ -11,6 +11,10 @@ import {
   searchNavigationTarget
 } from "../renderer/components/SearchResultList";
 import type { DesktopSearchResult } from "@planweave-ai/runtime";
+import {
+  createDesktopSearchDocument,
+  searchDesktopSearchIndex
+} from "../../../runtime/src/desktop/graph/searchIndexModel";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
 afterEach(cleanupRendererTestEnvironment);
@@ -133,6 +137,88 @@ describe("desktop renderer component interactions", () => {
     await userEvent.click(screen.getByText("Run without record id"));
 
     expect(onOpenResult).not.toHaveBeenCalled();
+  });
+
+  describe("Unicode search ranges from runtime", () => {
+    const projectResults = (title: string, body: string, query: string) =>
+      searchDesktopSearchIndex(
+        {
+          documents: [
+            createDesktopSearchDocument({
+              kind: "task",
+              canvasId: "one",
+              canvasName: "One",
+              ref: "T-001",
+              title,
+              body: ""
+            }),
+            createDesktopSearchDocument({
+              kind: "prompt",
+              canvasId: "one",
+              canvasName: "One",
+              ref: "T-002",
+              title: "Prompt",
+              body
+            })
+          ],
+          diagnostics: []
+        },
+        query
+      );
+
+    it.each([
+      { title: "İX", query: "X", highlighted: "X" },
+      { title: "😀İX", query: "\u0307x", highlighted: "İX" }
+    ])("renders only the source characters for $query in title and prompt", ({
+      title,
+      query,
+      highlighted
+    }) => {
+      const body = "before ".repeat(35) + title + " after".repeat(35);
+      const results = projectResults(title, body, query);
+      render(
+        <SearchResultList
+          {...searchResultListLabels}
+          results={results}
+          targetMissingLabel="No target"
+          onOpenResult={vi.fn()}
+        />
+      );
+      expect(results.map((result) => result.match?.field)).toEqual(["title", "body"]);
+      expect(results[1]!.match!.excerptStart).toBeGreaterThan(0);
+      const cards = screen.getAllByRole("button");
+      expect(cards).toHaveLength(2);
+      for (const [index, card] of cards.entries()) {
+        const marks = card.getElementsByTagName("mark");
+        expect(marks).toHaveLength(1);
+        const [mark] = marks;
+        expect(mark?.textContent).toBe(highlighted);
+        expect(mark?.parentElement?.textContent).toBe(results[index]!.match!.excerpt);
+      }
+      expect(screen.getByText("Task title")).toBeInTheDocument();
+    });
+
+    it("retains the original bounded excerpt when the query exceeds its capacity", () => {
+      const query = "x".repeat(121);
+      const results = projectResults("İ" + query, "", query);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.match).toMatchObject({
+        start: 1,
+        length: 121,
+        excerptStart: 1,
+        excerpt: "x".repeat(120)
+      });
+      const { container } = render(
+        <SearchResultList
+          {...searchResultListLabels}
+          results={results}
+          targetMissingLabel="No target"
+          onOpenResult={vi.fn()}
+        />
+      );
+      expect(container.getElementsByTagName("mark")).toHaveLength(0);
+      expect(screen.getByText("x".repeat(120))).toBeInTheDocument();
+    });
   });
 
   it("renders search result context and highlights excerpts without HTML injection", () => {

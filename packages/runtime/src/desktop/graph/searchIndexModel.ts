@@ -164,21 +164,48 @@ export function highlightableExcerpt(
   return { excerpt: source.slice(excerptStart, excerptEnd), excerptStart };
 }
 
+function originalMatchRange(source: string, normalizedStart: number, normalizedEnd: number) {
+  let start = 0;
+  let length = 0;
+  let normalizedOffset = 0;
+  for (const character of source) {
+    if (normalizedOffset >= normalizedEnd) break;
+    const width = normalizeSearchText(character).length;
+    const nextOffset = normalizedOffset + width;
+    if (nextOffset <= normalizedStart) {
+      start += character.length;
+    } else if (width === character.length) {
+      const from = Math.max(normalizedOffset, normalizedStart);
+      const to = Math.min(nextOffset, normalizedEnd);
+      start += from - normalizedOffset;
+      length += to - from;
+    } else {
+      length += character.length;
+    }
+    normalizedOffset = nextOffset;
+  }
+  return { start, length };
+}
+
 export function buildSearchMatch(
   source: string,
   normalizedSource: string,
   normalizedQuery: string,
   field: DesktopSearchMatchField
 ): DesktopSearchMatch | null {
-  const start = normalizedSource.indexOf(normalizedQuery);
-  if (start < 0) {
+  const normalizedStart = normalizedSource.indexOf(normalizedQuery);
+  if (normalizedStart < 0) {
     return null;
   }
+  const { start, length } =
+    source.length === normalizedSource.length
+      ? { start: normalizedStart, length: normalizedQuery.length }
+      : originalMatchRange(source, normalizedStart, normalizedStart + normalizedQuery.length);
   return {
     field,
     start,
-    length: normalizedQuery.length,
-    ...highlightableExcerpt(source, start, normalizedQuery.length)
+    length,
+    ...highlightableExcerpt(source, start, length)
   };
 }
 
