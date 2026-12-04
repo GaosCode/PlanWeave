@@ -151,28 +151,6 @@ vi.mock("../../renderer/hooks/useSelectedBlock", () => ({
     setSelectedRunRecord: stubs.sync
   })
 }));
-vi.mock("../../renderer/hooks/useDesktopProjectSession", () => ({
-  useDesktopProjectSession: ({ projectState }: { projectState: { loadProject: unknown } }) => ({
-    autoRunDiagnostics: [],
-    autoRunState: null,
-    captureTaskPanelSelection: () => ({ isCurrent: () => true }),
-    clearTaskPanelSelection: stubs.sync,
-    createProjectFromTaskCanvas: stubs.asyncCall,
-    createTaskCanvas: stubs.asyncCall,
-    deleteTaskCanvas: stubs.asyncCall,
-    duplicateTaskCanvas: stubs.asyncCall,
-    openBlockInspector: stubs.sync,
-    openProject: projectState.loadProject,
-    openTaskInspector: stubs.sync,
-    renameTaskCanvas: vi.fn(async () => ({ status: "saved" as const })),
-    reloadCurrentCanvas: stubs.asyncCall,
-    restoreTaskPanelSelection: stubs.sync,
-    selectedTaskPanelId: null,
-    selectTaskPanel: stubs.sync,
-    setAutoRunState: stubs.sync,
-    taskFocusRequest: null
-  })
-}));
 vi.mock("../../renderer/task-workspace/useTaskWorkspaceGraphNavigation", () => ({
   useTaskWorkspaceGraphNavigation: () => ({
     preserveSourceViewport: false,
@@ -278,13 +256,6 @@ vi.mock("../../renderer/hooks/useDesktopProjectActions", () => ({
     handleUnlinkSourceRoot: stubs.asyncCall
   })
 }));
-vi.mock("../../renderer/hooks/useGraphHistoryActions", () => ({
-  useGraphHistoryActions: () => ({
-    handleRedoGraph: stubs.asyncCall,
-    handleUndoGraph: stubs.asyncCall
-  })
-}));
-
 vi.mock("../../renderer/hooks/useGraphPaletteActions", () => ({
   useGraphPaletteActions: () => ({
     addPaletteComponent: stubs.asyncCall,
@@ -527,6 +498,9 @@ export function installProviderHarness() {
     for (const target of [bridges.desktop.target, bridges.collaboration.target]) {
       for (const key of Reflect.ownKeys(target)) Reflect.deleteProperty(target, key);
     }
+    bridges.desktop.target.getLatestAutoRunSummaryWithDiagnostics = vi
+      .fn()
+      .mockResolvedValue({ state: null, diagnostics: [] });
     bridges.desktop.target.listProjects = vi.fn().mockResolvedValue([project]);
     bridges.desktop.target.getDesktopProjectSnapshot = vi.fn().mockResolvedValue(projectSnapshot());
     bridges.desktop.target.getDesktopGraphDiagnostics = vi.fn().mockResolvedValue({

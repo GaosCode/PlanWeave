@@ -27,7 +27,11 @@ import {
   renderWorkspaceComments
 } from "./helpers/projectWorkspaceProviderCommentCounts";
 
+import { registerProjectWorkspaceHistoryTests } from "./helpers/projectWorkspaceProviderHistory";
+
 installProviderHarness();
+
+registerProjectWorkspaceHistoryTests();
 
 registerProjectWorkspaceCommentCountTests();
 

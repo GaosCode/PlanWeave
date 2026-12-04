@@ -736,6 +736,7 @@ export function ProjectWorkspaceProvider({
   });
 
   const { handleRedoGraph, handleUndoGraph } = useGraphHistoryActions({
+    captureProjectSelection: desktopProject.captureProjectSelection,
     openProjectInSession,
     refreshProjectDerivedState,
     selectedCanvasId,
