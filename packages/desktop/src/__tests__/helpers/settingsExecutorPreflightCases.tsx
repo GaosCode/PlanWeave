@@ -175,32 +175,9 @@ export function registerSettingsExecutorPreflightCases(
     expect(screen.getByText(/opencode preflight passed/)).toBeInTheDocument();
   });
 
-  it.each([
-    { older: "failed", newer: "passed" },
-    { older: "passed", newer: "failed" },
-    { older: "rejected", newer: "passed" },
-    { older: "passed", newer: "rejected" }
-  ] as const)("keeps independent executor caches when A1 is $older after A2 is $newer", async ({
-    older,
-    newer
-  }) => {
+  function renderExecutorPair() {
     installSelectDomStubs();
-    const first = deferred<ExecutorPreflightResult>();
-    const other = deferred<ExecutorPreflightResult>();
-    const last = deferred<ExecutorPreflightResult>();
-    const result = (name: string, message: string, ok: boolean): ExecutorPreflightResult => ({
-      ...preflightResult,
-      name,
-      ok,
-      message,
-      checks: []
-    });
-    testExecutorProfile
-      .mockResolvedValueOnce(result("codex", "previous A", true))
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(other.promise)
-      .mockReturnValueOnce(last.promise);
-    render(
+    return render(
       <SettingsAgentsSection
         agentDetectionRefreshing={false}
         agents={[]}
@@ -212,20 +189,112 @@ export function registerSettingsExecutorPreflightCases(
         updateSettings={vi.fn()}
       />
     );
-    const select = async (name: string) => {
-      await userEvent.click(screen.getByRole("combobox", { name: "Executor profile" }));
-      await userEvent.click(screen.getByRole("option", { name, exact: true }));
-    };
-    const button = () => screen.getByTestId("settings-run-executor-preflight");
+  }
+
+  const result = (name: string, message: string, ok: boolean): ExecutorPreflightResult => ({
+    ...preflightResult,
+    name,
+    ok,
+    message,
+    checks: []
+  });
+
+  async function selectExecutor(name: string) {
+    await userEvent.click(screen.getByRole("combobox", { name: "Executor profile" }));
+    await userEvent.click(screen.getByRole("option", { name, exact: true }));
+  }
+
+  const button = () => screen.getByTestId("settings-run-executor-preflight");
+
+  it.each([
+    "passed",
+    "failed",
+    "rejected"
+  ] as const)("publishes the pending %s preflight on returning to its executor without requesting it again", async (outcome) => {
+    const first = deferred<ExecutorPreflightResult>();
+    const other = deferred<ExecutorPreflightResult>();
+    testExecutorProfile.mockReturnValueOnce(first.promise).mockReturnValueOnce(other.promise);
+    renderExecutorPair();
+    await userEvent.click(button());
+    expect(button()).toBeDisabled();
+    await selectExecutor("opencode");
+    await userEvent.click(button());
+    await selectExecutor("codex");
+    await act(async () => {
+      if (outcome === "rejected") first.reject(new Error("A transport interrupted"));
+      else first.resolve(result("codex", "returned A", outcome === "passed"));
+    });
+    expect(button()).toBeEnabled();
+    const current = outcome === "rejected" ? /A transport interrupted/ : /codex: returned A/;
+    expect(screen.getByText(current)).toBeInTheDocument();
+    if (outcome !== "rejected")
+      expect(screen.getByTestId("settings-executor-preflight")).toHaveTextContent(
+        outcome === "passed" ? "Preflight passed" : "Preflight failed"
+      );
+    await act(async () => {
+      other.resolve(result("opencode", "independent B", true));
+    });
+    expect(screen.getByText(current)).toBeInTheDocument();
+    expect(screen.queryByText(/independent B/)).not.toBeInTheDocument();
+    await selectExecutor("opencode");
+    expect(screen.getByText(/opencode: independent B/)).toBeInTheDocument();
+    await selectExecutor("codex");
+    if (outcome === "rejected") expect(screen.queryByText(current)).not.toBeInTheDocument();
+    else expect(screen.getByText(current)).toBeInTheDocument();
+    expect(testExecutorProfile.mock.calls).toEqual([
+      [canvasRef, "codex"],
+      [canvasRef, "opencode"]
+    ]);
+  });
+
+  it("keeps an unmounted preflight out of the next settings panel for the same executor", async () => {
+    const previous = deferred<ExecutorPreflightResult>();
+    const current = deferred<ExecutorPreflightResult>();
+    testExecutorProfile.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    const firstPanel = renderExecutorPair();
+    await userEvent.click(button());
+    firstPanel.unmount();
+    renderExecutorPair();
+    await userEvent.click(button());
+    await act(async () => {
+      previous.resolve({ ...preflightResult, message: "previous panel" });
+    });
+    expect(screen.queryByText(/previous panel/)).not.toBeInTheDocument();
+    expect(button()).toBeDisabled();
+    await act(async () => {
+      current.resolve({ ...preflightResult, message: "current panel" });
+    });
+    expect(screen.getByText(/codex: current panel/)).toBeInTheDocument();
+    expect(button()).toBeEnabled();
+  });
+
+  it.each([
+    { older: "failed", newer: "passed" },
+    { older: "passed", newer: "failed" },
+    { older: "rejected", newer: "passed" },
+    { older: "passed", newer: "rejected" }
+  ] as const)("keeps independent executor caches when A1 is $older after A2 is $newer", async ({
+    older,
+    newer
+  }) => {
+    const first = deferred<ExecutorPreflightResult>();
+    const other = deferred<ExecutorPreflightResult>();
+    const last = deferred<ExecutorPreflightResult>();
+    testExecutorProfile
+      .mockResolvedValueOnce(result("codex", "previous A", true))
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(other.promise)
+      .mockReturnValueOnce(last.promise);
+    renderExecutorPair();
     expect(testExecutorProfile).not.toHaveBeenCalled();
     await userEvent.click(button());
     expect(await screen.findByText(/codex: previous A/)).toBeInTheDocument();
     await userEvent.click(button());
     expect(button()).toBeDisabled();
-    await select("opencode");
+    await selectExecutor("opencode");
     expect(button()).toBeEnabled();
     await userEvent.click(button());
-    await select("codex");
+    await selectExecutor("codex");
     expect(button()).toBeEnabled();
     await userEvent.click(button());
     expect(button()).toBeDisabled();
@@ -251,9 +320,9 @@ export function registerSettingsExecutorPreflightCases(
       else first.resolve(result("codex", "obsolete A", older === "passed"));
     });
     expect(screen.queryByText(/obsolete/)).not.toBeInTheDocument();
-    await select("opencode");
+    await selectExecutor("opencode");
     expect(screen.getByText(/opencode: independent B/)).toBeInTheDocument();
-    await select("codex");
+    await selectExecutor("codex");
     expect(screen.queryByText(/obsolete|current IPC error|independent B/)).not.toBeInTheDocument();
     expect(
       screen.getByText(newer === "rejected" ? /codex: previous A/ : /codex: current A/)

@@ -38,11 +38,8 @@ export function useExecutorPreflight({
   canvasRef,
   executorName
 }: UseExecutorPreflightArgs) {
-  const cacheRef = useRef(
-    new Map<string, { requestId: number; result: ExecutorPreflightResult | null }>()
-  );
+  const cacheRef = useRef(new Map<string, { result: ExecutorPreflightResult | null }>());
   const currentCacheKeyRef = useRef<string | null>(null);
-  const latestRequestIdRef = useRef(0);
   const [state, setState] = useState<ExecutorPreflightState>({
     error: null,
     loading: false,
@@ -56,7 +53,6 @@ export function useExecutorPreflight({
     return () => {
       currentCacheKeyRef.current = null;
       cache.clear();
-      latestRequestIdRef.current += 1;
     };
   }, []);
 
@@ -75,23 +71,24 @@ export function useExecutorPreflight({
       setState({ error: null, loading: false, result: null });
       return null;
     }
-    const requestId = ++latestRequestIdRef.current;
     const cache = cacheRef.current;
-    const entry = { requestId, result: cache.get(currentCacheKey)?.result ?? null };
+    const entry = { result: cache.get(currentCacheKey)?.result ?? null };
     cache.set(currentCacheKey, entry);
-    const isCurrent = () =>
-      latestRequestIdRef.current === requestId && currentCacheKeyRef.current === currentCacheKey;
     setState((current) => ({ ...current, error: null, loading: true }));
     try {
       const result = await bridge.testExecutorProfile(canvasRef, executorName);
-      if (cache.get(currentCacheKey)?.requestId === requestId) entry.result = result;
-      if (isCurrent()) setState({ error: null, loading: false, result });
+      if (cache.get(currentCacheKey) !== entry) return result;
+      entry.result = result;
+      if (currentCacheKeyRef.current === currentCacheKey) {
+        setState({ error: null, loading: false, result });
+      }
       return result;
     } catch (caught) {
-      if (cache.get(currentCacheKey)?.requestId === requestId && entry.result === null) {
-        cache.delete(currentCacheKey);
+      if (cache.get(currentCacheKey) !== entry) return null;
+      if (entry.result === null) cache.delete(currentCacheKey);
+      if (currentCacheKeyRef.current === currentCacheKey) {
+        setState({ error: errorMessage(caught), loading: false, result: null });
       }
-      if (isCurrent()) setState({ error: errorMessage(caught), loading: false, result: null });
       return null;
     }
   }, [bridgeUnavailableMessage, canvasRef, currentCacheKey, executorName]);
