@@ -52,7 +52,7 @@
     "@planweave-ai/agent-host-protocol": "workspace:*",
     "@planweave-ai/runtime": "workspace:*",
     "undici": "^7.30.1",
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {

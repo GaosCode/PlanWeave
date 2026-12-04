@@ -74,7 +74,7 @@
     "@planweave-ai/collaboration-protocol": "workspace:*",
     "@planweave-ai/agent-host-protocol": "workspace:*",
     "@planweave-ai/agent-host": "workspace:*",
-    "ws": "^8.21.0"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@electron/asar": "^3.4.1",
