@@ -168,9 +168,11 @@ vi.mock("../../renderer/hooks/useWorkspaceAgentEndpointRun", () => ({
 }));
 vi.mock("../../renderer/controllers/AutoRunController", () => ({
   useAutoRunController: () => ({ startAutoRunWithScope: stubs.asyncCall }),
-  useFileSyncController: () => ({
+  useFileSyncController: ({
+    projectDiagnostics
+  }: Pick<ProjectWorkspaceValue["fileSync"], "projectDiagnostics">) => ({
     fileSyncDiagnostics: [],
-    projectDiagnostics: [],
+    projectDiagnostics,
     lastFileChange: null
   })
 }));

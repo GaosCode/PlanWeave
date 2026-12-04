@@ -1,14 +1,17 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
-import type { DesktopSelectionReceipt } from "./useDesktopProjectSnapshot";
+import type {
+  ApplyDesktopProjectSnapshotOptions,
+  DesktopSelectionReceipt
+} from "./useDesktopProjectSnapshot";
 
 type OpenProjectInSession = (
   project: DesktopProjectSummary,
   canvasId?: string | null,
-  options?: { recordCanvasSelection?: boolean }
+  options?: { recordCanvasSelection?: boolean; isOwnerCurrent?: () => boolean }
 ) => Promise<void>;
-type RefreshProjectDerivedState = (options?: { includeLayout?: boolean }) => Promise<void>;
+type RefreshProjectDerivedState = (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
 
 export function useGraphHistoryActions({
   captureProjectSelection,
@@ -25,37 +28,60 @@ export function useGraphHistoryActions({
   selectedProject: DesktopProjectSummary | null;
   setError: (message: string | null) => void;
 }) {
+  const latestCommand = useRef(0);
+  const openingSelection = useRef<DesktopSelectionReceipt | null>(null);
   const runGraphHistoryCommand = useCallback(
     async (command: "undo" | "redo") => {
       if (!bridge || !selectedProject) {
         return;
       }
+      const commandId = ++latestCommand.current;
+      const isLatestCommand = () => latestCommand.current === commandId;
       let selection = captureProjectSelection();
+      const canPublish = () => isLatestCommand() && selection.isCurrent();
+      const openCanvas = async (project: DesktopProjectSummary, canvasId: string | null) => {
+        const opening = openProjectInSession(project, canvasId, {
+          recordCanvasSelection: false,
+          isOwnerCurrent: isLatestCommand
+        });
+        const receipt = captureProjectSelection();
+        selection = receipt;
+        openingSelection.current = receipt;
+        try {
+          await opening;
+        } finally {
+          if (openingSelection.current === receipt) openingSelection.current = null;
+        }
+      };
       try {
         const canvas = desktopCanvasReference(selectedProject, selectedCanvasId);
-        const result =
+        const mutation =
           command === "undo"
-            ? await bridge.undoPlanGraphCommand(canvas)
-            : await bridge.redoPlanGraphCommand(canvas);
-        if (!selection.isCurrent()) return;
+            ? bridge.undoPlanGraphCommand(canvas)
+            : bridge.redoPlanGraphCommand(canvas);
+        const [execution, loading] = await Promise.allSettled([
+          mutation,
+          openingSelection.current?.isCurrent()
+            ? openCanvas(selectedProject, selectedCanvasId)
+            : undefined
+        ]);
+        if (!canPublish()) return;
+        if (execution.status === "rejected") throw execution.reason;
+        const result = execution.value;
         if (!result.ok) {
           setError(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
           return;
         }
+        if (loading.status === "rejected") throw loading.reason;
         const overview = await bridge.getProjectOverview(selectedProject.rootPath);
-        if (!selection.isCurrent()) return;
+        if (!canPublish()) return;
         if ((overview.activeCanvasId ?? null) !== selectedCanvasId) {
-          const opening = openProjectInSession(overview, overview.activeCanvasId, {
-            recordCanvasSelection: false
-          });
-          selection = captureProjectSelection();
-          await opening;
+          await openCanvas(overview, overview.activeCanvasId ?? null);
           return;
         }
-        await refreshProjectDerivedState({ includeLayout: true });
+        await refreshProjectDerivedState({ includeLayout: true, isOwnerCurrent: canPublish });
       } catch (caught) {
-        if (selection.isCurrent())
-          setError(caught instanceof Error ? caught.message : String(caught));
+        if (canPublish()) setError(caught instanceof Error ? caught.message : String(caught));
       }
     },
     [

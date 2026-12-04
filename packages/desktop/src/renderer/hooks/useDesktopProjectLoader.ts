@@ -348,7 +348,10 @@ export function useDesktopProjectLoader({
           request.writeScope
         );
         if (snapshot.graph && request.graph.isCurrent()) {
-          await refreshDesktopGraphDiagnostics(canvasRef, request.graph.isCurrent);
+          await refreshDesktopGraphDiagnostics(
+            canvasRef,
+            () => request.graph.isCurrent() && options.isOwnerCurrent?.() !== false
+          );
           if (!assertCurrent()) return;
         }
         const errors = publishSnapshotDiagnostics();
