@@ -768,6 +768,7 @@
         "desktopTaskWorkspaceReadContextScale.test.ts",
         "desktopTaskWorkspaceReadContextSnapshot.test.ts",
         "desktopTaskWorkspaceRetry.test.ts",
+        "desktopWideResultSearch.test.ts",
         "doctor.test.ts",
         "doctorManifestConcurrency.test.ts",
         "doctorRemoteReviewLifecycle.test.ts",

@@ -208,8 +208,8 @@ async function walkResultFiles(
       for (const diagnostic of collected.diagnostics) {
         appendDesktopDiagnostic(diagnostics, diagnostic);
       }
-      files.push(...collected.files);
-      nextDirectories.push(...collected.directories);
+      for (const file of collected.files) files.push(file);
+      for (const directory of collected.directories) nextDirectories.push(directory);
     }
     directories = nextDirectories;
   }
