@@ -14,6 +14,7 @@ import {
   setup,
   cleanupHistoricalPermissionReplay,
   captureWrites,
+  frameFrom,
   nextCancellation
 } from "./support/historicalPermissionReplayFixture.js";
 
@@ -211,33 +212,33 @@ describe("durable mailbox flow control through the default Agent Host", () => {
 
   it("pauses at genuine socket buffered pressure then resumes with default Host limits", async () => {
     const fixture = await setup();
-    const messages = Array.from({ length: 150 }, () => nextCancellation(fixture));
     let network: Socket | undefined;
     let pressuredSocket: WebSocket | undefined;
     let pressureBytes = 0;
-    let armed = false;
-    const frames = captureWrites((frame, socket) => {
-      if (frame.type === "host.welcome" && !armed) {
-        armed = true;
-        setImmediate(() => {
-          const transport: unknown = Reflect.get(socket, "_socket");
-          if (!(transport instanceof Socket)) throw new Error("test_real_ws_network_required");
-          network = transport;
-          pressuredSocket = socket;
-          transport.cork();
-          for (let index = 0; index < 1500; index++) socket.ping(Buffer.alloc(125));
-          pressureBytes = socket.bufferedAmount;
-        });
-      }
-      return false;
+    let mailboxWrites = 0;
+    const send = WebSocket.prototype.send;
+    vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, ...args) {
+      const frame = frameFrom(String(args[0]));
+      if (frame.type === "mailbox.message") mailboxWrites++;
+      if (frame.type !== "host.event_ack" || network) return send.apply(this, args);
+      const transport: unknown = Reflect.get(this, "_socket");
+      if (!(transport instanceof Socket)) throw new Error("test_real_ws_network_required");
+      network = transport;
+      pressuredSocket = this;
+      transport.cork();
+      args[0] = String(args[0]).padEnd(128 * 1024);
+      send.apply(this, args);
+      pressureBytes = this.bufferedAmount;
     });
     const running = await fixture.start();
     try {
       await waitFor(() => expect(pressureBytes).toBeGreaterThanOrEqual(128 * 1024));
       await waitFor(() => expect(running.client.status().state).toBe("connected"));
+      const messages = Array.from({ length: 150 }, () => nextCancellation(fixture));
+      fixture.mailbox.publish(messages.at(-1)!);
       // Multiple actual retry turns pass while transport remains corked.
       await new Promise<void>((resolve) => setTimeout(resolve, 80));
-      expect(frames.filter((frame) => frame.type === "mailbox.message")).toHaveLength(0);
+      expect(mailboxWrites).toBe(0);
       expect(fixture.hosts.getRequired(fixture.host.id).lastAcknowledgedSequence).toBe(0);
       expect(running.state.lastAcknowledgedSequence()).toBe(0);
       network!.uncork();
