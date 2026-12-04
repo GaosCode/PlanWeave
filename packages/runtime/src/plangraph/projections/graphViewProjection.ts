@@ -17,14 +17,29 @@ export type PlanGraphViewProjection = {
 
 type GraphProjectionRuntime = Pick<RuntimeContext, "manifest">;
 
+type BlockStatuses = ReadonlyMap<string, ExecutionStatus["blocks"][number]>;
+type TaskStatuses = ReadonlyMap<string, ExecutionStatus["tasks"][number]>;
+
+function indexFirstByKey<T>(
+  items: readonly T[],
+  keyOf: (item: T) => string
+): ReadonlyMap<string, T> {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (!index.has(key)) index.set(key, item);
+  }
+  return index;
+}
+
 function blockStatus(
-  status: ExecutionStatus | undefined,
+  statuses: BlockStatuses | undefined,
   ref: string
 ): Pick<ExecutionStatus["blocks"][number], "status" | "reason" | "remoteExecution"> {
-  if (!status) {
+  if (!statuses) {
     return { status: "planned", reason: null, remoteExecution: null };
   }
-  const block = status.blocks.find((item) => item.ref === ref);
+  const block = statuses.get(ref);
   if (block === undefined) {
     throw new Error(
       `Internal runtime invariant violated: missing block status for '${ref}' in execution status.`
@@ -37,11 +52,11 @@ function blockStatus(
   };
 }
 
-function taskStatus(status: ExecutionStatus | undefined, taskId: string): TaskStatus {
-  if (!status) {
+function taskStatus(statuses: TaskStatuses | undefined, taskId: string): TaskStatus {
+  if (!statuses) {
     return "planned";
   }
-  const task = status.tasks.find((item) => item.taskId === taskId);
+  const task = statuses.get(taskId);
   if (task === undefined) {
     throw new Error(
       `Internal runtime invariant violated: missing task status for '${taskId}' in execution status.`
@@ -140,9 +155,9 @@ function blockPreview(
   runtime: GraphProjectionRuntime,
   task: PlanGraphTaskNode,
   block: PlanGraphBlockNode,
-  status: ExecutionStatus | undefined
+  statuses: BlockStatuses | undefined
 ): DesktopBlockPreview {
-  const currentStatus = blockStatus(status, block.ref);
+  const currentStatus = blockStatus(statuses, block.ref);
   return {
     ref: block.ref,
     blockId: block.blockId,
@@ -165,13 +180,16 @@ function buildPlanGraphProjection(options: {
   status?: ExecutionStatus;
   taskPromptMarkdownById?: Map<string, string>;
 }): PlanGraphViewProjection {
+  const { status } = options;
+  const taskStatuses = status && indexFirstByKey(status.tasks, (task) => task.taskId);
+  const blockStatuses = status && indexFirstByKey(status.blocks, (block) => block.ref);
   const tasks: DesktopTaskNodeViewModel[] = [];
   for (const task of options.graph.tasks.values()) {
     const orderedRefs = sortedBlockRefsForTask(options.graph, task);
     const blocks = orderedRefs
       .map((ref) => options.graph.blocks.get(ref))
       .filter((block): block is PlanGraphBlockNode => block !== undefined)
-      .map((block) => blockPreview(options.runtime, task, block, options.status));
+      .map((block) => blockPreview(options.runtime, task, block, blockStatuses));
     const visibleBlocks = blocks.slice(0, 4);
     const exceptions = blocks
       .map((block) =>
@@ -183,7 +201,7 @@ function buildPlanGraphProjection(options: {
     tasks.push({
       taskId: task.taskId,
       title: task.title,
-      status: taskStatus(options.status, task.taskId),
+      status: taskStatus(taskStatuses, task.taskId),
       executor: task.executor,
       executorLabel: executorLabel(task, options.graph, options.runtime),
       promptMarkdown: options.taskPromptMarkdownById?.get(task.taskId) ?? "",

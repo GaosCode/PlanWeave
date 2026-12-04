@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildAgentClaimMarkdown,
   buildCanvasMapProjection,
+  buildPlanGraphContentProjection,
   buildPlanGraphViewProjection,
   buildReviewProjection,
   buildStatisticsProjection,
@@ -128,6 +129,129 @@ describe("PlanGraph projections", () => {
     const task = projection.tasks.find((item) => item.taskId === "T-001");
 
     expect(task).toMatchObject({ status: "in_progress", exceptions: [] });
+  });
+
+  describe("execution status lookup", () => {
+    it("preserves graph order and first matches across reversed, duplicate and remote records", async () => {
+      const { root } = await createTestWorkspace(
+        basicManifest({ includeSecondTask: true, taskDependsOn: ["T-002"] })
+      );
+      const runtime = await loadRuntime({ projectRoot: root });
+      const status = await buildExecutionStatus(runtime);
+      const { graph } = await loadPlanGraphPackage(root);
+      const stopped = {
+        identity: { operationId: "op-stopped" },
+        controlPlane: "owner",
+        phase: "terminal",
+        status: "stopped",
+        actionRequired: false,
+        source: { revision: "revision-1", graphFingerprint: "fp-1" },
+        dispatchAttempt: { dispatchId: "dispatch-1", executionAttemptId: "attempt-1" }
+      } as const;
+      status.tasks.reverse();
+      const firstTask = status.tasks.find((item) => item.taskId === "T-001")!;
+      firstTask.status = "in_progress";
+      status.tasks.push({ ...firstTask, status: "implemented" });
+      status.blocks.reverse();
+      for (const block of status.blocks.filter((item) => item.blockId === "B-001")) {
+        block.status = "blocked";
+        block.reason = "waiting for " + block.taskId;
+        if (block.taskId === "T-002") block.remoteExecution = stopped;
+        status.blocks.push({ ...block, status: "completed", reason: null, remoteExecution: null });
+      }
+      const input = { graph, runtime, taskPromptMarkdownById: new Map([["T-001", "# first"]]) };
+      const projection = buildPlanGraphViewProjection({ ...input, status });
+      expect(projection.tasks.map((task) => task.taskId)).toEqual(["T-001", "T-002"]);
+      expect(projection.tasks[0]).toMatchObject({
+        status: "in_progress",
+        promptMarkdown: "# first",
+        exceptions: [{ ref: "T-001#B-001", source: "blocked", reason: "waiting for T-001" }]
+      });
+      expect(projection.tasks[0]!.blocks[0]).toMatchObject({
+        ref: "T-001#B-001",
+        status: "blocked",
+        exceptionReason: "waiting for T-001",
+        remoteExecution: null
+      });
+      expect(projection.tasks[1]!.blocks[0]).toMatchObject({
+        ref: "T-002#B-001",
+        status: "blocked",
+        exceptionReason: "waiting for T-002",
+        remoteExecution: stopped
+      });
+      expect(projection.tasks[1]!.exceptions).toEqual([]);
+      const content = buildPlanGraphContentProjection(input);
+      expect(content.tasks.map((task) => task.status)).toEqual(["planned", "planned"]);
+      for (const task of content.tasks) {
+        expect(task.exceptions).toEqual([]);
+        for (const block of task.blocks) {
+          expect(block).toMatchObject({
+            status: "planned",
+            remoteExecution: null,
+            exceptionReason: null
+          });
+        }
+      }
+      expect(() =>
+        buildPlanGraphViewProjection({ ...input, status: { ...status, tasks: [] } })
+      ).toThrow(
+        "Internal runtime invariant violated: missing task status for 'T-001' in execution status."
+      );
+      expect(() =>
+        buildPlanGraphViewProjection({ ...input, status: { ...status, blocks: [] } })
+      ).toThrow(
+        "Internal runtime invariant violated: missing block status for 'T-001#B-001' in execution status."
+      );
+      status.tasks[status.tasks.indexOf(firstTask)] = { ...firstTask, status: "ready" };
+      expect(buildPlanGraphViewProjection({ ...input, status }).tasks[0]!.status).toBe("ready");
+    });
+
+    it.each([100, 1000])("bounds state identifier reads for %i one-block tasks", async (size) => {
+      const { root } = await createTestWorkspace();
+      const runtime = await loadRuntime({ projectRoot: root });
+      const status = await buildExecutionStatus(runtime);
+      const { graph } = await loadPlanGraphPackage(root);
+      const templateTask = graph.tasks.get("T-001")!;
+      const templateBlock = graph.blocks.get("T-001#B-001")!;
+      const taskState = status.tasks[0]!;
+      const blockState = status.blocks.find((item) => item.ref === templateBlock.ref)!;
+      graph.tasks.clear();
+      graph.blocks.clear();
+      status.tasks = [];
+      status.blocks = [];
+      let taskReads = 0;
+      let blockReads = 0;
+      for (let i = 1; i <= size; i++) {
+        const taskId = "T-" + String(i).padStart(4, "0");
+        const ref = taskId + "#B-001";
+        graph.tasks.set(taskId, { ...templateTask, taskId, blockRefs: [ref] });
+        graph.blocks.set(ref, { ...templateBlock, ref, taskId });
+        status.tasks.push({
+          ...taskState,
+          get taskId() {
+            taskReads++;
+            return taskId;
+          }
+        });
+        status.blocks.push({
+          ...blockState,
+          taskId,
+          get ref() {
+            blockReads++;
+            return ref;
+          }
+        });
+      }
+      status.tasks.reverse();
+      status.blocks.reverse();
+      const projection = buildPlanGraphViewProjection({ graph, runtime, status });
+      expect(projection.tasks).toHaveLength(size);
+      expect(projection.tasks.at(-1)!.blocks[0]!.ref).toBe(status.blocks[0]!.taskId + "#B-001");
+      expect(taskReads).toBeGreaterThan(0);
+      expect(blockReads).toBeGreaterThan(0);
+      expect(taskReads).toBeLessThanOrEqual(2 * size);
+      expect(blockReads).toBeLessThanOrEqual(2 * size);
+    });
   });
 
   it("stores projection version metadata and invalidates it on index rebuild", async () => {
