@@ -23,6 +23,7 @@ type LayoutSettingsPatch = {
 
 export type ProjectWorkspaceShellInput = {
   captureErrorClear: CaptureDesktopErrorClear;
+  captureViewNavigation: () => () => boolean;
   activeView: AppView;
   appHistory: AppViewHistoryController;
   agentDetectionRefreshing: boolean;

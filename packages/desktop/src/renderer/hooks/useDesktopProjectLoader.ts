@@ -166,7 +166,8 @@ export function useDesktopProjectLoader({
       requestedCanvasId?: string | null,
       existingSelection?: DesktopSelectionReceipt & { finishLoading: () => void },
       isOperationCurrent?: () => boolean,
-      throwOnErrors = false
+      throwOnErrors = false,
+      reportError: (message: string) => void = setError
     ) => {
       if (isOperationCurrent && !isOperationCurrent()) return;
       const canvasId = resolveProjectCanvasId(project, requestedCanvasId);
@@ -225,7 +226,7 @@ export function useDesktopProjectLoader({
         if (!isCurrent()) return;
         if (publishSnapshotDiagnostics) errors.push(...publishSnapshotDiagnostics());
         if (request.isCurrent() && errors.length > 0) {
-          setError(errors.join("\n"));
+          reportError(errors.join("\n"));
           if (throwOnErrors) throw new Error(errors.join("\n"));
         }
         updateSettings({ runtimePath: project.workspaceRoot });

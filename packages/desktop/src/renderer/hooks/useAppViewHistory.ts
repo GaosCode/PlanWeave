@@ -24,6 +24,13 @@ import {
   type TaskWorkspaceNavigationTarget
 } from "../taskWorkspaceNavigation";
 
+const appHistoryTraversalEvent = "planweave:app-history-traversal";
+
+export function traverseAppViewHistory(direction: "back" | "forward") {
+  window.dispatchEvent(new Event(appHistoryTraversalEvent));
+  window.history[direction]();
+}
+
 export const appViewHistoryChangedEvent = "planweave:app-view-history-changed";
 
 export const appHistoryRouteSchema = z.discriminatedUnion("view", [
@@ -176,7 +183,7 @@ export type AppViewHistoryController = {
 
 export function useAppViewHistory(
   initialView: AppView
-): [AppView, Dispatch<SetStateAction<AppView>>, AppViewHistoryController] {
+): [AppView, Dispatch<SetStateAction<AppView>>, AppViewHistoryController, () => () => boolean] {
   const fallbackRoute = useMemo(() => initialRoute(initialView), [initialView]);
   const initialRead = useMemo(
     () => readHistoryState(window.history.state, fallbackRoute),
@@ -196,6 +203,15 @@ export function useAppViewHistory(
   const [historyState, setHistoryState] = useState(initialState);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const historyStateRef = useRef(historyState);
+
+  const navigationVersion = useRef(0);
+  const captureViewNavigation = useCallback(() => {
+    const version = navigationVersion.current;
+    return () => version === navigationVersion.current;
+  }, []);
+  const beginNavigation = useCallback(() => {
+    navigationVersion.current += 1;
+  }, []);
 
   const commitState = useCallback((next: AppHistoryState) => {
     historyStateRef.current = next;
@@ -220,6 +236,7 @@ export function useAppViewHistory(
     }
 
     const handlePopState = (event: PopStateEvent) => {
+      beginNavigation();
       const next = readHistoryState(event.state, fallbackRoute);
       if (next.status === "invalid") {
         setHistoryError(next.message);
@@ -235,8 +252,12 @@ export function useAppViewHistory(
     };
 
     window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, [commitState, fallbackRoute]);
+    window.addEventListener(appHistoryTraversalEvent, beginNavigation);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener(appHistoryTraversalEvent, beginNavigation);
+    };
+  }, [beginNavigation, commitState, fallbackRoute]);
 
   const pushRoute = useCallback(
     (route: AppHistoryRoute) => {
@@ -270,6 +291,7 @@ export function useAppViewHistory(
 
   const setActiveView = useCallback<Dispatch<SetStateAction<AppView>>>(
     (action) => {
+      beginNavigation();
       const currentView = historyStateRef.current.planweaveRoute.view;
       const nextView = typeof action === "function" ? action(currentView) : action;
       if (nextView === currentView) {
@@ -280,12 +302,13 @@ export function useAppViewHistory(
       }
       pushRoute(appHistoryRouteSchema.parse({ view: nextView }));
     },
-    [pushRoute]
+    [beginNavigation, pushRoute]
   );
 
   const openTaskWorkspace = useCallback(
     (target: TaskWorkspaceNavigationTarget, source: TaskWorkspaceNavigationSourceInput) => {
       const navigation = taskWorkspaceNavigationIdentity(target, source);
+      beginNavigation();
       if (navigation.source.view === "graph" && navigation.source.graphSnapshot) {
         replaceRoute(
           appHistoryRouteSchema.parse({
@@ -296,7 +319,7 @@ export function useAppViewHistory(
       }
       pushRoute(appHistoryRouteSchema.parse({ view: "task-workspace", navigation }));
     },
-    [pushRoute, replaceRoute]
+    [beginNavigation, pushRoute, replaceRoute]
   );
 
   const replaceTaskWorkspaceTarget = useCallback(
@@ -305,6 +328,7 @@ export function useAppViewHistory(
       if (current.view !== "task-workspace") {
         throw new Error("Cannot replace a Task Workspace target outside its route.");
       }
+      beginNavigation();
       replaceRoute(
         appHistoryRouteSchema.parse({
           view: "task-workspace",
@@ -312,7 +336,7 @@ export function useAppViewHistory(
         })
       );
     },
-    [replaceRoute]
+    [beginNavigation, replaceRoute]
   );
 
   const returnToTaskWorkspaceSource = useCallback(() => {
@@ -323,7 +347,7 @@ export function useAppViewHistory(
     if (current.planweaveHistoryIndex <= 0) {
       throw new Error("Task Workspace source history is unavailable.");
     }
-    window.history.back();
+    traverseAppViewHistory("back");
   }, []);
 
   const route = historyState.planweaveRoute;
@@ -348,5 +372,5 @@ export function useAppViewHistory(
     ]
   );
 
-  return [route.view, setActiveView, controller];
+  return [route.view, setActiveView, controller, captureViewNavigation];
 }

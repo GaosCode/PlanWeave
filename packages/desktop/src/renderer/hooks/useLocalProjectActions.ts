@@ -1,0 +1,107 @@
+import { useCallback, useRef } from "react";
+import type { DesktopProjectSummary } from "@planweave-ai/runtime";
+import { bridge } from "../bridge";
+import type { useDesktopProject } from "./useDesktopProject";
+import type { useDesktopProjectSession } from "./useDesktopProjectSession";
+import { useGraphHistoryActions } from "./useGraphHistoryActions";
+
+type OpenProject = ReturnType<typeof useDesktopProjectSession>["openProject"];
+type OpenOptions = NonNullable<Parameters<OpenProject>[2]> & { onOpened?: () => void };
+type PendingCanvasRead = { workspaceRoot: string; invalidated: boolean };
+
+export function useLocalProjectActions({
+  desktopProject,
+  clearRemoteWorkspace,
+  captureViewNavigation,
+  openProjectInSession,
+  setError
+}: {
+  desktopProject: ReturnType<typeof useDesktopProject>;
+  clearRemoteWorkspace: () => void;
+  captureViewNavigation: () => () => boolean;
+  openProjectInSession: OpenProject;
+  setError: (message: string | null) => void;
+}) {
+  const { beginProjectNavigation, captureProjectSelection, handleOpenProject } = desktopProject;
+  const pending = useRef<PendingCanvasRead | null>(null);
+  const onHistoryCommit = useCallback((workspaceRoot: string) => {
+    if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
+  }, []);
+  const history = useGraphHistoryActions({
+    beginProjectNavigation,
+    captureProjectSelection,
+    onHistoryCommit,
+    openProjectInSession,
+    projectLoading: desktopProject.projectLoading,
+    refreshProjectDerivedState: desktopProject.refreshProjectDerivedState,
+    selectedCanvasId: desktopProject.selectedCanvasId,
+    selectedProject: desktopProject.selectedProject,
+    setError
+  });
+  const openLocalProject = useCallback(
+    async (project: DesktopProjectSummary, canvasId?: string | null, options?: OpenOptions) => {
+      const projectIntent = beginProjectNavigation();
+      const viewIsCurrent = captureViewNavigation();
+      const isCurrent = () => projectIntent.isCurrent() && viewIsCurrent();
+      const api = bridge;
+      const read =
+        api && canvasId === undefined
+          ? { workspaceRoot: project.workspaceRoot, invalidated: false }
+          : null;
+      pending.current = read;
+      try {
+        while (isCurrent()) {
+          let selectedProject = project;
+          let selectedCanvasId = canvasId;
+          if (read && api) {
+            read.invalidated = false;
+            try {
+              selectedCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+            } catch (caught) {
+              if (read.invalidated) continue;
+              if (isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
+              return;
+            }
+            if (!isCurrent()) return;
+            if (read.invalidated) continue;
+            selectedProject = { ...project, activeCanvasId: selectedCanvasId };
+          }
+          clearRemoteWorkspace();
+          const loading = openProjectInSession(selectedProject, selectedCanvasId, {
+            ...options,
+            reportError: (message) => {
+              if (isCurrent() && !read?.invalidated) setError(message);
+            },
+            preserveNavigation: true,
+            recordCanvasSelection: canvasId === undefined ? false : options?.recordCanvasSelection
+          });
+          const selection = captureProjectSelection();
+          try {
+            await loading;
+          } catch (caught) {
+            if (!isCurrent()) return;
+            if (read?.invalidated) continue;
+            throw caught;
+          }
+          if (read?.invalidated) continue;
+          if (isCurrent() && selection.isCurrent()) await options?.onOpened?.();
+          return;
+        }
+      } finally {
+        if (pending.current === read) pending.current = null;
+      }
+    },
+    [
+      beginProjectNavigation,
+      captureProjectSelection,
+      captureViewNavigation,
+      clearRemoteWorkspace,
+      openProjectInSession,
+      setError
+    ]
+  );
+  const handleOpenLocalProject = useCallback(async () => {
+    if (await handleOpenProject()) clearRemoteWorkspace();
+  }, [handleOpenProject, clearRemoteWorkspace]);
+  return { ...history, handleOpenLocalProject, openLocalProject };
+}

@@ -212,18 +212,27 @@ async function mountGraph(waitForInit = true) {
     updateGlobalPrompt: vi.fn(),
     updateSettings: vi.fn(),
     updateSettingsAndWait: vi.fn()
-  } satisfies Omit<ProjectWorkspaceShellInput, "activeView" | "setActiveView" | "appHistory">;
+  } satisfies Omit<
+    ProjectWorkspaceShellInput,
+    "activeView" | "setActiveView" | "appHistory" | "captureViewNavigation"
+  >;
   function Probe() {
     current = useProjectWorkspace();
     return <WorkspaceTabs />;
   }
   function Harness({ children }: { children: ReactNode }) {
-    const [activeView, setView, appHistory] = useAppViewHistory("graph");
+    const [activeView, setView, appHistory, captureViewNavigation] = useAppViewHistory("graph");
     history = appHistory;
     setActiveView = setView;
     return (
       <ProjectWorkspaceProvider
-        shell={{ ...stableShell, activeView, appHistory, setActiveView: setView }}
+        shell={{
+          ...stableShell,
+          activeView,
+          appHistory,
+          captureViewNavigation,
+          setActiveView: setView
+        }}
       >
         {children}
       </ProjectWorkspaceProvider>

@@ -92,7 +92,11 @@ export type WorkspaceTabsShellProps = {
   handleRevealPathInFinder: (path: string | null | undefined) => Promise<void>;
   handleRevealTaskCanvas: (project: DesktopProjectSummary, canvasId: string) => Promise<void>;
   handleRenameTaskCanvas: TaskCanvasRenameHandler;
-  loadProject: (project: DesktopProjectSummary, canvasId?: string | null) => Promise<void>;
+  loadProject: (
+    project: DesktopProjectSummary,
+    canvasId?: string | null,
+    options?: { onOpened?: () => void }
+  ) => Promise<void>;
   openWorkspaceCanvasLocator: (locator: WorkspaceCanvasLocator) => void;
   refreshProjects: (options?: {
     selectProjectId?: string;

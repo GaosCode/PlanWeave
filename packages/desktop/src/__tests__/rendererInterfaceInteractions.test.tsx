@@ -2,6 +2,7 @@
 
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import type {
   DesktopCanvasGraphViewModel,
@@ -216,7 +217,9 @@ describe("desktop renderer interface interactions", () => {
     }
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
     const setActiveView = vi.fn();
-    const loadProject = vi.fn().mockResolvedValue(undefined);
+    const loadProject = vi
+      .fn<ComponentProps<typeof ProjectSidebar>["loadProject"]>()
+      .mockResolvedValue(undefined);
     const handleTaskPanelSelect = vi.fn();
 
     render(
@@ -281,8 +284,12 @@ describe("desktop renderer interface interactions", () => {
     expect(setActiveView).toHaveBeenCalledWith("people");
     expect(setActiveView).toHaveBeenCalledWith("settings");
     expect(setActiveView).toHaveBeenCalledWith("executors");
-    expect(loadProject).toHaveBeenCalledWith(project);
-    expect(loadProject).toHaveBeenCalledWith(project, "canvas-main");
+    expect(loadProject.mock.calls.map(([item, canvasId]) => [item, canvasId])).toEqual([
+      [project, undefined],
+      [project, "canvas-main"]
+    ]);
+    expect(handleTaskPanelSelect).not.toHaveBeenCalledWith(null);
+    loadProject.mock.calls[1]?.[2]?.onOpened?.();
     expect(handleTaskPanelSelect).toHaveBeenCalledWith(null);
     expect(handleTaskPanelSelect).toHaveBeenCalledWith("T-002");
     expect(screen.getByText("1")).toBeInTheDocument();
@@ -501,7 +508,9 @@ describe("desktop renderer interface interactions", () => {
     }
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
     const setActiveView = vi.fn();
-    const loadProject = vi.fn().mockResolvedValue(undefined);
+    const loadProject = vi
+      .fn<ComponentProps<typeof ProjectSidebar>["loadProject"]>()
+      .mockResolvedValue(undefined);
 
     render(
       <ProjectSidebar
@@ -537,7 +546,11 @@ describe("desktop renderer interface interactions", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Demo" }));
 
-    expect(loadProject).toHaveBeenCalledWith(project);
+    expect(loadProject).toHaveBeenCalledExactlyOnceWith(project, undefined, {
+      onOpened: expect.any(Function)
+    });
+    expect(setActiveView).not.toHaveBeenCalledWith("canvas-map");
+    loadProject.mock.calls[0]?.[2]?.onOpened?.();
     expect(setActiveView).toHaveBeenCalledWith("canvas-map");
     expect(screen.getByRole("button", { name: "Collapse project" })).toBeVisible();
   });

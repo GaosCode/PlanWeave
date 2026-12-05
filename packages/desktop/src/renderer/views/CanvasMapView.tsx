@@ -42,7 +42,11 @@ type CanvasMapViewProps = {
   handleOpenBlockInspector: (ref: string, canvasId?: string | null) => Promise<void>;
   handleRevealTaskCanvas: (project: DesktopProjectSummary, canvasId: string) => Promise<void>;
   handleRenameTaskCanvas: TaskCanvasRenameHandler;
-  loadProject: (project: DesktopProjectSummary, canvasId?: string | null) => Promise<void>;
+  loadProject: (
+    project: DesktopProjectSummary,
+    canvasId?: string | null,
+    options?: { onOpened?: () => void }
+  ) => Promise<void>;
   onAgentPromptCopied: () => void;
   onTaskPanelSelect: (taskId: string | null) => void;
   packageExecutorNames: readonly string[];
@@ -192,11 +196,9 @@ export function CanvasMapView({
       if (!selectedProject) {
         return;
       }
-      void loadProject(selectedProject, canvasId)
-        .then(() => setActiveView("graph"))
-        .catch((caught: unknown) =>
-          setError(caught instanceof Error ? caught.message : String(caught))
-        );
+      void loadProject(selectedProject, canvasId, { onOpened: () => setActiveView("graph") }).catch(
+        (caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught))
+      );
     },
     [loadProject, selectedProject, setActiveView, setError]
   );
@@ -205,11 +207,11 @@ export function CanvasMapView({
       if (!selectedProject) {
         return;
       }
-      void loadProject(selectedProject, canvasId)
-        .then(() => onTaskPanelSelect(taskId))
-        .catch((caught: unknown) =>
-          setError(caught instanceof Error ? caught.message : String(caught))
-        );
+      void loadProject(selectedProject, canvasId, {
+        onOpened: () => onTaskPanelSelect(taskId)
+      }).catch((caught: unknown) =>
+        setError(caught instanceof Error ? caught.message : String(caught))
+      );
     },
     [loadProject, onTaskPanelSelect, selectedProject, setError]
   );
@@ -218,11 +220,11 @@ export function CanvasMapView({
       if (!selectedProject) {
         return;
       }
-      void loadProject(selectedProject, canvasId)
-        .then(() => handleOpenBlockInspector(blockRef, canvasId))
-        .catch((caught: unknown) =>
-          setError(caught instanceof Error ? caught.message : String(caught))
-        );
+      void loadProject(selectedProject, canvasId, {
+        onOpened: () => handleOpenBlockInspector(blockRef, canvasId)
+      }).catch((caught: unknown) =>
+        setError(caught instanceof Error ? caught.message : String(caught))
+      );
     },
     [handleOpenBlockInspector, loadProject, selectedProject, setError]
   );

@@ -33,8 +33,7 @@ import { agentEndpointsForCanvasAuthority } from "./collaboration/agentEndpointV
 import { useDesktopProjectActions } from "./hooks/useDesktopProjectActions";
 import { useGraphFlowOwner } from "./hooks/useGraphFlowOwner";
 import { useGraphFlowModel } from "./hooks/useGraphFlowModel";
-import { useOpenLocalProject } from "./hooks/useOpenLocalProject";
-import { useGraphHistoryActions } from "./hooks/useGraphHistoryActions";
+import { useLocalProjectActions } from "./hooks/useLocalProjectActions";
 import { useSharedResourceHighlight } from "./hooks/useSharedResourceHighlight";
 import { useLerpedNodeDrag } from "./hooks/useLerpedNodeDrag";
 import { useCollaborationCanvasPresence } from "./hooks/useCollaborationCanvasPresence";
@@ -195,7 +194,6 @@ export function ProjectWorkspaceProvider({
     expandedProjectId,
     executionPlan,
     graphDiagnostics,
-    handleOpenProject,
     projects,
     pendingImportRecoveries,
     projectLoading,
@@ -337,18 +335,14 @@ export function ProjectWorkspaceProvider({
     setSelectedBlock,
     setSelectedRunRecord
   });
-  const openLocalProject = useOpenLocalProject({
-    beginProjectNavigation: desktopProject.beginProjectNavigation,
-    captureProjectSelection: desktopProject.captureProjectSelection,
-    clearRemoteWorkspace: remoteWorkspace.clear,
-    openProjectInSession,
-    setError
-  });
-  const handleOpenLocalProject = useCallback(async () => {
-    if (await handleOpenProject()) {
-      remoteWorkspace.clear();
-    }
-  }, [handleOpenProject, remoteWorkspace.clear]);
+  const { openLocalProject, handleOpenLocalProject, handleRedoGraph, handleUndoGraph } =
+    useLocalProjectActions({
+      desktopProject,
+      clearRemoteWorkspace: remoteWorkspace.clear,
+      captureViewNavigation: shellInput.captureViewNavigation,
+      openProjectInSession,
+      setError
+    });
   const { download: downloadWorkspaceFork, pending: workspaceForkDownloadPending } =
     useWorkspaceCanvasDownload({
       api: collaborationBridge,
@@ -734,17 +728,6 @@ export function ProjectWorkspaceProvider({
     setActiveView,
     setError,
     t
-  });
-
-  const { handleRedoGraph, handleUndoGraph } = useGraphHistoryActions({
-    beginProjectNavigation: desktopProject.beginProjectNavigation,
-    projectLoading: desktopProject.projectLoading,
-    captureProjectSelection: desktopProject.captureProjectSelection,
-    openProjectInSession,
-    refreshProjectDerivedState,
-    selectedCanvasId,
-    selectedProject,
-    setError
   });
 
   const handleCopyAgentPrompt = useCallback(

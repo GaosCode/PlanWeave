@@ -163,6 +163,7 @@ describe("desktop project session hook", () => {
         finishLoading: expect.any(Function)
       }),
       undefined,
+      undefined,
       undefined
     );
     expect(bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledWith({
@@ -229,6 +230,7 @@ describe("desktop project session hook", () => {
         isCurrent: expect.any(Function),
         finishLoading: expect.any(Function)
       }),
+      undefined,
       undefined,
       undefined
     );

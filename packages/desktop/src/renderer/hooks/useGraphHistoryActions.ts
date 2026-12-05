@@ -41,6 +41,7 @@ type HistorySession = {
 export function useGraphHistoryActions({
   beginProjectNavigation,
   captureProjectSelection,
+  onHistoryCommit,
   openProjectInSession,
   projectLoading,
   refreshProjectDerivedState,
@@ -50,6 +51,7 @@ export function useGraphHistoryActions({
 }: {
   beginProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: () => DesktopSelectionReceipt;
+  onHistoryCommit: (workspaceRoot: string) => void;
   openProjectInSession: OpenProjectInSession;
   projectLoading: boolean;
   refreshProjectDerivedState: RefreshProjectDerivedState;
@@ -172,6 +174,7 @@ export function useGraphHistoryActions({
       } catch (caught) {
         commandError = errorMessage(caught);
       }
+      if (committed) onHistoryCommit(selectedProject.workspaceRoot);
       if (!session.selection.isCurrent()) {
         if (committed) {
           pendingCommits.current.set(selectedProject.workspaceRoot, {
@@ -193,6 +196,7 @@ export function useGraphHistoryActions({
     [
       beginProjectNavigation,
       captureProjectSelection,
+      onHistoryCommit,
       openProjectInSession,
       refreshProjectDerivedState,
       selectedCanvasId,

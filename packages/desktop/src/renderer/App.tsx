@@ -126,7 +126,7 @@ export function App() {
   } = useDesktopSettingsBridge({ setError });
   const language = settings.language;
   const t = useMemo(() => createTranslator(language), [language]);
-  const [activeView, setActiveView, appHistory] = useAppViewHistory("graph");
+  const [activeView, setActiveView, appHistory, captureViewNavigation] = useAppViewHistory("graph");
   const {
     agentDetectionError,
     agentDetectionRefreshing,
@@ -176,6 +176,7 @@ export function App() {
       agentDetectionRefreshing,
       agentDetections,
       captureErrorClear,
+      captureViewNavigation,
       globalPromptMarkdown,
       language,
       refreshAgentDetections,
@@ -200,6 +201,7 @@ export function App() {
       agentDetectionRefreshing,
       agentDetections,
       captureErrorClear,
+      captureViewNavigation,
       globalPromptMarkdown,
       language,
       refreshAgentDetections,

@@ -118,7 +118,8 @@ export function useDesktopProjectSession({
     async (
       projectRoot = projectState.selectedProject?.rootPath,
       canvasId = projectState.selectedCanvasId,
-      isOwnerCurrent: () => boolean = () => true
+      isOwnerCurrent: () => boolean = () => true,
+      reportError: (message: string) => void = summaryError.current
     ) => {
       if (!bridge || !projectRoot) {
         setAutoRunState(null);
@@ -138,7 +139,7 @@ export function useDesktopProjectSession({
         return summary.state;
       } catch (caught) {
         if (request.isCurrent() && isOwnerCurrent())
-          summaryError.current(caught instanceof Error ? caught.message : String(caught));
+          reportError(caught instanceof Error ? caught.message : String(caught));
         return null;
       }
     },
@@ -233,6 +234,7 @@ export function useDesktopProjectSession({
       options: {
         preserveError?: boolean;
         preserveNavigation?: boolean;
+        reportError?: (message: string) => void;
         recordCanvasSelection?: boolean;
         isOwnerCurrent?: () => boolean;
         throwOnErrors?: boolean;
@@ -263,7 +265,8 @@ export function useDesktopProjectSession({
           nextCanvasId,
           selection,
           options.isOwnerCurrent,
-          options.throwOnErrors
+          options.throwOnErrors,
+          options.reportError
         );
         const request = projectState.beginProjectRequest(
           { projectRoot: project.rootPath, canvasId: nextCanvasId },
@@ -272,7 +275,12 @@ export function useDesktopProjectSession({
         await loading;
         if (!selection.isCurrent() || !request.isCurrent() || options.isOwnerCurrent?.() === false)
           return;
-        await refreshLatestAutoRunSummary(project.rootPath, nextCanvasId, options.isOwnerCurrent);
+        await refreshLatestAutoRunSummary(
+          project.rootPath,
+          nextCanvasId,
+          options.isOwnerCurrent,
+          options.reportError
+        );
       } catch (caught) {
         if (selection.isCurrent()) throw caught;
       } finally {

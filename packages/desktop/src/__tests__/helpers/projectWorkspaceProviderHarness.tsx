@@ -20,7 +20,8 @@ import { createTranslator } from "../../renderer/i18n";
 import { mergeDesktopSettings } from "../../renderer/settings";
 import { defaultDesktopSettings } from "../../shared/desktopSettings";
 import type { ProjectWorkspaceShellInput } from "../../renderer/projectWorkspaceShell";
-import type { AppView, DesktopSettingsUpdate, DesktopUiSettings } from "../../renderer/types";
+import { useAppViewHistory } from "../../renderer/hooks/useAppViewHistory";
+import type { DesktopSettingsUpdate, DesktopUiSettings } from "../../renderer/types";
 import type { WorkspaceCanvasLocator } from "../../shared/canvasLocator";
 import { collaborationRemoteCanvasReplicaProjectionSchema } from "../../shared/canvasReplicaIpc";
 
@@ -431,7 +432,7 @@ export function ProviderHarness({
   onUpdateSettings?: (update: ProjectWorkspaceShellInput["updateSettings"]) => void;
   onSuccess?: ProjectWorkspaceShellInput["setSuccessMessage"];
 }) {
-  const [activeView, setActiveView] = useState<AppView>("graph");
+  const [activeView, setActiveView, appHistory, captureViewNavigation] = useAppViewHistory("graph");
   const [settings, setSettings] = useState(initialSettings);
   const updateSettings = useCallback((update: DesktopSettingsUpdate) => {
     setSettings((current) =>
@@ -444,16 +445,8 @@ export function ProviderHarness({
     () => ({
       captureErrorClear: () => vi.fn(),
       activeView,
-      appHistory: {
-        graphSnapshot: null,
-        historyError: null,
-        historyIndex: 0,
-        openTaskWorkspace: vi.fn(),
-        replaceTaskWorkspaceTarget: vi.fn(),
-        returnToTaskWorkspaceSource: vi.fn(),
-        route: { view: "graph" },
-        taskWorkspaceNavigation: null
-      },
+      appHistory,
+      captureViewNavigation,
       agentDetectionRefreshing: false,
       agentDetections: [],
       globalPromptMarkdown: null,
@@ -473,7 +466,16 @@ export function ProviderHarness({
       updateSettings,
       updateSettingsAndWait: async (update) => updateSettings(update)
     }),
-    [activeView, onError, onSuccess, settings, updateSettings]
+    [
+      activeView,
+      appHistory,
+      captureViewNavigation,
+      onError,
+      onSuccess,
+      setActiveView,
+      settings,
+      updateSettings
+    ]
   );
   return (
     <ProjectWorkspaceProvider shell={shell}>
@@ -494,6 +496,7 @@ export function workspaceSettings(): DesktopUiSettings {
 
 export function installProviderHarness() {
   beforeEach(() => {
+    window.history.replaceState(null, "");
     bridges.liveCommentReads = false;
     bridges.status.current = null;
     endpointCatalogProbe.input = null;

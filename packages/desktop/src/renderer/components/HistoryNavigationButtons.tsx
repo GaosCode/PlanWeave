@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import type { createTranslator } from "../i18n";
 import {
   appViewHistoryChangedEvent,
-  readAppViewHistoryAvailability
+  readAppViewHistoryAvailability,
+  traverseAppViewHistory
 } from "../hooks/useAppViewHistory";
 
 type HistoryNavigationButtonsProps = {
@@ -35,14 +36,14 @@ export function HistoryNavigationButtons({ t }: HistoryNavigationButtonsProps) {
     if (!canGoBack) {
       return;
     }
-    window.history.back();
+    traverseAppViewHistory("back");
   }, [canGoBack]);
 
   const goForward = useCallback(() => {
     if (!canGoForward) {
       return;
     }
-    window.history.forward();
+    traverseAppViewHistory("forward");
   }, [canGoForward]);
 
   return (
