@@ -56,7 +56,11 @@ type ProjectSidebarProps = {
   handleRenameTaskCanvas: TaskCanvasRenameHandler;
   handleUnlinkSourceRoot: (project: DesktopProjectSummary) => Promise<void>;
   handleTaskPanelSelect: (taskId: string | null) => void;
-  loadProject: (project: DesktopProjectSummary, canvasId?: string | null) => Promise<void>;
+  loadProject: (
+    project: DesktopProjectSummary,
+    canvasId?: string | null,
+    options?: { onOpened?: () => void }
+  ) => Promise<void>;
   notificationItems: NotificationItem[];
   onResizeStart?: (event: ReactPointerEvent) => void;
   onToggleSidebar: () => void;
@@ -175,13 +179,15 @@ export function ProjectSidebar({
   };
 
   const handleProjectSelect = (project: DesktopProjectSummary) => {
-    void loadProject(project).then(() => setActiveView("canvas-map"));
+    void loadProject(project, undefined, { onOpened: () => setActiveView("canvas-map") });
   };
 
   const handleCanvasSelect = (project: DesktopProjectSummary, canvasId: string) => {
-    void loadProject(project, canvasId).then(() => {
-      handleTaskPanelSelect(null);
-      setActiveView("graph");
+    void loadProject(project, canvasId, {
+      onOpened: () => {
+        handleTaskPanelSelect(null);
+        setActiveView("graph");
+      }
     });
   };
 

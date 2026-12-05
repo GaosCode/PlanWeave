@@ -1,7 +1,8 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   getRuntimeBridgeMocks,
+  registeredHandler,
   resetRuntimeBridgeMocks,
   restoreRuntimeBridgeEnv
 } from "./support/runtimeBridgeTestHarness.js";
@@ -56,6 +57,21 @@ describe("runtime bridge handlers: graph and project", () => {
       { projectId: "project-a" },
       confirmation
     );
+  });
+
+  it("rejects an incompatible project graph at the active canvas IPC boundary", async () => {
+    const { initWorkspace, projectGraphPath } = await import("@planweave-ai/runtime");
+    const projectRoot = join(electronMock.userDataDir, "project");
+    await mkdir(projectRoot);
+    const { workspace } = await initWorkspace({ projectRoot });
+    const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
+    registerRuntimeBridgeHandlers();
+    const readActive = registeredHandler(desktopBridgeInvokeChannels.getActiveTaskCanvasId);
+    await expect(readActive(null, projectRoot)).resolves.toBe("default");
+    const graph = projectGraphPath(workspace);
+    const manifest = JSON.parse(await readFile(graph, "utf8"));
+    await writeFile(graph, JSON.stringify({ ...manifest, version: "unsupported" }));
+    await expect(readActive(null, projectRoot)).rejects.toThrow(/version/);
   });
 
   it("resolves desktop canvas references through runtime task canvas workspace API", async () => {

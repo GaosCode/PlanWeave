@@ -18,6 +18,11 @@ export async function mountHistory(showGraph = false) {
   let current!: ProjectWorkspaceValue;
   const error = vi.fn();
   bridges.desktop.target.listProjects = vi.fn().mockResolvedValue([source, other]);
+  bridges.desktop.target.getActiveTaskCanvasId = vi
+    .fn()
+    .mockImplementation((root: string) =>
+      root === source.rootPath ? source.activeCanvasId : other.activeCanvasId
+    );
   const snapshot = vi.fn().mockResolvedValue(projectSnapshot());
   bridges.desktop.target.getDesktopProjectSnapshot = snapshot;
   const mounted = render(

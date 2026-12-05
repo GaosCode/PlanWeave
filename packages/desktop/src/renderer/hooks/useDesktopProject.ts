@@ -71,6 +71,7 @@ export function useDesktopProject({
   const {
     beginProjectRequest,
     beginSnapshotRequest,
+    beginProjectNavigation,
     beginSelectionIntent,
     captureProjectSelection,
     selectCanvas,
@@ -119,11 +120,19 @@ export function useDesktopProject({
   );
 
   const beginProjectSelection = useCallback(
-    (project: DesktopProjectSummary, canvasId: string | null, preserveError = false) => {
+    (
+      project: DesktopProjectSummary,
+      canvasId: string | null,
+      preserveError = false,
+      preserveNavigation = false
+    ) => {
       const previous = currentCanvasRef.current;
       if (previous.projectRoot !== project.rootPath || previous.canvasId !== canvasId)
         clearProjectState();
-      const receipt = beginSelectionIntent({ projectRoot: project.rootPath, canvasId });
+      const receipt = beginSelectionIntent(
+        { projectRoot: project.rootPath, canvasId },
+        preserveNavigation
+      );
       setSelectedProjectState(project);
       setSelectedCanvasIdState(canvasId);
       setExpandedProjectId(project.projectId);
@@ -249,6 +258,7 @@ export function useDesktopProject({
   });
 
   return {
+    beginProjectNavigation,
     beginProjectSelection,
     captureProjectSelection,
     beginProjectRequest,

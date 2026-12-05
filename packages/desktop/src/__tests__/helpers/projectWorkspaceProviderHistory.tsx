@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktopProjectFixtures";
 import { bridges, cachedProjection, locator } from "./projectWorkspaceProviderHarness";
 import { mountHistory, other, restored, source } from "./projectWorkspaceHistoryFixture";
+import { registerCanvasSummaryTests } from "./projectWorkspaceProviderCanvasSummary";
 import { registerHistoryBoundaryTests } from "./projectWorkspaceProviderHistoryBoundary";
 import { registerHistoryRevisitTests } from "./projectWorkspaceProviderHistoryRevisit";
 
@@ -86,6 +87,7 @@ export function registerProjectWorkspaceHistoryTests() {
       expect(ui.current().shell.projectLoading).toBe(false);
     });
 
+    registerCanvasSummaryTests();
     registerHistoryBoundaryTests();
     registerHistoryRevisitTests();
 

@@ -70,6 +70,7 @@ const isRuntimeAutoRunCurrent = () => true;
 
 function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): DesktopProjectState {
   return {
+    beginProjectNavigation: () => ({ isCurrent: () => true }),
     beginProjectRequest: currentProjectRequest,
     beginProjectSelection: () => ({ isCurrent: () => true, finishLoading: () => undefined }),
     captureProjectSelection: () => ({ isCurrent: () => true }),

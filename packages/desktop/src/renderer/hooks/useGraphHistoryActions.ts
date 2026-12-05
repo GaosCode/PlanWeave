@@ -14,6 +14,7 @@ type OpenProjectInSession = (
     isOwnerCurrent?: () => boolean;
     throwOnErrors?: boolean;
     preserveError?: boolean;
+    preserveNavigation?: boolean;
   }
 ) => Promise<void>;
 type RefreshProjectDerivedState = (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
@@ -38,6 +39,7 @@ type HistorySession = {
 };
 
 export function useGraphHistoryActions({
+  beginProjectNavigation,
   captureProjectSelection,
   openProjectInSession,
   projectLoading,
@@ -46,6 +48,7 @@ export function useGraphHistoryActions({
   selectedProject,
   setError
 }: {
+  beginProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: () => DesktopSelectionReceipt;
   openProjectInSession: OpenProjectInSession;
   projectLoading: boolean;
@@ -61,6 +64,7 @@ export function useGraphHistoryActions({
     async (command: "undo" | "redo" | "synchronize") => {
       if (!bridge || !selectedProject) return;
       const api = bridge;
+      if (command !== "synchronize") beginProjectNavigation();
       if (command === "synchronize" && history.current?.selection.isCurrent()) {
         history.current.needsSync = true;
         await history.current.command.synchronize?.();
@@ -90,6 +94,7 @@ export function useGraphHistoryActions({
       const openCanvas = async (project: DesktopProjectSummary, canvasId: string | null) => {
         const loading = openProjectInSession(project, canvasId, {
           recordCanvasSelection: false,
+          preserveNavigation: true,
           throwOnErrors: true,
           preserveError: command === "synchronize",
           isOwnerCurrent: ownsCommand
@@ -186,6 +191,7 @@ export function useGraphHistoryActions({
       if (session.needsSync) await synchronize();
     },
     [
+      beginProjectNavigation,
       captureProjectSelection,
       openProjectInSession,
       refreshProjectDerivedState,

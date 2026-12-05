@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ZodError } from "zod";
+import { prettifyError, ZodError } from "zod";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { assertCurrentCanvasWorkspaceIdentity } from "../package/assertCurrentCanvasWorkspace.js";
 import { optionalStat } from "../fs/optionalFile.js";
@@ -14,7 +14,10 @@ import type { PackageWorkspaceRef, ProjectWorkspace, ValidationIssue } from "../
 import { selectTaskCanvasForWorkspace } from "./canvasSelectionApi.js";
 import { removeProjectCanvas } from "../projectGraph/projectCanvasLifecycleMutation.js";
 import { invalidateDesktopProjectProjection } from "./graph/projectProjectionModel.js";
-import { readActiveTaskCanvasSelection } from "./canvasSelectionStore.js";
+import {
+  readNullableActiveTaskCanvasId,
+  type ActiveCanvasReadPurpose
+} from "./canvasSelectionStore.js";
 import {
   createProjectCanvasStore,
   populateDuplicatedCanvasWorkspace
@@ -136,16 +139,17 @@ export async function listTaskCanvases(
 }
 
 export async function getActiveTaskCanvasId(
-  projectRoot: PackageWorkspaceRef
+  projectRoot: PackageWorkspaceRef,
+  purpose: ActiveCanvasReadPurpose = "summary"
 ): Promise<string | null> {
   try {
-    return (await readActiveTaskCanvasSelection(projectRoot)).activeCanvasId;
+    return await readNullableActiveTaskCanvasId(projectRoot, purpose);
   } catch (error) {
-    if (
-      error instanceof ZodError ||
-      (error instanceof Error && error.message === "Project has no task canvas.")
-    ) {
-      return null;
+    if (error instanceof ZodError) {
+      if (purpose === "summary") return null;
+      throw new Error(`Cannot read the active task canvas: ${prettifyError(error)}`, {
+        cause: error
+      });
     }
     throw error;
   }

@@ -44,6 +44,7 @@ export function useProjectWorkspaceAuthority(input: UseProjectWorkspaceAuthority
     updateSettings: input.updateSettings
   });
   const {
+    beginProjectNavigation,
     graph: localGraph,
     layout: localLayout,
     projectLoading,
@@ -70,21 +71,35 @@ export function useProjectWorkspaceAuthority(input: UseProjectWorkspaceAuthority
   });
   const selectRemoteCanvas = useCallback(
     (canvas: Parameters<typeof remoteWorkspace.select>[0]) => {
+      beginProjectNavigation();
       setSelectedProject(null);
       setSelectedCanvasId(null);
       remoteWorkspace.select(canvas);
       input.setActiveView("graph");
     },
-    [input.setActiveView, remoteWorkspace.select, setSelectedCanvasId, setSelectedProject]
+    [
+      beginProjectNavigation,
+      input.setActiveView,
+      remoteWorkspace.select,
+      setSelectedCanvasId,
+      setSelectedProject
+    ]
   );
   const openWorkspaceCanvasLocator = useCallback(
     (locator: WorkspaceCanvasLocator) => {
+      beginProjectNavigation();
       setSelectedProject(null);
       setSelectedCanvasId(null);
       remoteWorkspace.openLocator(locator);
       input.setActiveView("graph");
     },
-    [input.setActiveView, remoteWorkspace.openLocator, setSelectedCanvasId, setSelectedProject]
+    [
+      beginProjectNavigation,
+      input.setActiveView,
+      remoteWorkspace.openLocator,
+      setSelectedCanvasId,
+      setSelectedProject
+    ]
   );
   const canvasLocator = useMemo<CanvasLocator | null>(
     () =>

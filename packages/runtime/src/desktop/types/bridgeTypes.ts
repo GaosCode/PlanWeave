@@ -340,6 +340,7 @@ export type DesktopBridgeApi = {
   ): Promise<DesktopTaskCanvasSummary>;
   removeTaskCanvas(projectRoot: string, canvasId: string): Promise<DesktopTaskCanvasSummary[]>;
   selectTaskCanvas(projectRoot: string, canvasId: string): Promise<string>;
+  getActiveTaskCanvasId(projectRoot: string): Promise<string | null>;
   getProjectOverview(projectRoot: string): Promise<DesktopProjectSummary>;
   getCanvasGraphViewModel(projectRoot: string): Promise<DesktopCanvasGraphViewModel>;
   getCanvasMapLayout(projectRoot: string): Promise<DesktopCanvasMapLayout>;

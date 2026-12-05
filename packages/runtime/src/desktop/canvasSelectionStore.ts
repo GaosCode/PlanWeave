@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 import { optionalStat } from "../fs/optionalFile.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
@@ -9,6 +10,13 @@ import type { PackageWorkspaceRef, ProjectWorkspace } from "../types.js";
 import { normalizeRegistry, registryVersion, type TaskCanvasRegistry } from "./canvasRegistry.js";
 
 const activeCanvasVersion = "desktop-active-canvas/v1" as const;
+
+const activeCanvasDocument = z.object({
+  version: z.literal(activeCanvasVersion),
+  activeCanvasId: z.string().min(1)
+});
+
+export type ActiveCanvasReadPurpose = "open" | "summary";
 
 export type ActiveTaskCanvasSelection = {
   activeCanvasId: string;
@@ -32,29 +40,58 @@ function selectedRegistryCanvasId(registry: TaskCanvasRegistry): string | null {
   return registry.canvases[0]?.canvasId ?? null;
 }
 
-async function readLegacyRegistry(workspace: ProjectWorkspace): Promise<TaskCanvasRegistry | null> {
-  const path = registryPath(workspace);
-  if (!(await optionalStat(path))) {
-    return null;
+async function readOpenDocument<T>(path: string, parse: (raw: unknown) => T): Promise<T | null> {
+  try {
+    return parse(await readJsonFile<unknown>(path));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
   }
+}
+
+async function readLegacyRegistry(
+  workspace: ProjectWorkspace,
+  purpose: ActiveCanvasReadPurpose = "summary"
+): Promise<TaskCanvasRegistry | null> {
+  const path = registryPath(workspace);
+  if (purpose === "open") return readOpenDocument(path, normalizeRegistry);
+  if (!(await optionalStat(path))) return null;
   return normalizeRegistry(await readJsonFile<unknown>(path));
 }
 
-async function readProjectGraphActiveCanvas(
-  workspace: ProjectWorkspace,
-  canvasIds: string[]
+async function readStoredCanvasId(
+  path: string,
+  purpose: ActiveCanvasReadPurpose
 ): Promise<string | null> {
-  const path = activeCanvasPath(workspace);
-  if (await optionalStat(path)) {
-    const raw = await readJsonFile<unknown>(path);
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const activeCanvasId = (raw as Record<string, unknown>).activeCanvasId;
-      if (typeof activeCanvasId === "string" && canvasIds.includes(activeCanvasId)) {
-        return activeCanvasId;
-      }
-    }
+  if (purpose === "open") {
+    return readOpenDocument(path, (raw) => activeCanvasDocument.parse(raw).activeCanvasId);
   }
-  return canvasIds[0] ?? null;
+  if (!(await optionalStat(path))) return null;
+  const raw = await readJsonFile<unknown>(path);
+  return raw &&
+    typeof raw === "object" &&
+    "activeCanvasId" in raw &&
+    typeof raw.activeCanvasId === "string"
+    ? raw.activeCanvasId
+    : null;
+}
+
+export async function readNullableActiveTaskCanvasId(
+  projectRoot: PackageWorkspaceRef,
+  purpose: ActiveCanvasReadPurpose
+): Promise<string | null> {
+  const workspace =
+    typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
+  const loaded = await loadProjectGraphForWorkspace(workspace);
+  if (loaded.source === "project_graph") {
+    const stored = await readStoredCanvasId(activeCanvasPath(loaded.workspace), purpose);
+    const canvases = loaded.manifest.canvases;
+    return stored && canvases.some((canvas) => canvas.id === stored)
+      ? stored
+      : (canvases[0]?.id ?? null);
+  }
+  const registry = await readLegacyRegistry(loaded.workspace, purpose);
+  return registry ? selectedRegistryCanvasId(registry) : null;
 }
 
 export async function readActiveTaskCanvasSelection(
@@ -68,20 +105,7 @@ export async function readActiveTaskCanvasSelection(
 export async function readActiveTaskCanvasSelectionForWorkspace(
   workspace: ProjectWorkspace
 ): Promise<ActiveTaskCanvasSelection> {
-  const loaded = await loadProjectGraphForWorkspace(workspace);
-  const projectWorkspace = loaded.workspace;
-  if (loaded.source === "project_graph") {
-    const activeCanvasId = await readProjectGraphActiveCanvas(
-      projectWorkspace,
-      loaded.manifest.canvases.map((canvas) => canvas.id)
-    );
-    if (!activeCanvasId) {
-      throw new Error("Project has no task canvas.");
-    }
-    return { activeCanvasId };
-  }
-  const registry = await readLegacyRegistry(projectWorkspace);
-  const activeCanvasId = registry ? selectedRegistryCanvasId(registry) : null;
+  const activeCanvasId = await readNullableActiveTaskCanvasId(workspace, "summary");
   if (!activeCanvasId) {
     throw new Error("Project has no task canvas.");
   }

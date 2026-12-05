@@ -1,7 +1,19 @@
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getActiveTaskCanvasId, listTaskCanvases } from "../desktop/canvasApi.js";
+import { projectGraphPath } from "../projectGraph/index.js";
 import { selectTaskCanvas } from "../desktop/canvasSelectionApi.js";
 import {
   readActiveTaskCanvasSelectionForWorkspace,
@@ -237,5 +249,65 @@ describe("canvas selection project-instance admission", () => {
       release.resolve();
       await Promise.all([watchedHolder, first, second]);
     }
+  });
+});
+
+describe("project open activity reads", () => {
+  async function fixture() {
+    temporaryRoot = await mkdtemp(join(tmpdir(), "pw-open-activity-"));
+    process.env.PLANWEAVE_HOME = join(temporaryRoot, "home");
+    const root = join(temporaryRoot, "source");
+    await mkdir(root);
+    const { workspace } = await initWorkspace({ projectRoot: root });
+    return { root, workspace, graph: projectGraphPath(workspace) };
+  }
+
+  it("rejects an unsupported graph version while the catalog exposes diagnostics", async () => {
+    const { root, graph } = await fixture();
+    const manifest = JSON.parse(await readFile(graph, "utf8"));
+    await writeFile(graph, JSON.stringify({ ...manifest, version: "unsupported" }));
+
+    await expect(getActiveTaskCanvasId(root, "open")).rejects.toThrow(
+      /Cannot read the active task canvas:.*plan-project\/v1.*version/s
+    );
+    await expect(getActiveTaskCanvasId(root)).resolves.toBeNull();
+    expect((await listTaskCanvases(root))[0]?.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  it("propagates JSON and filesystem read errors", async () => {
+    const { root, graph } = await fixture();
+    await writeFile(graph, "invalid json");
+    await expect(getActiveTaskCanvasId(root, "open")).rejects.toBeInstanceOf(SyntaxError);
+    await rename(graph, `${graph}.original`);
+    await mkdir(graph);
+    await expect(getActiveTaskCanvasId(root, "open")).rejects.toMatchObject({ code: "EISDIR" });
+  });
+
+  it("validates the persisted selection document before opening", async () => {
+    const { root, workspace } = await fixture();
+    const dir = join(workspace.workspaceRoot, "desktop");
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, "active-canvas.json");
+    for (const document of [
+      { version: "unsupported", activeCanvasId: "default" },
+      { version: "desktop-active-canvas/v1", activeCanvasId: false }
+    ]) {
+      await writeFile(file, JSON.stringify(document));
+      await expect(getActiveTaskCanvasId(root, "open")).rejects.toThrow(/version|activeCanvasId/);
+      await expect(getActiveTaskCanvasId(root)).resolves.toBe("default");
+    }
+  });
+
+  it("returns the first formal canvas without a selection file and null without a registered canvas", async () => {
+    const { root, workspace, graph } = await fixture();
+    await expect(getActiveTaskCanvasId(root, "open")).resolves.toBe("default");
+    await rename(graph, `${graph}.original`);
+    const dir = join(workspace.workspaceRoot, "desktop");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "canvases.json"),
+      JSON.stringify({ version: "desktop-canvases/v1", canvases: [] })
+    );
+    await expect(getActiveTaskCanvasId(root, "open")).resolves.toBeNull();
   });
 });

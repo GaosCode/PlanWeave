@@ -33,6 +33,7 @@ import { agentEndpointsForCanvasAuthority } from "./collaboration/agentEndpointV
 import { useDesktopProjectActions } from "./hooks/useDesktopProjectActions";
 import { useGraphFlowOwner } from "./hooks/useGraphFlowOwner";
 import { useGraphFlowModel } from "./hooks/useGraphFlowModel";
+import { useOpenLocalProject } from "./hooks/useOpenLocalProject";
 import { useGraphHistoryActions } from "./hooks/useGraphHistoryActions";
 import { useSharedResourceHighlight } from "./hooks/useSharedResourceHighlight";
 import { useLerpedNodeDrag } from "./hooks/useLerpedNodeDrag";
@@ -336,13 +337,13 @@ export function ProjectWorkspaceProvider({
     setSelectedBlock,
     setSelectedRunRecord
   });
-  const openLocalProject = useCallback(
-    async (...args: Parameters<typeof openProjectInSession>) => {
-      remoteWorkspace.clear();
-      return openProjectInSession(...args);
-    },
-    [openProjectInSession, remoteWorkspace.clear]
-  );
+  const openLocalProject = useOpenLocalProject({
+    beginProjectNavigation: desktopProject.beginProjectNavigation,
+    captureProjectSelection: desktopProject.captureProjectSelection,
+    clearRemoteWorkspace: remoteWorkspace.clear,
+    openProjectInSession,
+    setError
+  });
   const handleOpenLocalProject = useCallback(async () => {
     if (await handleOpenProject()) {
       remoteWorkspace.clear();
@@ -736,6 +737,7 @@ export function ProjectWorkspaceProvider({
   });
 
   const { handleRedoGraph, handleUndoGraph } = useGraphHistoryActions({
+    beginProjectNavigation: desktopProject.beginProjectNavigation,
     projectLoading: desktopProject.projectLoading,
     captureProjectSelection: desktopProject.captureProjectSelection,
     openProjectInSession,

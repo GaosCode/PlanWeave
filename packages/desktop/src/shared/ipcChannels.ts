@@ -64,6 +64,7 @@ export const desktopBridgeInvokeChannels = {
   getLatestAutoRunSummary: "planweave:getLatestAutoRunSummary",
   getLatestAutoRunSummaryWithDiagnostics: "planweave:getLatestAutoRunSummaryWithDiagnostics",
   getProjectExecutionPlan: "planweave:getProjectExecutionPlan",
+  getActiveTaskCanvasId: "planweave:getActiveTaskCanvasId",
   getProjectOverview: "planweave:getProjectOverview",
   getRunTerminalAvailability: "planweave:getRunTerminalAvailability",
   getReviewAttempts: "planweave:getReviewAttempts",

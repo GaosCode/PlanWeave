@@ -232,6 +232,7 @@ export function useDesktopProjectSession({
       canvasId?: string | null,
       options: {
         preserveError?: boolean;
+        preserveNavigation?: boolean;
         recordCanvasSelection?: boolean;
         isOwnerCurrent?: () => boolean;
         throwOnErrors?: boolean;
@@ -242,7 +243,8 @@ export function useDesktopProjectSession({
       const selection = projectState.beginProjectSelection(
         project,
         nextCanvasId,
-        options.preserveError
+        options.preserveError,
+        options.preserveNavigation
       );
       try {
         if (
