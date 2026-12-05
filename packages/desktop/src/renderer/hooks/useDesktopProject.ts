@@ -119,7 +119,7 @@ export function useDesktopProject({
   );
 
   const beginProjectSelection = useCallback(
-    (project: DesktopProjectSummary, canvasId: string | null) => {
+    (project: DesktopProjectSummary, canvasId: string | null, preserveError = false) => {
       const previous = currentCanvasRef.current;
       if (previous.projectRoot !== project.rootPath || previous.canvasId !== canvasId)
         clearProjectState();
@@ -129,7 +129,7 @@ export function useDesktopProject({
       setExpandedProjectId(project.projectId);
       setProjectLoading(true);
       setProjectRefreshing(false);
-      setError(null);
+      if (!preserveError) setError(null);
       return {
         ...receipt,
         finishLoading: () => {

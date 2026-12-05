@@ -103,12 +103,12 @@ export function registerHistoryBoundaryTests() {
         });
     }
     ui.error.mockClear();
-    overview.mockClear();
+    overview.mockClear().mockResolvedValue(source);
     await act(async () => {
       response.resolve({ ok: true });
       await first;
     });
-    expect(overview).not.toHaveBeenCalled();
+    expect(overview).toHaveBeenCalledTimes(route === "A to B to A" ? 1 : 0);
     expect(ui.error).not.toHaveBeenCalled();
   });
 

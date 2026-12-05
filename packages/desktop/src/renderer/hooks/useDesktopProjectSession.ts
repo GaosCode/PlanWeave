@@ -231,6 +231,7 @@ export function useDesktopProjectSession({
       project: DesktopProjectSummary,
       canvasId?: string | null,
       options: {
+        preserveError?: boolean;
         recordCanvasSelection?: boolean;
         isOwnerCurrent?: () => boolean;
         throwOnErrors?: boolean;
@@ -238,7 +239,11 @@ export function useDesktopProjectSession({
     ) => {
       if (options.isOwnerCurrent?.() === false) return;
       const nextCanvasId = resolveProjectCanvasId(project, canvasId);
-      const selection = projectState.beginProjectSelection(project, nextCanvasId);
+      const selection = projectState.beginProjectSelection(
+        project,
+        nextCanvasId,
+        options.preserveError
+      );
       try {
         if (
           bridge &&

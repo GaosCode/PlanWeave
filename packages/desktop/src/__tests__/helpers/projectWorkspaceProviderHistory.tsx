@@ -4,6 +4,7 @@ import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktop
 import { bridges, cachedProjection, locator } from "./projectWorkspaceProviderHarness";
 import { mountHistory, other, restored, source } from "./projectWorkspaceHistoryFixture";
 import { registerHistoryBoundaryTests } from "./projectWorkspaceProviderHistoryBoundary";
+import { registerHistoryRevisitTests } from "./projectWorkspaceProviderHistoryRevisit";
 
 const delays = [
   "command success",
@@ -86,6 +87,7 @@ export function registerProjectWorkspaceHistoryTests() {
     });
 
     registerHistoryBoundaryTests();
+    registerHistoryRevisitTests();
 
     it.each([
       "stay",
@@ -206,6 +208,8 @@ export function registerProjectWorkspaceHistoryTests() {
           });
         }
         const selected = undo ? other : source;
+        const refreshCommitted = !undo && delay === "command success";
+        if (refreshCommitted) getOverview.mockResolvedValue(source);
         const selectedCanvas = ui.current().shell.selectedCanvasId;
         ui.snapshot.mockClear();
         ui.error.mockClear();
@@ -222,18 +226,31 @@ export function registerProjectWorkspaceHistoryTests() {
         });
         expect(ui.current().shell.selectedProject?.projectId).toBe(selected.projectId);
         expect(ui.current().shell.selectedCanvasId).toBe(selectedCanvas);
-        expect(ui.snapshot).not.toHaveBeenCalled();
+        if (refreshCommitted)
+          expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith({
+            projectRoot: source.rootPath,
+            canvasId: selectedCanvas
+          });
+        else expect(ui.snapshot).not.toHaveBeenCalled();
         expect(ui.error).not.toHaveBeenCalled();
-        expect(getOverview).toHaveBeenCalledTimes(pendingOverview ? 1 : 0);
+        expect(getOverview).toHaveBeenCalledTimes(pendingOverview || refreshCommitted ? 1 : 0);
       });
     });
 
     it.each([
-      "unmount",
-      "Workspace"
-    ] as const)("discards a pending redo rejection after %s", async (route) => {
+      ["unmount", "committed"],
+      ["Workspace", "committed"],
+      ["unmount", "rejection"],
+      ["Workspace", "rejection"]
+    ] as const)("retires the old redo after %s (%s)", async (route, outcome) => {
       const ui = await mountHistory();
-      const command = deferred<never>();
+      const command = deferred<{
+        ok: boolean;
+        committed: { graphVersion: string };
+        diagnostics: { message: string }[];
+      }>();
+      const overview = vi.fn().mockResolvedValue(restored);
+      bridges.desktop.target.getProjectOverview = overview;
       bridges.desktop.target.redoPlanGraphCommand = vi.fn().mockReturnValue(command.promise);
       const operation = ui.current().graphWorkspace.handleRedoGraph();
       if (route === "unmount") ui.unmount();
@@ -253,10 +270,17 @@ export function registerProjectWorkspaceHistoryTests() {
       }
       ui.error.mockClear();
       await act(async () => {
-        command.reject(new Error("retired IPC error"));
+        if (outcome === "rejection") command.reject(new Error("retired IPC error"));
+        else
+          command.resolve({
+            ok: false,
+            committed: { graphVersion: "restored-version" },
+            diagnostics: [{ message: "retired IPC error" }]
+          });
         await operation;
       });
       expect(ui.error).not.toHaveBeenCalledWith("retired IPC error");
+      expect(overview).not.toHaveBeenCalled();
     });
 
     it("opens the default canvas restored by undo without recording a new selection", async () => {

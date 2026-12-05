@@ -736,6 +736,7 @@ export function ProjectWorkspaceProvider({
   });
 
   const { handleRedoGraph, handleUndoGraph } = useGraphHistoryActions({
+    projectLoading: desktopProject.projectLoading,
     captureProjectSelection: desktopProject.captureProjectSelection,
     openProjectInSession,
     refreshProjectDerivedState,
