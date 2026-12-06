@@ -131,6 +131,78 @@ describe("PlanGraph projections", () => {
     expect(task).toMatchObject({ status: "in_progress", exceptions: [] });
   });
 
+  it("keeps block order and preview fields in content and execution projections", async () => {
+    const manifest = basicManifest({ includeSecondTask: true });
+    const node = manifest.nodes[0]!;
+    const template = node.blocks[0]!;
+    const ids = ["B-090", "B-010", "B-080", "B-020", "B-070", "B-030"];
+    node.blocks = ids.map((id) => ({ ...template, id, title: id }));
+    const { root } = await createTestWorkspace(manifest);
+    const runtime = await loadRuntime({ projectRoot: root });
+    const status = await buildExecutionStatus(runtime);
+    const { graph } = await loadPlanGraphPackage(root);
+    const task = graph.tasks.get(node.id)!;
+    const refs = ids.map((id) => `${node.id}#${id}`);
+    const [first, second, third, fourth, fifth, sixth] = refs;
+    const affected = status.blocks.find((block) => block.ref === third)!;
+    affected.status = "blocked";
+    affected.reason = "waiting";
+    const verify = (ordered: string[], visible = ordered) => {
+      for (const [projection, planned] of [
+        [buildPlanGraphContentProjection({ graph, runtime }), true],
+        [buildPlanGraphViewProjection({ graph, runtime, status }), false]
+      ] as const) {
+        const row = projection.tasks.find((item) => item.taskId === node.id)!;
+        expect(row.blocks.map((block) => block.ref)).toEqual(visible);
+        expect(row.blockPreview).toEqual(row.blocks.slice(0, 4));
+        expect(row.hiddenBlockRefs).toEqual(ordered.slice(4));
+        expect(row.overflowBlockCount).toBe(ordered.length - 4);
+        expect(row.blocks.find((block) => block.ref === third)).toMatchObject({
+          blockId: ids[2],
+          title: ids[2],
+          status: planned ? "planned" : "blocked",
+          exceptionReason: planned ? null : "waiting"
+        });
+        expect(row.exceptions).toEqual(
+          planned ? [] : [{ ref: third, source: "blocked", reason: "waiting" }]
+        );
+      }
+    };
+    verify(refs);
+    graph.blocks.get(first)!.dependsOn = [fifth];
+    verify([second, third, fourth, fifth, first, sixth]);
+    graph.blocks.get(first)!.dependsOn = ["T-002#B-001"];
+    verify(refs);
+    graph.blocks.get(first)!.dependsOn = [];
+    task.blockRefs = [first, second, first, third, fourth, fifth, sixth];
+    verify(task.blockRefs);
+    task.blockRefs = ["T-001#missing", ...refs];
+    verify(task.blockRefs, refs);
+  });
+
+  it("checks each independent block's dependencies once for a large content projection", async () => {
+    const { root } = await createTestWorkspace();
+    const runtime = await loadRuntime({ projectRoot: root });
+    const { graph } = await loadPlanGraphPackage(root);
+    const task = graph.tasks.get("T-001")!;
+    const template = graph.blocks.get("T-001#B-001")!;
+    task.blockRefs = Array.from({ length: 1000 }, (_, i) => `T-001#B-${1000 - i}`);
+    let reads = 0;
+    for (const ref of task.blockRefs) {
+      graph.blocks.set(ref, {
+        ...template,
+        ref,
+        get dependsOn() {
+          reads += 1;
+          return template.dependsOn;
+        }
+      });
+    }
+    const projection = buildPlanGraphContentProjection({ graph, runtime });
+    expect(projection.tasks[0]!.blocks.map((block) => block.ref)).toEqual(task.blockRefs);
+    expect(reads).toBe(task.blockRefs.length);
+  });
+
   describe("execution status lookup", () => {
     it("preserves graph order and first matches across reversed, duplicate and remote records", async () => {
       const { root } = await createTestWorkspace(

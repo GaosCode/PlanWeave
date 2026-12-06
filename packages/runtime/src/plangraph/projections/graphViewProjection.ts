@@ -116,6 +116,8 @@ function executorLabel(
 
 function sortedBlockRefsForTask(graph: PlanGraph, task: PlanGraphTaskNode): string[] {
   const refs = task.blockRefs;
+  if (refs.every((ref) => graph.blocks.get(ref)?.dependsOn.length === 0)) return refs;
+
   const order = new Map(refs.map((ref, index) => [ref, index]));
   const dependencies = new Map(
     refs.map((ref) => [ref, new Set(graph.blocks.get(ref)?.dependsOn ?? [])])
