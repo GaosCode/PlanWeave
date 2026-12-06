@@ -13,21 +13,28 @@ export function useLocalProjectActions({
   desktopProject,
   clearRemoteWorkspace,
   captureViewNavigation,
+  invalidateCanvasReload,
   openProjectInSession,
   setError
 }: {
   desktopProject: ReturnType<typeof useDesktopProject>;
   clearRemoteWorkspace: () => void;
   captureViewNavigation: () => () => boolean;
+  invalidateCanvasReload: (workspaceRoot: string) => void;
   openProjectInSession: OpenProject;
   setError: (message: string | null) => void;
 }) {
   const { beginProjectNavigation, captureProjectSelection, handleOpenProject } = desktopProject;
   const pending = useRef<PendingCanvasRead | null>(null);
-  const onHistoryCommit = useCallback((workspaceRoot: string) => {
-    if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
-  }, []);
+  const onHistoryCommit = useCallback(
+    (workspaceRoot: string) => {
+      invalidateCanvasReload(workspaceRoot);
+      if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
+    },
+    [invalidateCanvasReload]
+  );
   const history = useGraphHistoryActions({
+    acceptEmptyProject: desktopProject.acceptEmptyProject,
     beginProjectNavigation,
     captureProjectSelection,
     onHistoryCommit,

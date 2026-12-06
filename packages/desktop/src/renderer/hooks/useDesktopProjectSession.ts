@@ -1,8 +1,10 @@
+import { useCurrentCanvasReload, type PendingCanvasWrite } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type {
   DesktopAutoRunState,
   DesktopBlockDetail,
+  DesktopProjectSnapshot,
   DesktopProjectSummary,
   DesktopRunRecord,
   ValidationIssue
@@ -48,6 +50,7 @@ export function useDesktopProjectSession({
   setSelectedBlock,
   setSelectedRunRecord
 }: UseDesktopProjectSessionArgs) {
+  const pendingCanvasWrite = useRef<PendingCanvasWrite | null>(null);
   const renameErrorClear = useRef<{
     projectRoot: string;
     canvasId: string;
@@ -121,7 +124,7 @@ export function useDesktopProjectSession({
       isOwnerCurrent: () => boolean = () => true,
       reportError: (message: string) => void = summaryError.current
     ) => {
-      if (!bridge || !projectRoot) {
+      if (!bridge || !projectRoot || canvasId === null) {
         setAutoRunState(null);
         setAutoRunDiagnostics(clearDiagnostics);
         return null;
@@ -232,6 +235,7 @@ export function useDesktopProjectSession({
       project: DesktopProjectSummary,
       canvasId?: string | null,
       options: {
+        preparedSnapshot?: DesktopProjectSnapshot;
         preserveError?: boolean;
         preserveNavigation?: boolean;
         reportError?: (message: string) => void;
@@ -255,19 +259,21 @@ export function useDesktopProjectSession({
           nextCanvasId &&
           options.recordCanvasSelection !== false
         ) {
-          await bridge.selectTaskCanvas(project.rootPath, nextCanvasId);
+          const write = {
+            isCurrent: selection.isCurrent,
+            result: bridge.selectTaskCanvas(project.rootPath, nextCanvasId)
+          };
+          pendingCanvasWrite.current = write;
+          try {
+            await write.result;
+          } finally {
+            if (pendingCanvasWrite.current === write) pendingCanvasWrite.current = null;
+          }
           if (!selection.isCurrent() || options.isOwnerCurrent?.() === false) return;
         }
         if (!selection.isCurrent() || options.isOwnerCurrent?.() === false) return;
         clearSelectionForCanvasChange();
-        const loading = projectState.loadProject(
-          project,
-          nextCanvasId,
-          selection,
-          options.isOwnerCurrent,
-          options.throwOnErrors,
-          options.reportError
-        );
+        const loading = projectState.loadProject(project, nextCanvasId, selection, options);
         const request = projectState.beginProjectRequest(
           { projectRoot: project.rootPath, canvasId: nextCanvasId },
           "autoRun"
@@ -296,12 +302,12 @@ export function useDesktopProjectSession({
     ]
   );
 
-  const reloadCurrentCanvas = useCallback(async () => {
-    if (!projectState.selectedProject) {
-      return;
-    }
-    await openProject(projectState.selectedProject, projectState.selectedCanvasId);
-  }, [openProject, projectState.selectedCanvasId, projectState.selectedProject]);
+  const { invalidateCanvasReload, reloadCurrentCanvas } = useCurrentCanvasReload(
+    projectState,
+    openProject,
+    pendingCanvasWrite,
+    setError
+  );
 
   const createTaskCanvas = useCallback(
     async (project: DesktopProjectSummary) => {
@@ -499,6 +505,7 @@ export function useDesktopProjectSession({
     refreshLatestAutoRunSummary,
     restoreTaskPanelSelection,
     renameTaskCanvas,
+    invalidateCanvasReload,
     reloadCurrentCanvas,
     selectedTaskPanelId,
     setAutoRunState: setAutoRunStateFromControl,

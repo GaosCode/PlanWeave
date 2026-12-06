@@ -317,6 +317,7 @@ export function ProjectWorkspaceProvider({
     openProject: openProjectInSession,
     openTaskInspector: handleOpenTaskInspector,
     renameTaskCanvas: renameTaskCanvasInSession,
+    invalidateCanvasReload,
     reloadCurrentCanvas,
     restoreTaskPanelSelection,
     selectedTaskPanelId,
@@ -340,6 +341,7 @@ export function ProjectWorkspaceProvider({
       desktopProject,
       clearRemoteWorkspace: remoteWorkspace.clear,
       captureViewNavigation: shellInput.captureViewNavigation,
+      invalidateCanvasReload,
       openProjectInSession,
       setError
     });

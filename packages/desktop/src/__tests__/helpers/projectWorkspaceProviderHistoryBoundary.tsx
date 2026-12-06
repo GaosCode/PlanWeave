@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { deferred, projectSnapshot } from "./desktopProjectFixtures";
+import { deferred, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
 import { bridges } from "./projectWorkspaceProviderHarness";
 import { mountHistory, other, restored, source } from "./projectWorkspaceHistoryFixture";
 
@@ -123,7 +123,13 @@ export function registerHistoryBoundaryTests() {
       .fn()
       .mockRejectedValue(new Error("current redo"));
     const first = ui.current().graphWorkspace.handleUndoGraph();
-    await waitFor(() => expect(ui.current().shell.selectedCanvasId).toBe("default"));
+    await waitFor(() =>
+      expect(ui.snapshot).toHaveBeenCalledWith({
+        projectRoot: source.rootPath,
+        canvasId: "default"
+      })
+    );
+    expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
     const second = ui.current().graphWorkspace.handleRedoGraph();
     await waitFor(() => expect(ui.error).toHaveBeenCalledWith("current redo"));
     await act(async () => {
@@ -143,7 +149,7 @@ export function registerHistoryBoundaryTests() {
   ] as const)("keeps only the selected registration after a failed overview and %s", async (route) => {
     const ui = await mountHistory();
     const response = deferred<{ ok: boolean; diagnostics: { message: string }[] }>();
-    const pendingFiles = deferred<void>();
+    const pendingFiles = deferred<typeof successfulFileSync>();
     const files = vi.fn().mockReturnValue(pendingFiles.promise);
     const watch = vi.fn().mockResolvedValue(undefined);
     bridges.desktop.target.refreshPackageFileChanges = files;
@@ -165,7 +171,7 @@ export function registerHistoryBoundaryTests() {
       await second;
     });
     expect(ui.error).toHaveBeenLastCalledWith("history empty\noverview unavailable");
-    files.mockResolvedValue(undefined);
+    files.mockResolvedValue(successfulFileSync);
     if (route === "unmount") ui.unmount();
     else if (route !== "stay") {
       await act(async () => {
@@ -180,7 +186,7 @@ export function registerHistoryBoundaryTests() {
     const registrations = watch.mock.calls.length;
     ui.error.mockClear();
     await act(async () => {
-      if (route === "stay") pendingFiles.resolve();
+      if (route === "stay") pendingFiles.resolve(successfulFileSync);
       else pendingFiles.reject(new Error("retired file refresh"));
       await first;
     });
@@ -239,8 +245,10 @@ export function registerHistoryBoundaryTests() {
 
   it("keeps the selected registration when a late commit triggers another overview which fails", async () => {
     const ui = await mountHistory();
+    const unwatch = vi.fn().mockResolvedValue(undefined);
+    bridges.desktop.target.unwatchPackageFiles = unwatch;
     const pending = deferred<{ ok: boolean }>();
-    const pendingFiles = deferred<void>();
+    const pendingFiles = deferred<typeof successfulFileSync>();
     const files = vi.fn().mockReturnValueOnce(pendingFiles.promise);
     const watch = vi.fn().mockResolvedValue(undefined);
     bridges.desktop.target.watchPackageFiles = watch;
@@ -261,13 +269,13 @@ export function registerHistoryBoundaryTests() {
       await first;
     });
     await act(async () => {
-      pendingFiles.resolve();
+      pendingFiles.resolve(successfulFileSync);
       await second;
     });
-    expect(watch).toHaveBeenCalledOnce();
-    expect(watch).toHaveBeenCalledWith(
-      expect.objectContaining({ projectRoot: source.rootPath, canvasId: "default" })
-    );
+    expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
+    expect(ui.current().graphWorkspace.graph?.projectId).toBe(source.projectId);
+    expect(unwatch).not.toHaveBeenCalled();
+    expect(watch).not.toHaveBeenCalled();
     expect(ui.error).toHaveBeenLastCalledWith("overview after late commit");
   });
 
@@ -279,7 +287,7 @@ export function registerHistoryBoundaryTests() {
       .fn()
       .mockReturnValueOnce(oldFiles.promise)
       .mockReturnValueOnce(oldFiles.promise)
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(successfulFileSync);
     const watch = vi.fn().mockResolvedValue(undefined);
     const response = deferred<{ ok: boolean }>();
     bridges.desktop.target.refreshPackageFileChanges = files;
@@ -334,7 +342,8 @@ export function registerHistoryBoundaryTests() {
     await act(async () => {
       await ui.current().graphWorkspace.handleUndoGraph();
     });
-    expect(ui.current().shell.selectedCanvasId).toBe(restored.activeCanvasId);
+    expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
+    expect(ui.current().graphWorkspace.graph?.projectId).toBe(source.projectId);
     expect(ui.error).toHaveBeenLastCalledWith("post-commit failure\nsnapshot unavailable");
   });
 }

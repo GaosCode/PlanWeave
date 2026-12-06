@@ -18,9 +18,15 @@ export type ApplyDesktopProjectSnapshotOptions = {
   includeLayout?: boolean;
   includePrompt?: boolean;
   requireCurrentCanvas?: boolean;
+  requireGraph?: boolean;
   throwOnErrors?: boolean;
   isOwnerCurrent?: () => boolean;
 };
+
+export function requireDesktopSnapshotGraph(snapshot: DesktopProjectSnapshot): void {
+  if (!snapshot.graph)
+    throw new Error(snapshot.errors.join("\n") || "The current canvas snapshot has no graph.");
+}
 
 export type CurrentDesktopCanvasRef = {
   canvasId: string | null;
@@ -112,12 +118,16 @@ export function useDesktopProjectSnapshot({
     diagnostics: 0,
     projects: 0
   });
-  const beginProjectNavigation = useCallback((): DesktopSelectionReceipt => {
-    const navigation = ++lifecycle.current.navigation;
+  const captureProjectNavigation = useCallback((): DesktopSelectionReceipt => {
+    const navigation = lifecycle.current.navigation;
     return {
       isCurrent: () => lifecycle.current.mounted && lifecycle.current.navigation === navigation
     };
   }, []);
+  const beginProjectNavigation = useCallback(() => {
+    lifecycle.current.navigation += 1;
+    return captureProjectNavigation();
+  }, [captureProjectNavigation]);
   const invalidateProjectRequests = useCallback((preserveNavigation = false) => {
     lifecycle.current.generation += 1;
     if (!preserveNavigation) lifecycle.current.navigation += 1;
@@ -390,6 +400,7 @@ export function useDesktopProjectSnapshot({
 
   return {
     beginProjectNavigation,
+    captureProjectNavigation,
     beginSelectionIntent,
     captureProjectSelection,
     beginProjectRequest,

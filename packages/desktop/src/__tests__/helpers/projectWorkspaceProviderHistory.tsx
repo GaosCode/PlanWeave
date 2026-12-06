@@ -1,6 +1,12 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktopProjectFixtures";
+import {
+  deferred,
+  layout,
+  projectDiagnostics,
+  projectSnapshot,
+  successfulFileSync
+} from "./desktopProjectFixtures";
 import { bridges, cachedProjection, locator } from "./projectWorkspaceProviderHarness";
 import { mountHistory, other, restored, source } from "./projectWorkspaceHistoryFixture";
 import { registerCanvasSummaryTests } from "./projectWorkspaceProviderCanvasSummary";
@@ -96,10 +102,13 @@ export function registerProjectWorkspaceHistoryTests() {
       "leave"
     ] as const)("maintains the selected canvas file watch during overlapping history (%s)", async (route) => {
       const ui = await mountHistory();
-      const refresh = deferred<void>();
+      const refresh = deferred<typeof successfulFileSync>();
       const watch = vi.fn().mockResolvedValue(undefined);
       const unwatch = vi.fn().mockResolvedValue(undefined);
-      const files = vi.fn().mockReturnValueOnce(refresh.promise).mockResolvedValue(undefined);
+      const files = vi
+        .fn()
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValue(successfulFileSync);
       bridges.desktop.target.watchPackageFiles = watch;
       bridges.desktop.target.unwatchPackageFiles = unwatch;
       bridges.desktop.target.refreshPackageFileChanges = files;
@@ -109,7 +118,7 @@ export function registerProjectWorkspaceHistoryTests() {
       await act(async () => {
         first = ui.current().graphWorkspace.handleUndoGraph();
       });
-      expect(ui.current().shell.selectedCanvasId).toBe("default");
+      expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
       expect(files).toHaveBeenCalledOnce();
       if (route === "stay") {
         await act(async () => {
@@ -121,7 +130,7 @@ export function registerProjectWorkspaceHistoryTests() {
         });
       }
       await act(async () => {
-        refresh.resolve();
+        refresh.resolve(successfulFileSync);
         await first;
       });
       const current = route === "stay" ? restored : other;

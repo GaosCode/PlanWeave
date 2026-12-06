@@ -1,22 +1,14 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
+import type { useDesktopProjectSession } from "./useDesktopProjectSession";
+import { preparePersistedCanvas } from "./preparePersistedCanvas";
 import type {
   ApplyDesktopProjectSnapshotOptions,
   DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
 
-type OpenProjectInSession = (
-  project: DesktopProjectSummary,
-  canvasId?: string | null,
-  options?: {
-    recordCanvasSelection?: boolean;
-    isOwnerCurrent?: () => boolean;
-    throwOnErrors?: boolean;
-    preserveError?: boolean;
-    preserveNavigation?: boolean;
-  }
-) => Promise<void>;
+type OpenProjectInSession = ReturnType<typeof useDesktopProjectSession>["openProject"];
 type RefreshProjectDerivedState = (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
 
 type PendingProjectCommit = {
@@ -39,6 +31,7 @@ type HistorySession = {
 };
 
 export function useGraphHistoryActions({
+  acceptEmptyProject,
   beginProjectNavigation,
   captureProjectSelection,
   onHistoryCommit,
@@ -49,6 +42,7 @@ export function useGraphHistoryActions({
   selectedProject,
   setError
 }: {
+  acceptEmptyProject: (project: DesktopProjectSummary) => void;
   beginProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: () => DesktopSelectionReceipt;
   onHistoryCommit: (workspaceRoot: string) => void;
@@ -60,6 +54,7 @@ export function useGraphHistoryActions({
   setError: (message: string | null) => void;
 }) {
   const history = useRef<HistorySession | null>(null);
+  const preparing = useRef<{ workspaceRoot: string } | null>(null);
   const pendingCommits = useRef(new Map<string, PendingProjectCommit>());
   const refreshSelectedProject = useRef<(() => Promise<void>) | null>(null);
   const runGraphHistoryCommand = useCallback(
@@ -94,22 +89,39 @@ export function useGraphHistoryActions({
         if (errors.length) setError(errors.join("\n"));
       };
       const openCanvas = async (project: DesktopProjectSummary, canvasId: string | null) => {
-        const loading = openProjectInSession(project, canvasId, {
-          recordCanvasSelection: false,
-          preserveNavigation: true,
-          throwOnErrors: true,
-          preserveError: command === "synchronize",
-          isOwnerCurrent: ownsCommand
-        });
-        const receipt = captureProjectSelection();
-        const ownsOpening = () => ownsCommand() && receipt.isCurrent();
-        session.selection = receipt;
+        const target = { workspaceRoot: project.workspaceRoot };
+        preparing.current = target;
+        let selection = session.selection;
+        const ownsTarget = () => ownsCommand() && preparing.current === target;
+        const ownsOpening = () => ownsTarget() && selection.isCurrent();
         session.canvasId = canvasId;
         session.needsOpen = true;
         openError = null;
-        publishErrors();
         try {
-          await loading;
+          if (canvasId === null) {
+            acceptEmptyProject(project);
+            selection = captureProjectSelection();
+            session.selection = selection;
+          } else {
+            const snapshot = await preparePersistedCanvas(
+              api,
+              desktopCanvasReference(project, canvasId),
+              ownsOpening
+            );
+            if (!snapshot || !ownsOpening()) return false;
+            const loading = openProjectInSession(project, canvasId, {
+              preparedSnapshot: snapshot,
+              recordCanvasSelection: false,
+              preserveNavigation: true,
+              throwOnErrors: true,
+              preserveError: command === "synchronize",
+              isOwnerCurrent: ownsTarget
+            });
+            selection = captureProjectSelection();
+            session.selection = selection;
+            publishErrors();
+            await loading;
+          }
         } catch (caught) {
           if (ownsOpening()) {
             openError = errorMessage(caught);
@@ -140,6 +152,7 @@ export function useGraphHistoryActions({
           } else {
             await refreshProjectDerivedState({
               includeLayout: true,
+              requireGraph: true,
               isOwnerCurrent: isCurrent,
               throwOnErrors: true
             });
@@ -174,7 +187,11 @@ export function useGraphHistoryActions({
       } catch (caught) {
         commandError = errorMessage(caught);
       }
-      if (committed) onHistoryCommit(selectedProject.workspaceRoot);
+      if (committed) {
+        if (preparing.current?.workspaceRoot === selectedProject.workspaceRoot)
+          preparing.current = null;
+        onHistoryCommit(selectedProject.workspaceRoot);
+      }
       if (!session.selection.isCurrent()) {
         if (committed) {
           pendingCommits.current.set(selectedProject.workspaceRoot, {
@@ -194,6 +211,7 @@ export function useGraphHistoryActions({
       if (session.needsSync) await synchronize();
     },
     [
+      acceptEmptyProject,
       beginProjectNavigation,
       captureProjectSelection,
       onHistoryCommit,

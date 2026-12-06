@@ -72,6 +72,7 @@ export function useDesktopProject({
     beginProjectRequest,
     beginSnapshotRequest,
     beginProjectNavigation,
+    captureProjectNavigation,
     beginSelectionIntent,
     captureProjectSelection,
     selectCanvas,
@@ -127,7 +128,11 @@ export function useDesktopProject({
       preserveNavigation = false
     ) => {
       const previous = currentCanvasRef.current;
-      if (previous.projectRoot !== project.rootPath || previous.canvasId !== canvasId)
+      if (
+        previous.projectRoot !== project.rootPath ||
+        previous.canvasId !== canvasId ||
+        (canvasId === null && previous.hasGraph)
+      )
         clearProjectState();
       const receipt = beginSelectionIntent(
         { projectRoot: project.rootPath, canvasId },
@@ -147,6 +152,28 @@ export function useDesktopProject({
       };
     },
     [beginSelectionIntent, clearProjectState, currentCanvasRef, setError]
+  );
+  const acceptEmptyProject = useCallback(
+    (project: DesktopProjectSummary) => {
+      const previous = currentCanvasRef.current;
+      if (
+        previous.canvasId === null &&
+        !previous.hasGraph &&
+        project.activeCanvasId === null &&
+        project.taskCanvases.length === 0
+      )
+        return;
+      const emptyProject = { ...project, activeCanvasId: null, taskCanvases: [] };
+      beginProjectSelection(emptyProject, null, true, true).finishLoading();
+      setProjects((items) =>
+        items.map((item) =>
+          item.workspaceRoot === project.workspaceRoot
+            ? { ...item, activeCanvasId: null, taskCanvases: [] }
+            : item
+        )
+      );
+    },
+    [beginProjectSelection, currentCanvasRef]
   );
   const previousHome = useRef(planweaveHome);
   useLayoutEffect(() => {
@@ -208,7 +235,7 @@ export function useDesktopProject({
   const isRuntimeAutoRunCurrent = useCallback(() => runtimeAutoRunOwner.current(), []);
 
   const refreshRuntimeState = useCallback(async () => {
-    if (!bridge || !selectedProject) {
+    if (!bridge || !selectedProject || selectedCanvasId === null) {
       return;
     }
     const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
@@ -258,7 +285,9 @@ export function useDesktopProject({
   });
 
   return {
+    acceptEmptyProject,
     beginProjectNavigation,
+    captureProjectNavigation,
     beginProjectSelection,
     captureProjectSelection,
     beginProjectRequest,

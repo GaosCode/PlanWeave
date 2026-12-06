@@ -8,6 +8,7 @@ import {
   redoDesktopPlanGraphCommand,
   refreshPackageFileChanges,
   removeBlock,
+  selectTaskCanvas,
   undoDesktopPlanGraphCommand,
   updateTaskTitle
 } from "../desktop/index.js";
@@ -199,6 +200,39 @@ describe("file sync preserves the current undo and redo position", () => {
     ).resolves.toMatchObject({ ok: true, primed: false });
     expect(await position(canvas)).toMatchObject({ cursor: null, redo: null });
     expect((await loadPackage(peer)).manifest.nodes[0]?.title).toBe("External canvas edit");
+  });
+
+  it.each([
+    "format",
+    "title",
+    "prompt"
+  ] as const)("retains the peer redo only for equivalent watched package content (%s)", async (change) => {
+    const { root, canvas, peer } = await mixedCanvases();
+    await selectTaskCanvas(root, "peer");
+    const saved = await position(canvas);
+    expect(saved.cursor).toBe(1);
+    await createDesktopPackageFileSnapshot(peer);
+    await expect(undoDesktopPlanGraphCommand(peer)).resolves.toMatchObject({ ok: true });
+    const before = await position(canvas);
+    expect(before).toMatchObject({ cursor: null, redo: 1 });
+    const manifest = await readFile(peer.manifestFile, "utf8");
+    if (change === "title") await writeExternalTitle(peer);
+    else await writeFile(peer.manifestFile, manifest + "\n");
+    if (change === "prompt")
+      await writeFile(join(peer.packageDir, "nodes/T-001/prompt.md"), "Changed prompt content");
+    const result = await refreshPackageFileChanges(peer, { changedPaths: ["manifest.json"] });
+    expect(result).toMatchObject({ ok: true, fullRefresh: true });
+    if (change === "format") {
+      expect(await position(canvas)).toEqual(before);
+      await expect(redoDesktopPlanGraphCommand(canvas)).resolves.toMatchObject({ ok: true });
+      expect(await position(canvas)).toEqual(saved);
+    } else {
+      expect(await position(canvas)).toMatchObject({ cursor: null, redo: null });
+      await expect(redoDesktopPlanGraphCommand(canvas)).resolves.toMatchObject({
+        ok: false,
+        diagnostics: [expect.objectContaining({ code: "history_empty" })]
+      });
+    }
   });
 
   it.each([

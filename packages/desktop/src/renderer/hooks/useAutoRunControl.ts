@@ -324,7 +324,7 @@ export function useAutoRunControl({
   }, [autoRunControlElement]);
 
   useEffect(() => {
-    if (!bridge || !selectedProject || activeRunId) {
+    if (!bridge || !selectedProject || selectedCanvasId === null || activeRunId) {
       setAutoRunRetrospective(null);
       return;
     }

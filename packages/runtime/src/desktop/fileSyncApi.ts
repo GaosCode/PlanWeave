@@ -10,6 +10,10 @@ import {
 } from "../package/fileChanges.js";
 import { promptWatchAliases } from "../package/promptInventory.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
+import {
+  graphVersionFromPackageFingerprint,
+  packageFingerprintFromContent
+} from "../plangraph/hash.js";
 import { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "../plangraph/sqliteIndex.js";
 import { hasPeerCanvasReplayReceipt } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { resolveProjectWorkspaceInHome, withCurrentProjectWorkspace } from "../project.js";
@@ -196,6 +200,7 @@ async function indexPlanGraphExternalChange(
   projectRoot: PackageWorkspaceRef,
   paths: string[],
   result: DesktopPackageFileSyncResult,
+  previous: PackageFileSnapshot,
   observedSnapshot?: PackageFileSnapshot
 ): Promise<DesktopPackageFileSyncResult> {
   if (!hasExternalPackageChange(result)) {
@@ -243,6 +248,20 @@ async function indexPlanGraphExternalChange(
       )
         return result;
       if (replay?.kind !== "conflict" && (await hasPeerCanvasReplayReceipt(workspace)))
+        return result;
+      if (
+        replay?.kind !== "conflict" &&
+        undo === undefined &&
+        redo === undefined &&
+        result.ok &&
+        previous.promptMarkdown &&
+        !previous.promptReadFailures?.size &&
+        !observedSnapshot?.promptReadFailures?.size &&
+        graph.graphVersion ===
+          graphVersionFromPackageFingerprint(
+            packageFingerprintFromContent(previous.manifest, previous.promptMarkdown)
+          )
+      )
         return result;
       await store.log.clear();
     }
@@ -326,6 +345,7 @@ async function detectDesktopPackageFileChangesLocked(
     projectRoot,
     result.indexPackagePaths,
     detected,
+    previous,
     result.observedSnapshot
   );
 }
@@ -375,6 +395,7 @@ async function refreshChangedDesktopPackagePromptsLocked(
       projectRoot,
       result.indexPackagePaths,
       failed,
+      previous,
       result.observedSnapshot
     );
   }
@@ -392,6 +413,7 @@ async function refreshChangedDesktopPackagePromptsLocked(
     projectRoot,
     result.indexPackagePaths,
     refreshed,
+    previous,
     result.observedSnapshot
   );
   if (indexed.ok) snapshots.set(projectKey, result.snapshot);
@@ -448,6 +470,7 @@ async function refreshPackageFileChangesLocked(
       projectRoot,
       result.indexPackagePaths,
       failed,
+      previous,
       result.observedSnapshot
     );
     if (
@@ -479,6 +502,7 @@ async function refreshPackageFileChangesLocked(
     projectRoot,
     result.indexPackagePaths,
     refreshed,
+    previous,
     result.snapshot
   );
   if (indexed.ok) snapshots.set(projectKey, result.snapshot);

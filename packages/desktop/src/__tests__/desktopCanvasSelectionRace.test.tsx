@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
@@ -7,7 +7,8 @@ import {
   deferred,
   project,
   projectDiagnostics,
-  projectSnapshot
+  projectSnapshot,
+  successfulFileSync
 } from "./helpers/desktopProjectFixtures";
 import { autoRunState } from "./helpers/autoRunControlHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
@@ -19,6 +20,12 @@ afterEach(cleanupRendererTestEnvironment);
 async function harness(autoSelectInitialProject = false) {
   const bridge = createDesktopBridgeMock({
     listProjects: vi.fn().mockResolvedValue([project]),
+    refreshPackageFileChanges: vi
+      .fn<DesktopBridgeApi["refreshPackageFileChanges"]>()
+      .mockResolvedValue(successfulFileSync),
+    getActiveTaskCanvasId: vi
+      .fn<DesktopBridgeApi["getActiveTaskCanvasId"]>()
+      .mockResolvedValue("canvas-main"),
     selectTaskCanvas: vi.fn<DesktopBridgeApi["selectTaskCanvas"]>(async (_root, id) => id),
     getDesktopProjectSnapshot: vi.fn<DesktopBridgeApi["getDesktopProjectSnapshot"]>(async (ref) => {
       const snapshot = projectSnapshot();
@@ -45,6 +52,7 @@ async function harness(autoSelectInitialProject = false) {
   vi.resetModules();
   const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
   const { useDesktopProjectSession } = await import("../renderer/hooks/useDesktopProjectSession");
+  const { useLocalProjectActions } = await import("../renderer/hooks/useLocalProjectActions");
   const setError = vi.fn();
   const clearSelectedBlockRecords = vi.fn();
   const updateSettings = vi.fn();
@@ -75,7 +83,15 @@ async function harness(autoSelectInitialProject = false) {
         setSelectedBlock: vi.fn(),
         setSelectedRunRecord: vi.fn()
       });
-      return { state, session };
+      const local = useLocalProjectActions({
+        desktopProject: state,
+        clearRemoteWorkspace: vi.fn(),
+        captureViewNavigation: () => () => true,
+        invalidateCanvasReload: session.invalidateCanvasReload,
+        openProjectInSession: session.openProject,
+        setError
+      });
+      return { state, session, local };
     },
     { initialProps: { home: "/tmp/selection-home-a", updateSettings } }
   );
@@ -464,10 +480,442 @@ describe("Desktop selection intent before IPC", () => {
       await h.result.current.session.openProject(project, "canvas-b");
     });
     expectScope(h, project, "canvas-b");
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("canvas-b");
+    vi.mocked(h.bridge.selectTaskCanvas).mockClear();
     await act(async () => {
       await h.result.current.session.reloadCurrentCanvas();
     });
     expectScope(h, project, "canvas-b");
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+});
+
+describe("read-only current canvas reload", () => {
+  it("loads the persisted canvas and keeps the selected graph and watch aligned without writing", async () => {
+    const h = await harness();
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("default");
+    vi.mocked(h.bridge.selectTaskCanvas).mockClear();
+    await act(async () => h.result.current.session.reloadCurrentCanvas());
+    expectScope(h, project, "default");
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: project.rootPath, canvasId: "default" })
+    );
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "B",
+    "A-B-A",
+    "navigation"
+  ] as const)("ignores stale activity reads and errors after %s", async (route) => {
+    const h = await harness();
+    const read = deferred<string>();
+    void read.promise.catch(() => undefined);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockReturnValueOnce(read.promise);
+    const reload = h.result.current.session.reloadCurrentCanvas();
+    await act(async () => {
+      if (route === "navigation") h.result.current.state.beginProjectNavigation();
+      else {
+        await h.result.current.session.openProject(otherProject(), "canvas-b");
+        if (route === "A-B-A") await h.result.current.session.openProject(project, "canvas-main");
+      }
+    });
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockClear();
+    vi.mocked(h.bridge.selectTaskCanvas).mockClear();
+    await act(async () => {
+      if (route === "A-B-A") read.resolve("default");
+      else read.reject(new Error("retired current-canvas read"));
+      await reload;
+    });
+    expectScope(
+      h,
+      route === "B" ? otherProject() : project,
+      route === "B" ? "canvas-b" : "canvas-main"
+    );
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath);
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it("waits for an explicit write before refreshing the selected loading canvas", async () => {
+    const h = await harness();
+    const write = deferred<string>();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("canvas-b");
+    let explicit!: Promise<void>;
+    act(() => {
+      explicit = h.result.current.session.openProject(project, "canvas-b");
+    });
+    const reload = h.result.current.session.reloadCurrentCanvas();
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+    await act(async () => {
+      write.resolve("canvas-b");
+      await Promise.all([explicit, reload]);
+    });
+    expectScope(h, project, "canvas-b");
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, "canvas-b");
+  });
+
+  it("does not start a retired event callback after returning to the same project and canvas", async () => {
+    const h = await harness();
+    const previous = h.result.current.session.reloadCurrentCanvas;
+    await act(async () => h.result.current.session.openProject(otherProject(), "canvas-b"));
+    await act(async () => h.result.current.session.openProject(project, "canvas-main"));
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("default");
+    await act(async () => previous());
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "activity",
+    "activity error",
+    "snapshot"
+  ] as const)("reconciles a commit during the automatic %s without publishing a stale result", async (stage) => {
+    const h = await harness();
+    const mutation = deferred<Awaited<ReturnType<DesktopBridgeApi["undoPlanGraphCommand"]>>>();
+    const overview = deferred<DesktopProjectSummary>();
+    const active = deferred<string>();
+    const fresh = deferred<string>();
+    const snapshot = deferred<ReturnType<typeof projectSnapshot>>();
+    vi.mocked(h.bridge.undoPlanGraphCommand).mockReturnValueOnce(mutation.promise);
+    vi.mocked(h.bridge.getProjectOverview).mockReturnValueOnce(overview.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId)
+      .mockReturnValueOnce(stage === "snapshot" ? Promise.resolve("canvas-main") : active.promise)
+      .mockReturnValueOnce(fresh.promise);
+    if (stage === "snapshot") {
+      vi.mocked(h.bridge.getDesktopProjectSnapshot)
+        .mockClear()
+        .mockReturnValueOnce(snapshot.promise);
+    }
+    const undo = h.result.current.local.handleUndoGraph();
+    const reload = h.result.current.session.reloadCurrentCanvas();
+    if (stage === "snapshot")
+      await waitFor(() => expect(h.bridge.getDesktopProjectSnapshot).toHaveBeenCalledOnce());
+    mutation.resolve({
+      ok: stage !== "activity error",
+      committed: { graphVersion: "persisted" },
+      affectedTasks: [],
+      diagnostics: []
+    });
+    await waitFor(() => expect(h.bridge.getProjectOverview).toHaveBeenCalledOnce());
+    if (stage === "snapshot") snapshot.resolve(projectSnapshot({ graph: null }));
+    else if (stage === "activity error") active.reject(new Error("retired read"));
+    else active.resolve("canvas-main");
+    await waitFor(() => expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledTimes(2));
+    expect(h.result.current.state.graph?.projectTitle).toBe(project.rootPath + ":canvas-main");
+    await act(async () => {
+      fresh.resolve("default");
+      await reload;
+    });
+    expectScope(h, project, "default");
+    await act(async () => {
+      overview.resolve(project);
+      await undo;
+    });
+    expectScope(h, project, "default");
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    expect(h.setError).not.toHaveBeenCalledWith("retired read");
+  });
+
+  it.each([
+    "snapshot",
+    "package",
+    "snapshot error"
+  ] as const)("keeps the established graph and watcher when a redo retires an automatic cross-canvas %s", async (stage) => {
+    const h = await harness();
+    const commit = deferred<Awaited<ReturnType<DesktopBridgeApi["redoPlanGraphCommand"]>>>();
+    const overview = deferred<DesktopProjectSummary>();
+    const freshCanvas = deferred<string>();
+    const suspended = deferred<void>();
+    const readSnapshot = vi.mocked(h.bridge.getDesktopProjectSnapshot);
+    const originalSnapshot = readSnapshot.getMockImplementation()!;
+    vi.mocked(h.bridge.redoPlanGraphCommand).mockReturnValueOnce(commit.promise);
+    vi.mocked(h.bridge.getProjectOverview).mockReturnValueOnce(overview.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId)
+      .mockResolvedValueOnce("default")
+      .mockReturnValueOnce(freshCanvas.promise);
+    if (stage === "package") {
+      const refresh = vi.mocked(h.bridge.refreshPackageFileChanges);
+      const original = refresh.getMockImplementation()!;
+      refresh.mockImplementationOnce(async (...args) => {
+        await suspended.promise;
+        return original(...args);
+      });
+    } else {
+      readSnapshot.mockImplementationOnce(async (ref) => {
+        await suspended.promise;
+        return originalSnapshot(ref);
+      });
+    }
+    const established = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    expect(established?.canvasId).toBe("canvas-main");
+    vi.mocked(h.bridge.watchPackageFiles).mockClear();
+    vi.mocked(h.bridge.unwatchPackageFiles).mockClear();
+    const redo = h.result.current.local.handleRedoGraph();
+    const reload = h.result.current.session.reloadCurrentCanvas();
+    await waitFor(() =>
+      expect(
+        stage === "package" ? h.bridge.refreshPackageFileChanges : readSnapshot
+      ).toHaveBeenCalledWith(expect.objectContaining({ canvasId: "default" }))
+    );
+    await act(async () => {
+      commit.resolve({
+        ok: true,
+        committed: { graphVersion: "redo" },
+        affectedTasks: [],
+        diagnostics: []
+      });
+    });
+    if (stage === "snapshot error") suspended.reject(new Error("obsolete snapshot"));
+    else suspended.resolve();
+    await waitFor(() => expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledTimes(2));
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.watchPackageFiles).not.toHaveBeenCalled();
+    expect(h.bridge.unwatchPackageFiles).not.toHaveBeenCalledWith(established);
+    expect(h.setError).not.toHaveBeenCalledWith("obsolete snapshot");
+    await act(async () => {
+      freshCanvas.resolve("canvas-main");
+      overview.resolve({ ...project, activeCanvasId: "canvas-main" });
+      await Promise.all([redo, reload]);
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "IPC",
+    "graph diagnostic"
+  ] as const)("keeps the current graph and subscription when a replacement snapshot fails with %s", async (failure) => {
+    const h = await harness();
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("default");
+    if (failure === "IPC") {
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockRejectedValueOnce(
+        new Error("snapshot unavailable")
+      );
+    } else {
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+        projectSnapshot({
+          graph: null,
+          errors: ["snapshot unavailable"],
+          diagnostics: [
+            { code: "desktop_snapshot_part_failed", path: "graph", message: "snapshot unavailable" }
+          ]
+        })
+      );
+    }
+    vi.mocked(h.bridge.unwatchPackageFiles).mockClear();
+    await act(async () => {
+      await expect(h.result.current.session.reloadCurrentCanvas()).rejects.toThrow(
+        "snapshot unavailable"
+      );
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.unwatchPackageFiles).not.toHaveBeenCalled();
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: "canvas-main" })
+    );
+  });
+
+  it("releases the previous graph and watcher when the project no longer has an active canvas", async () => {
+    const h = await harness();
+    await act(async () => {
+      await h.result.current.state.refreshProjectSummary(project.rootPath);
+    });
+    expect(
+      h.result.current.state.projects.find((item) => item.rootPath === project.rootPath)
+        ?.taskCanvases
+    ).toHaveLength(1);
+    const watch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(null);
+    vi.mocked(h.bridge.watchPackageFiles).mockClear();
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockClear();
+    vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockClear();
+    vi.mocked(h.bridge.refreshPackageFileChanges).mockClear();
+    await act(async () => h.result.current.session.reloadCurrentCanvas());
+    await act(async () => {
+      await h.result.current.session.reloadCurrentCanvas();
+      await h.result.current.state.refreshRuntimeState();
+      await h.result.current.state.refreshProjectDerivedState();
+    });
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+    expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).not.toHaveBeenCalled();
+    expect(h.bridge.refreshPackageFileChanges).not.toHaveBeenCalled();
+    expect(h.bridge.getDesktopRuntimeRefresh).not.toHaveBeenCalled();
+    expect(h.bridge.watchPackageFiles).not.toHaveBeenCalled();
+    expect(h.result.current.state.selectedCanvasId).toBeNull();
+    expect(h.result.current.state.selectedProject?.taskCanvases).toEqual([]);
+    expect(
+      h.result.current.state.projects.find((item) => item.rootPath === project.rootPath)
+        ?.taskCanvases
+    ).toEqual([]);
+    expect(h.result.current.state.graph).toBeNull();
+    expect(h.bridge.unwatchPackageFiles).toHaveBeenCalledWith(watch);
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "current",
+    "switch",
+    "rejection",
+    "stale rejection"
+  ] as const)("preserves the established canvas on a %s preparation failure", async (mode) => {
+    const h = await harness();
+    const established = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    const sync = deferred<Awaited<ReturnType<DesktopBridgeApi["refreshPackageFileChanges"]>>>();
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValueOnce("default");
+    vi.mocked(h.bridge.refreshPackageFileChanges).mockReturnValueOnce(sync.promise);
+    const reload = h.result.current.session.reloadCurrentCanvas();
+    await waitFor(() =>
+      expect(h.bridge.refreshPackageFileChanges).toHaveBeenCalledWith(
+        expect.objectContaining({ canvasId: "default" })
+      )
+    );
+    const stale = mode === "switch" || mode === "stale rejection";
+    if (stale)
+      await act(async () => h.result.current.session.openProject(otherProject(), "canvas-b"));
+    const outcome = reload.then(
+      () => null,
+      (error) => error
+    );
+    await act(async () => {
+      if (mode.includes("rejection")) sync.reject(new Error("file sync rejected"));
+      else
+        sync.resolve({
+          ...successfulFileSync,
+          ok: false,
+          diagnostics: [
+            { code: "package_change_detection_failed", message: "package unreadable" },
+            { code: "plangraph_index_refresh_failed", message: "index refresh failed" }
+          ]
+        });
+      if (stale) expect(await outcome).toBeNull();
+      else
+        expect(await outcome).toEqual(
+          new Error(
+            mode === "current" ? "package unreadable\nindex refresh failed" : "file sync rejected"
+          )
+        );
+    });
+    expectScope(h, stale ? otherProject() : project, stale ? "canvas-b" : "canvas-main");
+    expect(h.bridge.watchPackageFiles).not.toHaveBeenCalledWith(
+      expect.objectContaining({ canvasId: "default" })
+    );
+    if (!stale) expect(h.bridge.unwatchPackageFiles).not.toHaveBeenCalledWith(established);
+  });
+
+  it("preserves the selected graph and registration if its automatic snapshot has a graph diagnostic", async () => {
+    const h = await harness();
+    const watch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+      projectSnapshot({
+        graph: null,
+        errors: ["bad current manifest"],
+        diagnostics: [
+          { code: "desktop_snapshot_part_failed", path: "graph", message: "bad current manifest" }
+        ]
+      })
+    );
+    await act(async () => {
+      await expect(h.result.current.session.reloadCurrentCanvas()).rejects.toThrow(
+        "bad current manifest"
+      );
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
+  });
+
+  it.each([
+    "settle before repair",
+    "repair before settle",
+    "history sync failure"
+  ] as const)("keeps a usable graph and file registration across both consumers of a committed undo: %s", async (order) => {
+    const h = await harness();
+    const oldWatch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    const restored = { ...project, activeCanvasId: "default" };
+    const overview = deferred<DesktopProjectSummary>();
+    vi.mocked(h.bridge.undoPlanGraphCommand).mockResolvedValue({
+      ok: true,
+      affectedTasks: [],
+      diagnostics: []
+    });
+    vi.mocked(h.bridge.getProjectOverview).mockReturnValueOnce(overview.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue("default");
+    const receipt = h.result.current.local.handleUndoGraph();
+    await waitFor(() => expect(h.bridge.getProjectOverview).toHaveBeenCalledOnce());
+    const failed = {
+      ...successfulFileSync,
+      ok: false,
+      diagnostics: [{ code: "package_change_detection_failed", message: "target sync failed" }]
+    };
+    vi.mocked(h.bridge.refreshPackageFileChanges).mockResolvedValueOnce(failed);
+    await act(async () => {
+      await expect(h.result.current.session.reloadCurrentCanvas()).rejects.toThrow(
+        "target sync failed"
+      );
+    });
+    expectScope(h, project, "canvas-main");
+    if (order === "repair before settle") {
+      await act(async () => h.result.current.session.reloadCurrentCanvas());
+    } else if (order === "history sync failure") {
+      vi.mocked(h.bridge.refreshPackageFileChanges).mockResolvedValueOnce(failed);
+    } else {
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+        projectSnapshot({
+          graph: null,
+          errors: ["target graph failed"],
+          diagnostics: [
+            { code: "desktop_snapshot_part_failed", path: "graph", message: "target graph failed" }
+          ]
+        })
+      );
+    }
+    await act(async () => {
+      overview.resolve(restored);
+      await receipt;
+    });
+    if (order !== "repair before settle") {
+      expectScope(h, project, "canvas-main");
+      expect(h.bridge.unwatchPackageFiles).not.toHaveBeenCalledWith(oldWatch);
+      expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(oldWatch);
+      expect(h.setError).toHaveBeenLastCalledWith(
+        order === "history sync failure" ? "target sync failed" : "target graph failed"
+      );
+      await act(async () => h.result.current.session.reloadCurrentCanvas());
+    }
+    expectScope(h, project, "default");
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: "default" })
+    );
+    vi.mocked(h.bridge.redoPlanGraphCommand).mockResolvedValue({
+      ok: true,
+      affectedTasks: [],
+      diagnostics: []
+    });
+    vi.mocked(h.bridge.getProjectOverview).mockResolvedValue(project);
+    await act(async () => h.result.current.local.handleRedoGraph());
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: "canvas-main" })
+    );
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it("delivers a current disk failure without clearing the graph or taking its watch", async () => {
+    const h = await harness();
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockRejectedValueOnce(
+      new Error("active canvas failed")
+    );
+    vi.mocked(h.bridge.watchPackageFiles).mockClear();
+    await act(async () => {
+      await expect(h.result.current.session.reloadCurrentCanvas()).rejects.toThrow(
+        "active canvas failed"
+      );
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.watchPackageFiles).not.toHaveBeenCalled();
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
   });
 });
 

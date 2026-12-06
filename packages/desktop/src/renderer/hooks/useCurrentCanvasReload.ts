@@ -1,0 +1,126 @@
+import { useCallback, useRef, type RefObject } from "react";
+import type { DesktopProjectSnapshot, DesktopProjectSummary } from "@planweave-ai/runtime";
+import { bridge, desktopCanvasReference } from "../bridge";
+import type { useDesktopProject } from "./useDesktopProject";
+import { preparePersistedCanvas } from "./preparePersistedCanvas";
+
+export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
+
+type OpenPersistedCanvas = (
+  project: DesktopProjectSummary,
+  canvasId: string,
+  options: {
+    preparedSnapshot: DesktopProjectSnapshot;
+    isOwnerCurrent: () => boolean;
+    preserveError: boolean;
+    preserveNavigation: boolean;
+    recordCanvasSelection: boolean;
+    reportError: (message: string) => void;
+  }
+) => Promise<void>;
+
+export function useCurrentCanvasReload(
+  {
+    acceptEmptyProject,
+    captureProjectNavigation,
+    captureProjectSelection,
+    refreshProjectDerivedState,
+    selectedProject,
+    selectedCanvasId
+  }: ReturnType<typeof useDesktopProject>,
+  openProject: OpenPersistedCanvas,
+  pendingWrite: RefObject<PendingCanvasWrite | null>,
+  setError: (message: string) => void
+) {
+  const owner = useRef<ReturnType<typeof captureProjectSelection> | null>(null);
+  if (!owner.current?.isCurrent()) owner.current = captureProjectSelection();
+  const source = owner.current;
+  const pending = useRef<{ workspaceRoot: string; invalidated: boolean } | null>(null);
+  const invalidateCanvasReload = useCallback((workspaceRoot: string) => {
+    if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
+  }, []);
+
+  const reloadCurrentCanvas = useCallback(async () => {
+    if (!bridge || !selectedProject || !source.isCurrent()) return;
+    const navigation = captureProjectNavigation();
+    let selection = source;
+    const read = { workspaceRoot: selectedProject.workspaceRoot, invalidated: false };
+    pending.current = read;
+    const ownsReload = () => pending.current === read && navigation.isCurrent();
+    const isCurrent = () => ownsReload() && selection.isCurrent();
+    const canAdopt = () => ownsReload() && !read.invalidated;
+    try {
+      const write = pendingWrite.current;
+      if (write?.isCurrent()) {
+        try {
+          await write.result;
+        } catch (error) {
+          if (isCurrent()) throw error;
+          return;
+        }
+        if (!isCurrent()) return;
+      }
+      do {
+        read.invalidated = false;
+        try {
+          const activeId = await bridge.getActiveTaskCanvasId(selectedProject.rootPath);
+          if (!isCurrent()) return;
+          if (read.invalidated) continue;
+          if (activeId === null) {
+            acceptEmptyProject(selectedProject);
+            return;
+          }
+          if (activeId === selectedCanvasId && source.isCurrent()) {
+            await refreshProjectDerivedState({
+              includeLayout: true,
+              includePrompt: true,
+              requireGraph: true,
+              isOwnerCurrent: () => isCurrent() && !read.invalidated
+            });
+          } else {
+            const ref = desktopCanvasReference(selectedProject, activeId);
+            const snapshot = await preparePersistedCanvas(
+              bridge,
+              ref,
+              () => isCurrent() && !read.invalidated
+            );
+            if (!snapshot || !isCurrent() || read.invalidated) continue;
+            const loading = openProject(
+              { ...selectedProject, activeCanvasId: activeId },
+              activeId,
+              {
+                preparedSnapshot: snapshot,
+                isOwnerCurrent: canAdopt,
+                recordCanvasSelection: false,
+                preserveNavigation: true,
+                preserveError: true,
+                reportError: (message) => {
+                  if (isCurrent() && !read.invalidated) setError(message);
+                }
+              }
+            );
+            selection = captureProjectSelection();
+            await loading;
+          }
+        } catch (caught) {
+          if (isCurrent() && !read.invalidated) throw caught;
+        }
+      } while (isCurrent() && read.invalidated);
+    } finally {
+      if (pending.current === read) pending.current = null;
+    }
+  }, [
+    acceptEmptyProject,
+    captureProjectNavigation,
+    captureProjectSelection,
+    openProject,
+    pendingWrite,
+    source,
+    refreshProjectDerivedState,
+    selectedCanvasId,
+    selectedProject,
+    setError
+  ]);
+
+  return { invalidateCanvasReload, reloadCurrentCanvas };
+}

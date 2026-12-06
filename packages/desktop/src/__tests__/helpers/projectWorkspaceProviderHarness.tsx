@@ -10,7 +10,7 @@ import { useCollaborationReadModels } from "../../renderer/hooks/useCollaboratio
 import { cleanup } from "@testing-library/react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
-import { project, projectSnapshot } from "./desktopProjectFixtures";
+import { project, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
 import {
   ProjectWorkspaceProvider,
   useProjectWorkspace,
@@ -515,7 +515,7 @@ export function installProviderHarness() {
     });
     bridges.desktop.target.refreshPackageFileChanges = vi
       .fn()
-      .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] });
+      .mockResolvedValue(successfulFileSync);
     bridges.desktop.target.watchPackageFiles = vi.fn().mockResolvedValue(undefined);
     bridges.collaboration.target.onWorkspaceCanvasProjectionSignal = vi.fn(() => () => undefined);
     bridges.collaboration.target.closeWorkspaceCanvasSession = vi.fn().mockResolvedValue(undefined);

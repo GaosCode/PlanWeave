@@ -70,7 +70,9 @@ const isRuntimeAutoRunCurrent = () => true;
 
 function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): DesktopProjectState {
   return {
+    acceptEmptyProject: vi.fn(),
     beginProjectNavigation: () => ({ isCurrent: () => true }),
+    captureProjectNavigation: () => ({ isCurrent: () => true }),
     beginProjectRequest: currentProjectRequest,
     beginProjectSelection: () => ({ isCurrent: () => true, finishLoading: () => undefined }),
     captureProjectSelection: () => ({ isCurrent: () => true }),
@@ -162,9 +164,7 @@ describe("desktop project session hook", () => {
         isCurrent: expect.any(Function),
         finishLoading: expect.any(Function)
       }),
-      undefined,
-      undefined,
-      undefined
+      {}
     );
     expect(bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledWith({
       projectRoot: project.rootPath,
@@ -230,9 +230,7 @@ describe("desktop project session hook", () => {
         isCurrent: expect.any(Function),
         finishLoading: expect.any(Function)
       }),
-      undefined,
-      undefined,
-      undefined
+      {}
     );
     expect(bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledWith({
       projectRoot: project.rootPath,

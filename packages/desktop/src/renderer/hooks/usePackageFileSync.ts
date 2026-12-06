@@ -12,6 +12,8 @@ import {
 } from "../desktopHomeTransition";
 import { isActiveDesktopWatchEvent } from "../desktopWatchRegistration";
 
+import type { ApplyDesktopProjectSnapshotOptions } from "./useDesktopProjectSnapshot";
+
 export type PackageFileSyncCompletion = (
   result: DesktopPackageFileSyncResult,
   isCurrent: () => boolean
@@ -31,8 +33,11 @@ function errorMessage(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
 }
 
-function syncErrorMessage(result: DesktopPackageFileSyncResult): string {
-  return result.diagnostics.map((diagnostic) => diagnostic.message).join("\n");
+export function packageFileSyncErrorMessage(result: DesktopPackageFileSyncResult): string {
+  return (
+    result.diagnostics.map((diagnostic) => diagnostic.message).join("\n") ||
+    "Package file synchronization failed."
+  );
 }
 
 function watcherRefreshElapsedMs(triggeredAt: string | undefined): number | undefined {
@@ -158,7 +163,7 @@ type UsePackageFileSyncArgs = {
   onFileSyncComplete?: PackageFileSyncCompletion;
   planweaveHome?: string;
   reloadCurrentCanvas: () => Promise<void>;
-  refreshProjectDerivedState: () => Promise<void>;
+  refreshProjectDerivedState: (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
   selectedCanvasId: string | null;
   selectedProject: DesktopProjectSummary | null;
   setError: (message: string | null) => void;
@@ -189,14 +194,15 @@ export function usePackageFileSync({
   const latestTargetRef = useRef<RefreshTarget | null>(null);
   const onFileSyncCompleteRef = useRef(onFileSyncComplete);
   onFileSyncCompleteRef.current = onFileSyncComplete;
-  const targetKey = selectedProject
-    ? JSON.stringify([
-        planweaveHome,
-        selectedProject.rootPath,
-        selectedProject.workspaceRoot,
-        selectedCanvasId
-      ])
-    : null;
+  const targetKey =
+    selectedProject && selectedCanvasId !== null
+      ? JSON.stringify([
+          planweaveHome,
+          selectedProject.rootPath,
+          selectedProject.workspaceRoot,
+          selectedCanvasId
+        ])
+      : null;
   if (targetKeyRef.current !== targetKey) {
     targetKeyRef.current = targetKey;
     refreshGenerationRef.current += 1;
@@ -206,20 +212,21 @@ export function usePackageFileSync({
     activeWatcherChangedPathsRef.current = null;
     refreshInFlightRef.current = false;
   }
-  latestTargetRef.current = selectedProject
-    ? {
-        callbacks: {
-          reloadCurrentCanvas,
-          refreshProjectDerivedState,
-          setError,
-          setFileSyncDiagnostics,
-          setFileSyncResult
-        },
-        project: selectedProject,
-        canvasId: selectedCanvasId,
-        generation: refreshGenerationRef.current
-      }
-    : null;
+  latestTargetRef.current =
+    selectedProject && selectedCanvasId !== null
+      ? {
+          callbacks: {
+            reloadCurrentCanvas,
+            refreshProjectDerivedState,
+            setError,
+            setFileSyncDiagnostics,
+            setFileSyncResult
+          },
+          project: selectedProject,
+          canvasId: selectedCanvasId,
+          generation: refreshGenerationRef.current
+        }
+      : null;
 
   const isCurrentRefreshTarget = useCallback((target: RefreshTarget): boolean => {
     const latestTarget = latestTargetRef.current;
@@ -318,10 +325,10 @@ export function usePackageFileSync({
         setFileSyncDiagnostics(uiResult.diagnostics.map((diagnostic) => diagnostic.message));
         setFileSyncResult?.(uiResult);
         if (!uiResult.ok) {
-          const message = syncErrorMessage(uiResult);
+          const message = packageFileSyncErrorMessage(uiResult);
           setError(message);
           try {
-            await refreshProjectDerivedState();
+            await refreshProjectDerivedState({ requireGraph: true });
           } catch (caught) {
             if (isCurrentRefreshTarget(pending.target)) {
               setError([message, errorMessage(caught)].filter(Boolean).join("\n"));
@@ -332,7 +339,7 @@ export function usePackageFileSync({
         if (shouldReloadCanvasAfterRefresh(uiResult)) {
           await reloadCurrentCanvas();
         } else {
-          await refreshProjectDerivedState();
+          await refreshProjectDerivedState({ requireGraph: true });
         }
       } catch (caught) {
         if (isCurrentRefreshTarget(pending.target)) {

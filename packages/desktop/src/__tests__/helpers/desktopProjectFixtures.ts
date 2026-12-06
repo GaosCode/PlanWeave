@@ -2,10 +2,22 @@ import type {
   DesktopGraphDiagnostics,
   DesktopGraphDiagnosticIssue,
   DesktopLayout,
+  DesktopPackageFileSyncResult,
   DesktopProjectSnapshot,
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
 import { graph } from "./graphFixtures";
+
+export const successfulFileSync: DesktopPackageFileSyncResult = {
+  ok: true,
+  fullRefresh: false,
+  primed: false,
+  diagnostics: [],
+  dirtyPromptRefs: [],
+  affectedTasks: [],
+  refreshedPromptCount: 0,
+  refreshConcurrency: null
+};
 
 export const project: DesktopProjectSummary = {
   projectId: "P-001",

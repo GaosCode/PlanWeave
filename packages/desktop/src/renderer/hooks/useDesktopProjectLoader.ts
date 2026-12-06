@@ -9,6 +9,7 @@ import {
 } from "react";
 import type {
   DesktopGraphViewModel,
+  DesktopProjectSnapshot,
   DesktopProjectSummary,
   ValidationIssue,
   ProjectPromptPolicy
@@ -22,6 +23,8 @@ import type {
   CurrentDesktopCanvasRef,
   DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
+
+import { requireDesktopSnapshotGraph } from "./useDesktopProjectSnapshot";
 
 export type DesktopGraphRefreshOptions = {
   isOwnerCurrent?: () => boolean;
@@ -165,28 +168,51 @@ export function useDesktopProjectLoader({
       project: DesktopProjectSummary,
       requestedCanvasId?: string | null,
       existingSelection?: DesktopSelectionReceipt & { finishLoading: () => void },
-      isOperationCurrent?: () => boolean,
-      throwOnErrors = false,
-      reportError: (message: string) => void = setError
+      {
+        isOwnerCurrent,
+        throwOnErrors,
+        reportError = setError,
+        preparedSnapshot
+      }: {
+        isOwnerCurrent?: () => boolean;
+        throwOnErrors?: boolean;
+        reportError?: (message: string) => void;
+        preparedSnapshot?: DesktopProjectSnapshot;
+      } = {}
     ) => {
-      if (isOperationCurrent && !isOperationCurrent()) return;
+      if (isOwnerCurrent?.() === false) return;
+      const api = bridge;
       const canvasId = resolveProjectCanvasId(project, requestedCanvasId);
       const selection = existingSelection ?? beginProjectSelection(project, canvasId);
       if (!selection.isCurrent()) return;
-      if (!bridge) {
+      if (!api) {
         selection.finishLoading();
         return;
       }
       const canvasRef = desktopCanvasReference(project, canvasId);
       const loadRequest = beginProjectRequest(canvasRef, "load");
-      const isCurrent = () =>
-        loadRequest.isCurrent() && (!isOperationCurrent || isOperationCurrent());
+      const isCurrent = () => loadRequest.isCurrent() && isOwnerCurrent?.() !== false;
       const request = beginSnapshotRequest(canvasRef, { includeLayout: true, includePrompt: true });
+      const startPackageWatch = async () => {
+        stopPackageWatch();
+        const registration = {
+          ...beginDesktopWatchRegistration(project, canvasId),
+          isCurrent: loadRequest.isSelectionCurrent
+        };
+        packageWatch.current = registration;
+        try {
+          await api.watchPackageFiles(registration.reference);
+        } catch (caught) {
+          registration.retire();
+          if (packageWatch.current === registration) packageWatch.current = null;
+          throw caught;
+        }
+      };
       const errors: string[] = [];
       let publishSnapshotDiagnostics: (() => string[]) | null = null;
       try {
         try {
-          const snapshot = await bridge.getDesktopProjectSnapshot(canvasRef);
+          const snapshot = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
           if (!isCurrent()) return;
           if (request.isCurrent()) {
             publishSnapshotDiagnostics = applyDesktopProjectSnapshot(
@@ -194,30 +220,20 @@ export function useDesktopProjectLoader({
               request.graph.graphSequence,
               request.writeScope
             );
-            if (snapshot.graph && request.graph.isCurrent()) {
-              await refreshDesktopGraphDiagnostics(
-                canvasRef,
-                () => isCurrent() && request.graph.isCurrent()
-              );
-            }
+          }
+          if (preparedSnapshot?.graph) await startPackageWatch();
+          if (!isCurrent()) return;
+          if (snapshot.graph && request.isCurrent() && request.graph.isCurrent()) {
+            await refreshDesktopGraphDiagnostics(
+              canvasRef,
+              () => isCurrent() && request.graph.isCurrent()
+            );
           }
           if (!isCurrent()) return;
-          if (snapshot.graph) {
-            await bridge.refreshPackageFileChanges(canvasRef);
+          if (snapshot.graph && !preparedSnapshot) {
+            await api.refreshPackageFileChanges(canvasRef);
             if (!isCurrent()) return;
-            stopPackageWatch();
-            const registration = {
-              ...beginDesktopWatchRegistration(project, canvasId),
-              isCurrent: loadRequest.isSelectionCurrent
-            };
-            packageWatch.current = registration;
-            try {
-              await bridge.watchPackageFiles(registration.reference);
-            } catch (caught) {
-              registration.retire();
-              if (packageWatch.current === registration) packageWatch.current = null;
-              throw caught;
-            }
+            await startPackageWatch();
           }
         } catch (caught) {
           if (!isCurrent() || !request.isCurrent()) return;
@@ -303,7 +319,8 @@ export function useDesktopProjectLoader({
 
   const refreshGraph = useCallback(
     async ({ isOwnerCurrent, onReadStarted }: DesktopGraphRefreshOptions = {}) => {
-      if (!bridge || !selectedProject || isOwnerCurrent?.() === false) return;
+      if (!bridge || !selectedProject || selectedCanvasId === null || isOwnerCurrent?.() === false)
+        return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
       const request = beginProjectRequest(canvasRef, "graph");
       const isCurrent = () => request.isCurrent() && isOwnerCurrent?.() !== false;
@@ -331,7 +348,13 @@ export function useDesktopProjectLoader({
 
   const refreshProjectDerivedState = useCallback(
     async (options: ApplyDesktopProjectSnapshotOptions = {}) => {
-      if (!bridge || !selectedProject || options.isOwnerCurrent?.() === false) return;
+      if (
+        !bridge ||
+        !selectedProject ||
+        selectedCanvasId === null ||
+        options.isOwnerCurrent?.() === false
+      )
+        return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
       const request = beginSnapshotRequest(canvasRef, options);
       const assertCurrent = () => {
@@ -343,6 +366,7 @@ export function useDesktopProjectLoader({
       try {
         const snapshot = await bridge.getDesktopProjectSnapshot(canvasRef);
         if (!assertCurrent()) return;
+        if (options.requireGraph) requireDesktopSnapshotGraph(snapshot);
         const publishSnapshotDiagnostics = applyDesktopProjectSnapshot(
           snapshot,
           request.graph.graphSequence,
@@ -484,7 +508,10 @@ export function useDesktopProjectLoader({
       const loadRefreshedProject = async (project: DesktopProjectSummary, canvasId?: string) => {
         const selection = beginProjectSelection(project, resolveProjectCanvasId(project, canvasId));
         request = captureProjectSelection("projects");
-        await loadProject(project, canvasId, selection, isCurrent, options.throwOnErrors);
+        await loadProject(project, canvasId, selection, {
+          isOwnerCurrent: isCurrent,
+          throwOnErrors: options.throwOnErrors
+        });
       };
       setProjectRefreshing(true);
       try {
