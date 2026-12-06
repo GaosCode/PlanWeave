@@ -34,6 +34,7 @@ type AppSettingsRouteProps = {
   setActiveView: Dispatch<SetStateAction<AppView>>;
   setError?: (message: string | null) => void;
   settings: DesktopUiSettings;
+  projectPromptSaveReady: boolean;
   projectPromptMarkdown: string | null;
   projectPromptPolicy: ProjectPromptPolicy | null;
   t: ReturnType<typeof createTranslator>;
@@ -60,6 +61,7 @@ export function AppSettingsRoute({
   setActiveView,
   setError,
   settings,
+  projectPromptSaveReady,
   projectPromptMarkdown,
   projectPromptPolicy,
   t,
@@ -87,6 +89,7 @@ export function AppSettingsRoute({
         setActiveView={setActiveView}
         setError={setError}
         settings={settings}
+        projectPromptSaveReady={projectPromptSaveReady}
         projectPromptMarkdown={projectPromptMarkdown}
         projectPromptPolicy={projectPromptPolicy}
         t={t}

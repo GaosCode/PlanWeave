@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction
@@ -33,6 +34,7 @@ export type DesktopGraphRefreshOptions = {
 };
 
 type UseDesktopProjectLoaderArgs = {
+  promptPublication: MutableRefObject<number>;
   planweaveHome: string;
   beginProjectSelection: (
     project: DesktopProjectSummary,
@@ -104,6 +106,7 @@ function errorMessage(caught: unknown): string {
 }
 
 export function useDesktopProjectLoader({
+  promptPublication,
   planweaveHome,
   beginProjectSelection,
   beginSelectionIntent,
@@ -134,16 +137,34 @@ export function useDesktopProjectLoader({
   updateSettings
 }: UseDesktopProjectLoaderArgs) {
   const promptWrites = useRef({ markdown: 0, policy: 0 });
-  const packageWatch = useRef<
-    | (ReturnType<typeof beginDesktopWatchRegistration> & {
-        isCurrent: () => boolean;
-      })
-    | null
-  >(null);
+  const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
+    null
+  );
+  type PackageWatch = ReturnType<typeof beginDesktopWatchRegistration> & {
+    isCurrent: () => boolean;
+    registered: boolean;
+    fileRevision: number;
+    promptRevision: number;
+    promptNeedsConfirmation: boolean;
+    stopObserving?: () => void;
+  };
+  const packageWatch = useRef<PackageWatch | null>(null);
+  const [verifiedPromptWatch, setVerifiedPromptWatch] = useState<PackageWatch | null>(null);
+  const confirmWatchedPrompt = useCallback(
+    (watch: PackageWatch | null, markdown: string | null) => {
+      if (watch?.registered && watch === packageWatch.current && watch.isCurrent()) {
+        watch.promptNeedsConfirmation = markdown === null;
+        setVerifiedPromptWatch(markdown === null ? null : watch);
+      }
+    },
+    []
+  );
   const stopPackageWatch = useCallback(() => {
     const registration = packageWatch.current;
     if (!registration) return;
     packageWatch.current = null;
+    setVerifiedPromptWatch(null);
+    registration.stopObserving?.();
     registration.retire();
     void bridge?.unwatchPackageFiles(registration.reference).catch((caught: unknown) => {
       if (packageWatch.current === null && registration.isCurrent()) setError(errorMessage(caught));
@@ -195,22 +216,64 @@ export function useDesktopProjectLoader({
       const isCurrent = () => loadRequest.isCurrent() && isOwnerCurrent?.() !== false;
       const request = beginSnapshotRequest(canvasRef, { includeLayout: true, includePrompt: true });
       const errors: string[] = [];
-      let stopObserving: (() => void) | undefined;
-      let fileRevision = 0;
+      let watch: PackageWatch | null = null;
+      const fileRevision = () => watch?.fileRevision ?? 0;
+      let promptNeedsVerification = !preparedSnapshot;
       let publishSnapshotDiagnostics: (() => string[]) | null = null;
       const applySnapshot = (snapshot: DesktopProjectSnapshot) => {
-        const revision = fileRevision;
+        const revision = fileRevision();
         const publish = applyDesktopProjectSnapshot(
           snapshot,
           request.graph.graphSequence,
           request.writeScope
         );
-        return () => (revision === fileRevision ? publish() : []);
+        return () => (revision === fileRevision() ? publish() : []);
+      };
+      const readPrompt = async (
+        watch: PackageWatch | null,
+        current: () => boolean,
+        onError: (message: string) => void
+      ) => {
+        if (!current()) return;
+        try {
+          const markdown = await api.readProjectPrompt(project.rootPath);
+          if (current()) {
+            setProjectPromptMarkdown(markdown);
+            confirmWatchedPrompt(watch, markdown);
+          }
+        } catch (caught) {
+          if (current()) {
+            setProjectPromptMarkdown(null);
+            confirmWatchedPrompt(watch, null);
+            onError(errorMessage(caught));
+          }
+        }
+      };
+      const verifyAfterWrite = (registration: PackageWatch) => {
+        const revision = registration.promptRevision;
+        const write = latestPromptWrite.current;
+        const current = () =>
+          isCurrent() &&
+          registration.promptRevision === revision &&
+          packageWatch.current === registration &&
+          Boolean(write?.isCurrent());
+        if (write && current())
+          void write.stored.then((stored) => {
+            if (stored) return readPrompt(registration, current, reportError);
+          });
+      };
+      const refreshPrompt = async (revision: number, registration: PackageWatch | null = null) => {
+        await readPrompt(
+          registration,
+          () => isCurrent() && request.writeScope().prompt && fileRevision() === revision,
+          (message) => errors.push(message)
+        );
+        if (registration && !request.writeScope().prompt) verifyAfterWrite(registration);
       };
       const refreshDiagnostics = (revision: number) =>
         refreshDesktopGraphDiagnostics(
           canvasRef,
-          () => isCurrent() && request.graph.isCurrent() && revision === fileRevision
+          () => isCurrent() && request.graph.isCurrent() && revision === fileRevision()
         );
       try {
         try {
@@ -219,41 +282,73 @@ export function useDesktopProjectLoader({
           if (request.isCurrent()) publishSnapshotDiagnostics = applySnapshot(initial);
           if (initial.graph && canvasId !== null) {
             if (!preparedSnapshot && request.graph.isCurrent())
-              await refreshDiagnostics(fileRevision);
+              await refreshDiagnostics(fileRevision());
             if (!isCurrent()) return;
             stopPackageWatch();
-            const registration = {
+            const registration: PackageWatch = {
               ...beginDesktopWatchRegistration(project, canvasId),
+              registered: false,
+              fileRevision: 0,
+              promptRevision: 0,
+              promptNeedsConfirmation: false,
               isCurrent: loadRequest.isSelectionCurrent
             };
+            watch = registration;
             packageWatch.current = registration;
             try {
-              stopObserving = api.onPackageFileChanged((event) => {
-                if (event.registrationId === registration.reference.registrationId)
-                  fileRevision += 1;
+              registration.stopObserving = api.onPackageFileChanged((event) => {
+                if (
+                  packageWatch.current !== registration ||
+                  event.registrationId !== registration.reference.registrationId ||
+                  !registration.isCurrent()
+                )
+                  return;
+                registration.fileRevision += 1;
+                if (event.paths.includes("policy/project-prompt.md")) {
+                  registration.promptRevision += 1;
+                  registration.promptNeedsConfirmation = true;
+                  setVerifiedPromptWatch(null);
+                }
               });
               await api.watchPackageFiles(registration.reference);
+              registration.registered = true;
             } catch (caught) {
-              registration.retire();
-              if (packageWatch.current === registration) packageWatch.current = null;
+              if (packageWatch.current === registration) {
+                packageWatch.current = null;
+                registration.stopObserving?.();
+                registration.retire();
+              }
               throw caught;
             }
             const latest = await readWatchedProjectSnapshot(
               api,
               canvasRef,
               preparedSnapshot ? undefined : initial.graph.packageFingerprint,
-              () => fileRevision,
-              () => isCurrent() && request.isCurrent()
+              fileRevision,
+              () => isCurrent() && request.isCurrent(),
+              (revision) => refreshPrompt(revision, registration)
             );
             if (!isCurrent()) return;
-            if (latest && latest.revision === fileRevision && request.isCurrent()) {
+            if (latest && latest.revision === fileRevision() && request.isCurrent()) {
               if (request.graph.isCurrent()) requireDesktopSnapshotGraph(latest.snapshot);
               publishSnapshotDiagnostics = applySnapshot(latest.snapshot);
-              if (request.graph.isCurrent()) await refreshDiagnostics(fileRevision);
+              if (request.writeScope().prompt)
+                confirmWatchedPrompt(registration, latest.snapshot.projectPromptMarkdown);
+              else verifyAfterWrite(registration);
+              promptNeedsVerification = false;
+              if (request.graph.isCurrent()) await refreshDiagnostics(fileRevision());
             }
+          } else if (!preparedSnapshot) {
+            await refreshPrompt(fileRevision());
           }
         } catch (caught) {
-          if (!isCurrent() || !request.graph.isCurrent()) return;
+          if (!isCurrent()) return;
+          const uncheckedPrompt = promptNeedsVerification && request.writeScope().prompt;
+          if (!request.graph.isCurrent() && !uncheckedPrompt) return;
+          if (uncheckedPrompt) {
+            setProjectPromptMarkdown(null);
+            confirmWatchedPrompt(watch, null);
+          }
           errors.push(errorMessage(caught));
         }
         if (!isCurrent()) return;
@@ -264,7 +359,6 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
-        stopObserving?.();
         if (loadRequest.isCurrent()) selection.finishLoading();
       }
     },
@@ -273,8 +367,10 @@ export function useDesktopProjectLoader({
       beginProjectRequest,
       beginProjectSelection,
       beginSnapshotRequest,
+      confirmWatchedPrompt,
       refreshDesktopGraphDiagnostics,
       setError,
+      setProjectPromptMarkdown,
       stopPackageWatch,
       updateSettings
     ]
@@ -374,13 +470,24 @@ export function useDesktopProjectLoader({
       )
         return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
-      const request = beginSnapshotRequest(canvasRef, options);
+      const watch = packageWatch.current?.registered ? packageWatch.current : null;
+      const request = beginSnapshotRequest(
+        canvasRef,
+        options,
+        options.includePrompt || (options.requireGraph && watch?.promptNeedsConfirmation)
+      );
       const assertCurrent = () => {
         if (request.isCurrent() && options.isOwnerCurrent?.() !== false) return true;
         if (options.requireCurrentCanvas) throw new Error("project_canvas_changed_during_refresh");
         return false;
       };
       if (!assertCurrent()) return;
+      const revision = watch?.promptRevision;
+      const writeScope = () => {
+        const scope = request.writeScope();
+        return { ...scope, prompt: scope.prompt && revision === watch?.promptRevision };
+      };
+      let promptPublished = false;
       try {
         const snapshot = await bridge.getDesktopProjectSnapshot(canvasRef);
         if (!assertCurrent()) return;
@@ -388,8 +495,12 @@ export function useDesktopProjectLoader({
         const publishSnapshotDiagnostics = applyDesktopProjectSnapshot(
           snapshot,
           request.graph.graphSequence,
-          request.writeScope
+          writeScope
         );
+        if (writeScope().prompt) {
+          confirmWatchedPrompt(watch, snapshot.projectPromptMarkdown);
+          promptPublished = true;
+        }
         if (snapshot.graph && request.graph.isCurrent()) {
           await refreshDesktopGraphDiagnostics(
             canvasRef,
@@ -403,12 +514,15 @@ export function useDesktopProjectLoader({
           if (options.throwOnErrors) throw new Error(errors.join("\n"));
         }
       } catch (caught) {
+        if (!promptPublished && options.isOwnerCurrent?.() !== false && writeScope().prompt)
+          confirmWatchedPrompt(watch, null);
         if (request.isCurrent() || options.requireCurrentCanvas) throw caught;
       }
     },
     [
       applyDesktopProjectSnapshot,
       beginSnapshotRequest,
+      confirmWatchedPrompt,
       refreshDesktopGraphDiagnostics,
       selectedCanvasId,
       selectedProject,
@@ -439,7 +553,7 @@ export function useDesktopProjectLoader({
       }
       const request = beginProjectRequest(
         desktopCanvasReference(selectedProject, selectedCanvasId),
-        "prompt"
+        "promptPolicy"
       );
       if (!request.isSelectionCurrent()) return;
       const write = ++promptWrites.current.policy;
@@ -465,21 +579,37 @@ export function useDesktopProjectLoader({
       );
       if (!request.isSelectionCurrent()) return false;
       const write = ++promptWrites.current.markdown;
+      const publication = promptPublication.current;
       const current = () => request.isSelectionCurrent() && promptWrites.current.markdown === write;
       try {
-        const updated = await bridge.updateProjectPrompt(selectedProject.rootPath, markdown);
+        const result = bridge.updateProjectPrompt(selectedProject.rootPath, markdown);
+        latestPromptWrite.current = {
+          isCurrent: request.isCurrent,
+          stored: result.then(
+            () => true,
+            () => false
+          )
+        };
+        const updated = await result;
         if (!current()) return false;
-        setProjectPromptMarkdown(updated);
+        if (promptPublication.current === publication) setProjectPromptMarkdown(updated);
         return true;
       } catch (caught) {
-        if (current()) {
+        if (current() && promptPublication.current === publication) {
           setError(errorMessage(caught));
           throw caught;
         }
       }
       return false;
     },
-    [beginProjectRequest, selectedCanvasId, selectedProject, setError, setProjectPromptMarkdown]
+    [
+      beginProjectRequest,
+      promptPublication,
+      selectedCanvasId,
+      selectedProject,
+      setError,
+      setProjectPromptMarkdown
+    ]
   );
 
   const refreshProjectSummary = useCallback(
@@ -660,6 +790,9 @@ export function useDesktopProjectLoader({
   );
 
   return {
+    promptIsWatched: Boolean(
+      verifiedPromptWatch?.isCurrent() && verifiedPromptWatch === packageWatch.current
+    ),
     handleOpenProject,
     loadProject,
     refreshGraph,

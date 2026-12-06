@@ -62,7 +62,12 @@ export function useDesktopProject({
   const [runtimeDiagnostics, setRuntimeDiagnostics] = useState<ValidationIssue[]>([]);
   const [runtimeRefreshSnapshot, setRuntimeRefreshSnapshot] =
     useState<DesktopRuntimeRefreshSnapshot | null>(null);
-  const [projectPromptMarkdown, setProjectPromptMarkdown] = useState<string | null>(null);
+  const [projectPromptMarkdown, setPromptMarkdown] = useState<string | null>(null);
+  const promptPublication = useRef(0);
+  const setProjectPromptMarkdown = useCallback((value: string | null) => {
+    promptPublication.current += 1;
+    setPromptMarkdown(value);
+  }, []);
   const [projectPromptPolicy, setProjectPromptPolicy] = useState<ProjectPromptPolicy | null>(null);
   const [pendingImportRecoveries, setPendingImportRecoveries] = useState<
     PendingImportTransaction[]
@@ -190,6 +195,7 @@ export function useDesktopProject({
   }, [clearProjectState, planweaveHome, selectCanvas]);
 
   const {
+    promptIsWatched,
     handleOpenProject,
     loadProject,
     refreshGraph,
@@ -202,6 +208,7 @@ export function useDesktopProject({
     updateProjectPromptPolicy
   } = useDesktopProjectLoader({
     planweaveHome,
+    promptPublication,
     beginProjectSelection,
     beginSelectionIntent,
     captureProjectSelection,
@@ -304,6 +311,9 @@ export function useDesktopProject({
     projectLoading,
     projects,
     projectDiagnostics,
+    projectPromptSaveReady: Boolean(
+      promptIsWatched && graph && !projectLoading && projectPromptMarkdown !== null
+    ),
     projectPromptMarkdown,
     projectPromptPolicy,
     projectRefreshing,

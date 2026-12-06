@@ -6,7 +6,8 @@ export async function readWatchedProjectSnapshot(
   ref: DesktopCanvasReference,
   observedPackageFingerprint: string | undefined,
   currentRevision: () => number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  refreshPrompt: (revision: number) => Promise<void>
 ) {
   while (isCurrent()) {
     const revision = currentRevision();
@@ -25,8 +26,11 @@ export async function readWatchedProjectSnapshot(
         !synced.dirtyPromptRefs.length &&
         !synced.affectedTasks.length &&
         !synced.diagnostics.length
-      )
-        return;
+      ) {
+        await refreshPrompt(revision);
+        if (revision === currentRevision()) return;
+        continue;
+      }
       const latest = await api.getDesktopProjectSnapshot(ref);
       if (isCurrent() && revision === currentRevision()) return { snapshot: latest, revision };
     } catch (caught) {

@@ -643,6 +643,7 @@ describe("canvas map rename save results", () => {
   it("finishes map and session data after an escaped saved editor is replaced", async () => {
     if (!bridgeMock.api) throw new Error("Expected map session bridge");
     const api = bridgeMock.api;
+    vi.mocked(api.readProjectPrompt).mockResolvedValue("# Current map prompt");
     const actual = await vi.importActual<typeof import("../renderer/hooks/useCanvasMap")>(
       "../renderer/hooks/useCanvasMap"
     );

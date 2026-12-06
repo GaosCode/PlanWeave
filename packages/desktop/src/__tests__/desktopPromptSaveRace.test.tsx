@@ -20,11 +20,25 @@ async function harness() {
       disconnect() {}
     }
   );
+  const promptFiles = new Map<string, string>();
+  const listeners = new Set<Parameters<DesktopBridgeApi["onPackageFileChanged"]>[0]>();
   const bridge = createDesktopBridgeMock({
+    onPackageFileChanged: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    readProjectPrompt: vi.fn<DesktopBridgeApi["readProjectPrompt"]>(
+      async (root) => promptFiles.get(root) ?? `base-${root}`
+    ),
     listProjects: vi.fn().mockResolvedValue([]),
     readGlobalPrompt: vi.fn().mockResolvedValue("global-base"),
     updateGlobalPrompt: vi.fn<DesktopBridgeApi["updateGlobalPrompt"]>(async (text) => text),
-    updateProjectPrompt: vi.fn<DesktopBridgeApi["updateProjectPrompt"]>(async (_, text) => text),
+    updateProjectPrompt: vi.fn<DesktopBridgeApi["updateProjectPrompt"]>(async (root, text) => {
+      promptFiles.set(root, text);
+      return text;
+    }),
     updateProjectPromptPolicy: vi.fn<DesktopBridgeApi["updateProjectPromptPolicy"]>(
       async (_, patch) => ({ includeGlobalPrompt: patch.includeGlobalPrompt !== false })
     ),
@@ -75,6 +89,7 @@ async function harness() {
         updateSettingsAndWait={async () => undefined}
         globalPromptMarkdown={global.globalPromptMarkdown}
         updateGlobalPrompt={global.updateGlobalPrompt}
+        projectPromptSaveReady={local.projectPromptSaveReady}
         projectPromptMarkdown={local.projectPromptMarkdown}
         projectPromptPolicy={local.projectPromptPolicy}
         updateProjectPrompt={local.updateProjectPrompt}
@@ -92,6 +107,18 @@ async function harness() {
     bridge,
     view,
     setError,
+    notifyFileChange(
+      registration: Parameters<DesktopBridgeApi["watchPackageFiles"]>[0],
+      path: string
+    ) {
+      for (const listener of listeners)
+        listener({
+          ...registration,
+          canvasId: registration.canvasId ?? null,
+          paths: [path],
+          triggeredAt: new Date().toISOString()
+        });
+    },
     get current() {
       return current;
     },
@@ -117,6 +144,387 @@ function textbox(kind: "Global" | "Project") {
 function save(kind: "Global" | "Project") {
   fireEvent.click(screen.getByRole("button", { name: `Save ${kind} Prompt` }));
 }
+
+it.each([
+  ["resolve", "clean", "new file body"],
+  ["reject", "clean", "new file body"],
+  ["resolve", "submitted", "new file body"],
+  ["reject", "submitted", "submitted draft"],
+  ["resolve", "edited again", "next draft"]
+] as const)("handles an old %s for a %s form after a newer file value is published", async (outcome, form, expected) => {
+  const h = await harness();
+  const pending = deferred<string>();
+  vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
+  const submitted = form === "clean" ? `base-${project.rootPath}` : "submitted draft";
+  if (form !== "clean") fireEvent.change(textbox("Project"), { target: { value: submitted } });
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, submitted);
+  if (form === "edited again")
+    fireEvent.change(textbox("Project"), { target: { value: "next draft" } });
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+    projectSnapshot({ projectPromptMarkdown: "new file body" })
+  );
+  await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+  expect(h.current.projectPromptMarkdown).toBe("new file body");
+  await act(async () => {
+    if (outcome === "resolve") pending.resolve(submitted);
+    else pending.reject(new Error("old receipt failed"));
+  });
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(h.current.projectPromptMarkdown).toBe("new file body");
+  expect(textbox("Project")).toHaveValue(expected);
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
+});
+
+it.each([
+  "resolve",
+  "reject"
+] as const)("handles a current save %s while a subsequent file read has only started", async (outcome) => {
+  const h = await harness();
+  const receipt = deferred<string>();
+  const read = deferred<ReturnType<typeof projectSnapshot>>();
+  vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(receipt.promise);
+  fireEvent.change(textbox("Project"), { target: { value: "manual draft" } });
+  save("Project");
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(read.promise);
+  let refresh!: Promise<void>;
+  act(() => {
+    refresh = h.current.refreshProjectDerivedState({ includePrompt: true });
+  });
+  await act(async () => {
+    if (outcome === "resolve") receipt.resolve("manual draft");
+    else receipt.reject(new Error("current save failed"));
+  });
+  if (outcome === "resolve") expect(h.current.projectPromptMarkdown).toBe("manual draft");
+  else expect(h.setError).toHaveBeenCalledWith("current save failed");
+  await act(async () => {
+    read.resolve(projectSnapshot({ projectPromptMarkdown: "latest file authority" }));
+    await refresh;
+  });
+  expect(textbox("Project")).toHaveValue(
+    outcome === "resolve" ? "latest file authority" : "manual draft"
+  );
+});
+
+it("only saves an intentional edit to the independently read prompt when the target graph cannot load", async () => {
+  const h = await harness();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+    projectSnapshot({
+      graph: null,
+      layout: null,
+      projectPromptMarkdown: "partial snapshot body",
+      errors: ["invalid manifest"],
+      diagnostics: [
+        { code: "desktop_snapshot_part_failed", path: "graph", message: "invalid manifest" }
+      ]
+    })
+  );
+  vi.mocked(h.bridge.readProjectPrompt).mockResolvedValueOnce("file after partial snapshot");
+  vi.mocked(h.bridge.refreshPackageFileChanges).mockClear();
+  vi.mocked(h.bridge.watchPackageFiles).mockClear();
+  await act(async () => h.current.loadProject(project, "returned"));
+  expect(h.current.graph).toBeNull();
+  expect(h.bridge.watchPackageFiles).not.toHaveBeenCalled();
+  expect(h.bridge.refreshPackageFileChanges).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledWith("invalid manifest");
+  expect(textbox("Project")).toHaveValue("file after partial snapshot");
+  const button = screen.getByRole("button", { name: "Save Project Prompt" });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  fireEvent.change(textbox("Project"), { target: { value: "handwritten repair" } });
+  expect(button).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "handwritten repair");
+});
+
+it("protects a pristine save while the authoritative prompt is pending and after its read fails", async () => {
+  const h = await harness();
+  const pending = deferred<string>();
+  const read = vi
+    .mocked(h.bridge.readProjectPrompt)
+    .mockClear()
+    .mockReturnValueOnce(pending.promise);
+  const saveButton = screen.getByRole("button", { name: "Save Project Prompt" });
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(project, "returned");
+  });
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(saveButton).toBeDisabled();
+  fireEvent.click(saveButton);
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  await act(async () => {
+    pending.reject(new Error("cannot read project prompt"));
+    await loading;
+  });
+  expect(h.setError).toHaveBeenCalledWith("cannot read project prompt");
+  expect(saveButton).toBeDisabled();
+  fireEvent.change(textbox("Project"), { target: { value: "manually verified repair" } });
+  expect(saveButton).toBeEnabled();
+  save("Project");
+  await waitFor(() =>
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
+      project.rootPath,
+      "manually verified repair"
+    )
+  );
+});
+
+it.each([
+  "registration",
+  "sync",
+  "prompt verification"
+] as const)("only restores pristine saving after a healthy watcher confirms the file following %s failure", async (stage) => {
+  const h = await harness();
+  if (stage === "registration")
+    vi.mocked(h.bridge.watchPackageFiles).mockRejectedValueOnce(new Error(stage));
+  else if (stage === "sync")
+    vi.mocked(h.bridge.refreshPackageFileChanges).mockRejectedValueOnce(new Error(stage));
+  else vi.mocked(h.bridge.readProjectPrompt).mockRejectedValueOnce(new Error(stage));
+  await act(async () => h.current.loadProject(project, "returned"));
+  expect(h.setError).toHaveBeenCalledWith(stage);
+  expect(h.current.graph).not.toBeNull();
+  const button = screen.getByRole("button", { name: "Save Project Prompt" });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  fireEvent.change(textbox("Project"), { target: { value: "manual repair" } });
+  vi.mocked(h.bridge.updateProjectPrompt).mockRejectedValueOnce(new Error("save failed"));
+  await act(async () => save("Project"));
+  expect(h.setError).toHaveBeenCalledWith("save failed");
+  expect(button).toBeEnabled();
+  await act(async () => save("Project"));
+  expect(h.current.projectPromptMarkdown).toBe("manual repair");
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(2);
+  const registration = deferred<void>();
+  vi.mocked(h.bridge.watchPackageFiles).mockReturnValueOnce(registration.promise);
+  vi.mocked(h.bridge.readProjectPrompt).mockResolvedValueOnce("new disk body");
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(project, "returned");
+  });
+  await waitFor(() => expect(h.bridge.watchPackageFiles).toHaveBeenCalledTimes(3));
+  expect(button).toBeDisabled();
+  await act(async () => {
+    registration.resolve();
+    await loading;
+  });
+  expect(textbox("Project")).toHaveValue("new disk body");
+  expect(button).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, "new disk body");
+});
+
+it.each([
+  "before",
+  "after",
+  "task file before receipt",
+  "task file during confirmation",
+  "project file during confirmation"
+] as const)("verifies disk after registration across %s", async (order) => {
+  const h = await harness();
+  const registration = deferred<void>();
+  const receipt = deferred<string>();
+  vi.mocked(h.bridge.watchPackageFiles).mockClear().mockReturnValueOnce(registration.promise);
+  vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(receipt.promise);
+  const read = vi
+    .mocked(h.bridge.readProjectPrompt)
+    .mockClear()
+    .mockResolvedValue("external edit after commit");
+  const checking = deferred<string>();
+  if (order.endsWith("during confirmation")) read.mockReturnValueOnce(checking.promise);
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(project, "returned");
+  });
+  await waitFor(() => expect(h.bridge.watchPackageFiles).toHaveBeenCalledOnce());
+  fireEvent.change(textbox("Project"), { target: { value: "manual before watch" } });
+  save("Project");
+  const button = screen.getByRole("button", { name: "Save Project Prompt" });
+  if (order === "before") await act(async () => receipt.resolve("manual before watch"));
+  expect(button).toBeDisabled();
+  await act(async () => {
+    registration.resolve();
+    await loading;
+  });
+  const notifyTaskChange = async () => {
+    const currentWatch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall![0];
+    act(() => h.notifyFileChange(currentWatch, "package/nodes/T-001/prompt.md"));
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+      projectSnapshot({ projectPromptMarkdown: "external edit after commit" })
+    );
+    await act(async () => h.current.refreshProjectDerivedState({ requireGraph: true }));
+  };
+  if (order === "task file before receipt") await notifyTaskChange();
+  if (order !== "before") {
+    expect(button).toBeDisabled();
+    await act(async () => receipt.resolve("manual before watch"));
+  }
+  let expected = "external edit after commit";
+  if (order.endsWith("during confirmation")) {
+    expect(read).toHaveBeenCalledOnce();
+    if (order === "task file during confirmation") await notifyTaskChange();
+    else {
+      const currentWatch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall![0];
+      act(() => h.notifyFileChange(currentWatch, "policy/project-prompt.md"));
+    }
+    await act(async () => checking.resolve(expected));
+    if (order === "project file during confirmation") {
+      expect(button).toBeDisabled();
+      expect(h.current.projectPromptMarkdown).not.toBe(expected);
+      expected = "newer project file";
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+        projectSnapshot({ projectPromptMarkdown: expected })
+      );
+      await act(async () => h.current.refreshProjectDerivedState({ requireGraph: true }));
+    }
+  }
+  await waitFor(() => expect(textbox("Project")).toHaveValue(expected));
+  expect(button).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
+});
+
+it("protects a notified change until a later file read verifies the same live watch", async () => {
+  const h = await harness();
+  const registration = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall![0];
+  const pending = deferred<ReturnType<typeof projectSnapshot>>();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(pending.promise);
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.refreshProjectDerivedState({ includePrompt: true });
+  });
+  const button = screen.getByRole("button", { name: "Save Project Prompt" });
+  act(() => h.notifyFileChange(registration, "policy/project-prompt.md"));
+  expect(button).toBeDisabled();
+  await act(async () => {
+    pending.resolve(projectSnapshot({ projectPromptMarkdown: "read before change" }));
+    await loading;
+  });
+  expect(button).toBeDisabled();
+  expect(textbox("Project")).not.toHaveValue("read before change");
+  fireEvent.change(textbox("Project"), { target: { value: "manual repair" } });
+  await act(async () => save("Project"));
+  expect(button).toBeDisabled();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+    projectSnapshot({ projectPromptMarkdown: "current file" })
+  );
+  await act(async () => h.current.refreshProjectDerivedState({ requireGraph: true }));
+  expect(button).toBeEnabled();
+  expect(textbox("Project")).toHaveValue("current file");
+  await act(async () => h.current.loadProject({ ...project, rootPath: "/other" }));
+  act(() => h.notifyFileChange(registration, "policy/project-prompt.md"));
+  expect(button).toBeEnabled();
+  expect(textbox("Project")).toHaveValue("base-/other");
+});
+
+it("keeps the markdown verification alive while saving the independent project policy", async () => {
+  const h = await harness();
+  const pending = deferred<string>();
+  const read = vi
+    .mocked(h.bridge.readProjectPrompt)
+    .mockClear()
+    .mockReturnValueOnce(pending.promise);
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(project, "returned");
+  });
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await act(async () => h.current.updateProjectPromptPolicy({ includeGlobalPrompt: false }));
+  await act(async () => {
+    pending.resolve("external edit");
+    await loading;
+  });
+  expect(h.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: false });
+  expect(textbox("Project")).toHaveValue("external edit");
+  save("Project");
+  await waitFor(() =>
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "external edit")
+  );
+});
+
+it.each([
+  "pristine",
+  "edited"
+])("saves the correct %s draft after a single edit before watch registration", async (draft) => {
+  const h = await harness();
+  const release = deferred<void>();
+  const watch = vi.mocked(h.bridge.watchPackageFiles);
+  watch.mockClear().mockReturnValueOnce(release.promise);
+  const snapshot = vi.mocked(h.bridge.getDesktopProjectSnapshot);
+  snapshot.mockClear();
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(project, "returned");
+  });
+  await waitFor(() => expect(watch).toHaveBeenCalledOnce());
+  expect(textbox("Project")).toHaveValue(`base-${project.rootPath}`);
+  if (draft === "edited")
+    fireEvent.change(textbox("Project"), { target: { value: "manual draft" } });
+  vi.mocked(h.bridge.readProjectPrompt).mockResolvedValue("external edit");
+  await act(async () => {
+    release.resolve();
+    await loading;
+  });
+  expect(h.current.projectPromptMarkdown).toBe("external edit");
+  expect(snapshot).toHaveBeenCalledOnce();
+  const expected = draft === "edited" ? "manual draft" : "external edit";
+  expect(textbox("Project")).toHaveValue(expected);
+  save("Project");
+  await waitFor(() =>
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, expected)
+  );
+});
+
+it.each([
+  "switch",
+  "save",
+  "newer read"
+])("keeps the current prompt owner after a %s supersedes a delayed prompt read", async (route) => {
+  const h = await harness();
+  for (const outcome of ["resolve", "reject"]) {
+    const pending = deferred<string>();
+    const read = vi.mocked(h.bridge.readProjectPrompt);
+    read.mockClear().mockReturnValueOnce(pending.promise);
+    let loading!: Promise<void>;
+    act(() => {
+      loading = h.current.loadProject(project, "returned");
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    let expected: string;
+    if (route === "switch") {
+      const other = { ...project, rootPath: "/other", workspaceRoot: "/other-home" };
+      await act(async () => h.current.loadProject(other));
+      expected = "base-/other";
+    } else if (route === "save") {
+      expected = "intentional draft";
+      fireEvent.change(textbox("Project"), { target: { value: expected } });
+      save("Project");
+      await waitFor(() => expect(h.current.projectPromptMarkdown).toBe(expected));
+    } else {
+      expected = "newer file event";
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+        projectSnapshot({ projectPromptMarkdown: expected })
+      );
+      await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+    }
+    h.setError.mockClear();
+    const latestRegistration = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
+    await act(async () => {
+      if (outcome === "resolve") pending.resolve("stale body");
+      else pending.reject(new Error("stale prompt read failed"));
+      await loading;
+    });
+    expect(h.current.projectPromptMarkdown).toBe(expected);
+    expect(textbox("Project")).toHaveValue(expected);
+    expect(h.setError).not.toHaveBeenCalled();
+    expect(vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0]).toEqual(latestRegistration);
+  }
+});
 
 it.each([
   "Global",
@@ -376,6 +784,7 @@ it.each([
       projectPromptPolicy: { includeGlobalPrompt: true }
     })
   );
+  vi.mocked(h.bridge.readProjectPrompt).mockResolvedValueOnce("new-home-project");
   await h.selectProjectInHome("home-b");
   expect(h.current.projectPromptMarkdown).toBe("new-home-project");
   await act(async () => {
@@ -455,6 +864,7 @@ it.each([
       projectPromptPolicy: { includeGlobalPrompt: true }
     })
   );
+  vi.mocked(h.bridge.readProjectPrompt).mockResolvedValueOnce("home-B-base");
   await h.selectProjectInHome("home-b");
   expect(textbox("Project")).toHaveValue("home-B-base");
   const next = pendingWrite(h, "Project");

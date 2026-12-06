@@ -46,6 +46,7 @@ type SettingsViewProps = {
   setActiveView: Dispatch<SetStateAction<AppView>>;
   setError?: (message: string | null) => void;
   settings: DesktopUiSettings;
+  projectPromptSaveReady?: boolean;
   projectPromptMarkdown?: string | null;
   projectPromptPolicy?: ProjectPromptPolicy | null;
   t: ReturnType<typeof createTranslator>;
@@ -68,6 +69,7 @@ export function SettingsView({
   setActiveView,
   setError = () => undefined,
   settings,
+  projectPromptSaveReady,
   projectPromptMarkdown,
   projectPromptPolicy,
   t,
@@ -153,7 +155,9 @@ export function SettingsView({
                 projectPromptDraft={projectDraft.draft}
                 projectPromptPolicy={projectPromptPolicy}
                 projectPromptPolicyAvailable={projectPromptPolicyAvailable}
-                projectPromptSaving={projectDraft.saving}
+                projectPromptSaveDisabled={
+                  projectDraft.saving || (!projectDraft.dirty && !projectPromptSaveReady)
+                }
                 projectSelectorAvailable={projectSelectorAvailable}
                 projects={projects}
                 refreshRuntimeTools={refreshRuntimeTools}

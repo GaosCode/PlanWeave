@@ -24,6 +24,7 @@ export function sidebarCanvasRenameScenarios({
   onError: ReturnType<typeof vi.fn>;
 }) {
   const begin = async () => {
+    vi.mocked(api().readProjectPrompt).mockResolvedValue("# Renamed canvas prompt");
     const view = render(<RenameSidebar onError={onError} />);
     const output = screen.getByTestId("rename-project-state");
     await waitFor(() => expect(output).toHaveTextContent('"graph":"Demo project"'));

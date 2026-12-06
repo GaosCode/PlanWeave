@@ -272,6 +272,36 @@ describe("renderer watch registration lifecycle", () => {
     expect(h.setError).not.toHaveBeenCalledWith("obsolete read");
   });
 
+  it.each([
+    "success",
+    "failure"
+  ])("ignores a prompt %s after the current registration has received a newer event", async (outcome) => {
+    const h = await setup();
+    const oldPrompt = deferred<string>();
+    const pendingSync = deferred<typeof syncResult>();
+    const read = vi.mocked(h.api.readProjectPrompt);
+    read.mockClear().mockReturnValueOnce(oldPrompt.promise);
+    const snapshot = vi.mocked(h.api.getDesktopProjectSnapshot);
+    snapshot.mockResolvedValue(projectSnapshot({ projectPromptMarkdown: "first" }));
+    const loading = h.result.current.loadProject(projectA, "default");
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const owner = h.registration("package");
+    vi.mocked(h.api.refreshPackageFileChanges).mockReturnValueOnce(pendingSync.promise);
+    snapshot.mockResolvedValue(projectSnapshot({ projectPromptMarkdown: "newer" }));
+    await act(async () => h.emit("package", owner));
+    h.setError.mockClear();
+    await act(async () => {
+      if (outcome === "success") oldPrompt.resolve("older");
+      else oldPrompt.reject(new Error("old read rejected"));
+      await loading;
+    });
+    expect(h.result.current.projectPromptMarkdown).toBe("newer");
+    expect(h.setError).not.toHaveBeenCalled();
+    await act(async () => pendingSync.resolve(syncResult));
+    expect(h.result.current.projectPromptMarkdown).toBe("newer");
+    expect(h.registration("package")).toEqual(owner);
+  });
+
   it("lets a new workspace refresh complete while the old workspace's request remains pending", async () => {
     const h = await setup();
     const pending = deferred<typeof syncResult>();

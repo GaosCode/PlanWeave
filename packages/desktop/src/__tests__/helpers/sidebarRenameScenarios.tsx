@@ -76,6 +76,9 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     listeners = new Set();
     onError.mockReset();
     api = createDesktopBridgeMock({
+      readProjectPrompt: vi.fn(async (root) =>
+        root === secondProject.rootPath ? "# Current B prompt" : ""
+      ),
       listProjects: vi.fn(async () => database),
       onPackageFileChanged: (listener) => {
         listeners.add(listener);
@@ -109,6 +112,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       rootPath: "/tmp/sidebar-rename-test/projects/P-001",
       workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001"
     };
+    vi.mocked(api.readProjectPrompt).mockResolvedValue("# Renamed prompt");
     database[0] = managed;
     render(<RenameSidebar onError={onError} initialSelection={managed} />);
     const output = screen.getByTestId("rename-project-state");

@@ -54,5 +54,5 @@ export function usePromptDraft(
       if (current()) setSaving(false);
     }
   }, [draft, selection, setError, update]);
-  return { draft, edit, save, saving };
+  return { draft, dirty, edit, save, saving };
 }

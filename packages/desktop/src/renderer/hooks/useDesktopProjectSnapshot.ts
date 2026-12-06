@@ -36,7 +36,13 @@ export type CurrentDesktopCanvasRef = {
 
 export type DesktopSelectionReceipt = { isCurrent: () => boolean };
 
-type SnapshotWriteScope = { graph: boolean; derived: boolean; layout: boolean; prompt: boolean };
+type SnapshotWriteScope = {
+  graph: boolean;
+  derived: boolean;
+  layout: boolean;
+  prompt: boolean;
+  promptPolicy: boolean;
+};
 
 function snapshotDiagnosticDomain(diagnostic: ValidationIssue): keyof SnapshotWriteScope {
   if (diagnostic.code !== "desktop_snapshot_part_failed") return "derived";
@@ -46,8 +52,9 @@ function snapshotDiagnosticDomain(diagnostic: ValidationIssue): keyof SnapshotWr
     case "layout":
       return "layout";
     case "projectPromptMarkdown":
-    case "projectPromptPolicy":
       return "prompt";
+    case "projectPromptPolicy":
+      return "promptPolicy";
     case "todoGroups":
     case "executionPlan":
     case "statistics":
@@ -113,6 +120,7 @@ export function useDesktopProjectSnapshot({
     derived: 0,
     layout: 0,
     prompt: 0,
+    promptPolicy: 0,
     runtime: 0,
     autoRun: 0,
     diagnostics: 0,
@@ -189,6 +197,7 @@ export function useDesktopProjectSnapshot({
         | "derived"
         | "layout"
         | "prompt"
+        | "promptPolicy"
         | "runtime"
         | "diagnostics"
         | "autoRun"
@@ -228,24 +237,30 @@ export function useDesktopProjectSnapshot({
   const beginSnapshotRequest = useCallback(
     (
       canvas: { projectRoot: string; canvasId?: string | null },
-      options: ApplyDesktopProjectSnapshotOptions
+      options: ApplyDesktopProjectSnapshotOptions,
+      includePromptMarkdown = options.includePrompt
     ) => {
       const graph = beginProjectRequest(canvas, "graph");
       const derived = beginProjectRequest(canvas, "derived");
       const layout = options.includeLayout ? beginProjectRequest(canvas, "layout") : null;
-      const prompt = options.includePrompt ? beginProjectRequest(canvas, "prompt") : null;
+      const prompt = includePromptMarkdown ? beginProjectRequest(canvas, "prompt") : null;
+      const promptPolicy = options.includePrompt
+        ? beginProjectRequest(canvas, "promptPolicy")
+        : null;
       return {
         graph,
         isCurrent: () =>
           graph.isCurrent() ||
           derived.isCurrent() ||
           Boolean(layout?.isCurrent()) ||
-          Boolean(prompt?.isCurrent()),
+          Boolean(prompt?.isCurrent()) ||
+          Boolean(promptPolicy?.isCurrent()),
         writeScope: () => ({
           graph: graph.isCurrent(),
           derived: derived.isCurrent(),
           layout: Boolean(layout?.isCurrent()),
-          prompt: Boolean(prompt?.isCurrent())
+          prompt: Boolean(prompt?.isCurrent()),
+          promptPolicy: Boolean(promptPolicy?.isCurrent())
         })
       };
     },
@@ -307,10 +322,8 @@ export function useDesktopProjectSnapshot({
       getScope: () => SnapshotWriteScope
     ) => {
       const scope = getScope();
-      if (scope.prompt) {
-        setProjectPromptMarkdown(snapshot.projectPromptMarkdown);
-        setProjectPromptPolicy(snapshot.projectPromptPolicy);
-      }
+      if (scope.prompt) setProjectPromptMarkdown(snapshot.projectPromptMarkdown);
+      if (scope.promptPolicy) setProjectPromptPolicy(snapshot.projectPromptPolicy);
       if (scope.graph) {
         applyDesktopGraph(snapshot.graph, graphReadSequence);
       }

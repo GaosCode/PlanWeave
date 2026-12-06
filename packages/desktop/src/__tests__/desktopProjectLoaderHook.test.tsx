@@ -155,6 +155,7 @@ describe("desktop project loader hook", () => {
     });
     const activeDiagnostics = [{ code: "current", message: "Current graph diagnostic" }];
     const bridge = createDesktopBridgeMock({
+      readProjectPrompt: vi.fn().mockResolvedValue("Loaded prompt"),
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot: vi
         .fn()
@@ -573,6 +574,7 @@ describe("desktop project loader hook", () => {
       })
     );
     const bridge = createDesktopBridgeMock({
+      readProjectPrompt: vi.fn().mockResolvedValue("Initial prompt"),
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot,
       watchPackageFiles: vi.fn().mockResolvedValue(undefined),
@@ -876,6 +878,7 @@ describe("desktop project loader hook", () => {
 
   it("keeps project prompt state when the active canvas graph fails to load", async () => {
     const bridge = createDesktopBridgeMock({
+      readProjectPrompt: vi.fn().mockResolvedValue("# Project Prompt\n"),
       listProjects: vi.fn().mockResolvedValue([project]),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(
         projectSnapshot({

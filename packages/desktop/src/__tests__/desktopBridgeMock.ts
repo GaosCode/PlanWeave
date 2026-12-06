@@ -6,6 +6,7 @@ export function createDesktopBridgeMock(
   overrides: Partial<DesktopBridgeApi> = {}
 ): DesktopBridgeApi {
   const defaults: Partial<DesktopBridgeApi> = {
+    readProjectPrompt: vi.fn().mockResolvedValue(""),
     refreshPackageFileChanges: vi.fn().mockResolvedValue(successfulFileSync),
     detectAgentTools: vi.fn().mockResolvedValue([]),
     detectRuntimeTools: vi.fn().mockResolvedValue({ tmux: { available: false, command: "tmux" } }),

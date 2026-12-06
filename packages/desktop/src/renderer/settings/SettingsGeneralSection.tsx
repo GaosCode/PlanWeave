@@ -46,7 +46,7 @@ type SettingsGeneralSectionProps = {
   projectPromptDraft: string;
   projectPromptPolicy: ProjectPromptPolicy | null | undefined;
   projectPromptPolicyAvailable: boolean;
-  projectPromptSaving: boolean;
+  projectPromptSaveDisabled: boolean;
   projectSelectorAvailable: boolean;
   projects: SettingsProjectOption[];
   refreshRuntimeTools: () => Promise<void>;
@@ -101,7 +101,7 @@ export function SettingsGeneralSection({
   projectPromptDraft,
   projectPromptPolicy,
   projectPromptPolicyAvailable,
-  projectPromptSaving,
+  projectPromptSaveDisabled,
   projectSelectorAvailable,
   projects,
   refreshRuntimeTools,
@@ -414,7 +414,7 @@ export function SettingsGeneralSection({
             <Button
               size="sm"
               variant="outline"
-              disabled={!projectPromptAvailable || projectPromptSaving}
+              disabled={!projectPromptAvailable || projectPromptSaveDisabled}
               onClick={onProjectPromptSave}
             >
               {t("saveProjectPrompt")}
