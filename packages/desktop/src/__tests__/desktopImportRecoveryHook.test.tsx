@@ -38,9 +38,6 @@ describe("desktop import recovery hook", () => {
       getDesktopProjectSnapshot: vi
         .fn()
         .mockResolvedValue(projectSnapshot({ pendingImportRecoveries })),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -75,9 +72,6 @@ describe("desktop import recovery hook", () => {
       listProjects: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([project]),
       getDesktopProjectSnapshot,
       rollbackPendingImportRecovery,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -129,9 +123,6 @@ describe("desktop import recovery hook", () => {
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot,
       rollbackPendingImportRecovery,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -189,9 +180,6 @@ describe("desktop import recovery hook", () => {
       listProjects: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([project]),
       getDesktopProjectSnapshot,
       rollbackPendingImportRecovery,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -286,9 +274,6 @@ describe("desktop import recovery hook", () => {
         listProjects: vi.fn(listProjects),
         getDesktopProjectSnapshot: vi.fn(getDesktopProjectSnapshot),
         rollbackPendingImportRecovery: vi.fn(rollbackRecovery),
-        refreshPackageFileChanges: vi
-          .fn()
-          .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
         watchPackageFiles: vi.fn().mockResolvedValue(undefined),
         watchRuntimeState: vi.fn().mockResolvedValue(undefined)
       });
@@ -371,9 +356,6 @@ describe("desktop import recovery hook", () => {
           projectSnapshot({ pendingImportRecoveries: activePending })
         ),
       rollbackPendingImportRecovery: vi.fn().mockReturnValue(rollback.promise),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", api);
@@ -443,9 +425,6 @@ describe("desktop import recovery hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);

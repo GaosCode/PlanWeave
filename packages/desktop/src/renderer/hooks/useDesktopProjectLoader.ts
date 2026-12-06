@@ -24,6 +24,7 @@ import type {
   DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
 
+import { readWatchedProjectSnapshot } from "./readWatchedProjectSnapshot";
 import { requireDesktopSnapshotGraph } from "./useDesktopProjectSnapshot";
 
 export type DesktopGraphRefreshOptions = {
@@ -193,50 +194,66 @@ export function useDesktopProjectLoader({
       const loadRequest = beginProjectRequest(canvasRef, "load");
       const isCurrent = () => loadRequest.isCurrent() && isOwnerCurrent?.() !== false;
       const request = beginSnapshotRequest(canvasRef, { includeLayout: true, includePrompt: true });
-      const startPackageWatch = async () => {
-        stopPackageWatch();
-        const registration = {
-          ...beginDesktopWatchRegistration(project, canvasId),
-          isCurrent: loadRequest.isSelectionCurrent
-        };
-        packageWatch.current = registration;
-        try {
-          await api.watchPackageFiles(registration.reference);
-        } catch (caught) {
-          registration.retire();
-          if (packageWatch.current === registration) packageWatch.current = null;
-          throw caught;
-        }
-      };
       const errors: string[] = [];
+      let stopObserving: (() => void) | undefined;
+      let fileRevision = 0;
       let publishSnapshotDiagnostics: (() => string[]) | null = null;
+      const applySnapshot = (snapshot: DesktopProjectSnapshot) => {
+        const revision = fileRevision;
+        const publish = applyDesktopProjectSnapshot(
+          snapshot,
+          request.graph.graphSequence,
+          request.writeScope
+        );
+        return () => (revision === fileRevision ? publish() : []);
+      };
+      const refreshDiagnostics = (revision: number) =>
+        refreshDesktopGraphDiagnostics(
+          canvasRef,
+          () => isCurrent() && request.graph.isCurrent() && revision === fileRevision
+        );
       try {
         try {
-          const snapshot = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
+          const initial = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
           if (!isCurrent()) return;
-          if (request.isCurrent()) {
-            publishSnapshotDiagnostics = applyDesktopProjectSnapshot(
-              snapshot,
-              request.graph.graphSequence,
-              request.writeScope
-            );
-          }
-          if (preparedSnapshot?.graph) await startPackageWatch();
-          if (!isCurrent()) return;
-          if (snapshot.graph && request.isCurrent() && request.graph.isCurrent()) {
-            await refreshDesktopGraphDiagnostics(
-              canvasRef,
-              () => isCurrent() && request.graph.isCurrent()
-            );
-          }
-          if (!isCurrent()) return;
-          if (snapshot.graph && !preparedSnapshot) {
-            await api.refreshPackageFileChanges(canvasRef);
+          if (request.isCurrent()) publishSnapshotDiagnostics = applySnapshot(initial);
+          if (initial.graph && canvasId !== null) {
+            if (!preparedSnapshot && request.graph.isCurrent())
+              await refreshDiagnostics(fileRevision);
             if (!isCurrent()) return;
-            await startPackageWatch();
+            stopPackageWatch();
+            const registration = {
+              ...beginDesktopWatchRegistration(project, canvasId),
+              isCurrent: loadRequest.isSelectionCurrent
+            };
+            packageWatch.current = registration;
+            try {
+              stopObserving = api.onPackageFileChanged((event) => {
+                if (event.registrationId === registration.reference.registrationId)
+                  fileRevision += 1;
+              });
+              await api.watchPackageFiles(registration.reference);
+            } catch (caught) {
+              registration.retire();
+              if (packageWatch.current === registration) packageWatch.current = null;
+              throw caught;
+            }
+            const latest = await readWatchedProjectSnapshot(
+              api,
+              canvasRef,
+              preparedSnapshot ? undefined : initial.graph.packageFingerprint,
+              () => fileRevision,
+              () => isCurrent() && request.isCurrent()
+            );
+            if (!isCurrent()) return;
+            if (latest && latest.revision === fileRevision && request.isCurrent()) {
+              if (request.graph.isCurrent()) requireDesktopSnapshotGraph(latest.snapshot);
+              publishSnapshotDiagnostics = applySnapshot(latest.snapshot);
+              if (request.graph.isCurrent()) await refreshDiagnostics(fileRevision);
+            }
           }
         } catch (caught) {
-          if (!isCurrent() || !request.isCurrent()) return;
+          if (!isCurrent() || !request.graph.isCurrent()) return;
           errors.push(errorMessage(caught));
         }
         if (!isCurrent()) return;
@@ -247,6 +264,7 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
+        stopObserving?.();
         if (loadRequest.isCurrent()) selection.finishLoading();
       }
     },

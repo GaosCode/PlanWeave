@@ -1,10 +1,12 @@
 import type { DesktopBridgeApi } from "@planweave-ai/runtime";
 import { vi } from "vitest";
+import { successfulFileSync } from "./helpers/desktopProjectFixtures";
 
 export function createDesktopBridgeMock(
   overrides: Partial<DesktopBridgeApi> = {}
 ): DesktopBridgeApi {
   const defaults: Partial<DesktopBridgeApi> = {
+    refreshPackageFileChanges: vi.fn().mockResolvedValue(successfulFileSync),
     detectAgentTools: vi.fn().mockResolvedValue([]),
     detectRuntimeTools: vi.fn().mockResolvedValue({ tmux: { available: false, command: "tmux" } }),
     getDesktopGraphDiagnostics: vi.fn().mockResolvedValue({

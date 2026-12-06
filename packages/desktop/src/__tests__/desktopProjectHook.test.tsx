@@ -287,9 +287,6 @@ describe("desktop renderer hook interfaces", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([project]),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -327,9 +324,6 @@ describe("desktop renderer hook interfaces", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn(() => projectsResult.promise),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);

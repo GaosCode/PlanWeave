@@ -320,9 +320,12 @@ describe("desktop Home watcher recovery", () => {
     });
     expect(h.result.current.lastFileChange).toBeNull();
     expect(h.source.getGraphViewModel).not.toHaveBeenCalled();
-    expect(
-      vi.mocked(h.source.refreshPackageFileChanges).mock.calls.filter(([, options]) => options)
-    ).toEqual([]);
+    expect(vi.mocked(h.source.refreshPackageFileChanges).mock.calls).toEqual([
+      [
+        { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+        { observedPackageFingerprint: bGraph.packageFingerprint }
+      ]
+    ]);
     expect(latestRegistration(h.source, "watchPackageFiles").registrationId).not.toBe(
       originalPackage.registrationId
     );

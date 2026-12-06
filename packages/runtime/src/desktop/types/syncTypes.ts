@@ -18,6 +18,7 @@ export type DesktopPackageFileSyncResult = {
 
 export type DesktopPackageFileRefreshOptions = {
   changedPaths?: string[];
+  observedPackageFingerprint?: string;
 };
 
 export type DesktopPackageFileSnapshotRef = {

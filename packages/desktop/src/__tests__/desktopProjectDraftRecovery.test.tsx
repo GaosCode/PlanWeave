@@ -51,7 +51,6 @@ async function interruptedProjectDraft() {
     listProjects: vi.fn(listProjects),
     getDesktopProjectSnapshot: vi.fn(getDesktopProjectSnapshot),
     rollbackPendingImportRecovery: vi.fn(rollbackPendingImportRecovery),
-    refreshPackageFileChanges: vi.fn().mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
     watchPackageFiles: vi.fn().mockResolvedValue(undefined),
     watchRuntimeState: vi.fn().mockResolvedValue(undefined),
     onRuntimeStateChanged: vi.fn(() => vi.fn())

@@ -6,6 +6,7 @@ import {
   createDesktopPackageFileSnapshot,
   detectDesktopPackageFileChanges,
   getDirtyPromptRefs,
+  getDesktopProjectSnapshot,
   refreshChangedDesktopPackagePrompts,
   refreshPackageFileChanges
 } from "../desktop/index.js";
@@ -89,6 +90,32 @@ afterEach(() => {
 });
 
 describe("desktop file sync API", () => {
+  it("reports a stale reader even after another refresh has consumed the file change", async () => {
+    const { root } = await createTestWorkspace();
+    const canvas = await resolveTaskCanvasWorkspace(root, "default");
+    const ref = { projectRoot: root, canvasId: "default" };
+    const original = await getDesktopProjectSnapshot(ref);
+    const observedPackageFingerprint = original.graph!.packageFingerprint;
+    await refreshPackageFileChanges(canvas);
+    const manifest = basicManifest();
+    manifest.nodes[0]!.title = "Changed before another window refreshed";
+    await writeJsonFile(canvas.manifestFile, manifest);
+    await refreshPackageFileChanges(canvas);
+    const current = await getDesktopProjectSnapshot(ref);
+    expect(current.graph!.packageFingerprint).not.toBe(observedPackageFingerprint);
+    await expect(
+      refreshPackageFileChanges(canvas, { observedPackageFingerprint })
+    ).resolves.toMatchObject({
+      ok: true,
+      fullRefresh: true
+    });
+    await expect(
+      refreshPackageFileChanges(canvas, {
+        observedPackageFingerprint: current.graph!.packageFingerprint
+      })
+    ).resolves.toMatchObject({ ok: true, fullRefresh: false });
+  });
+
   it.each([
     "removed",
     "remapped",

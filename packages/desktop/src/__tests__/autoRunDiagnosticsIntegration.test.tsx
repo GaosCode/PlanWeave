@@ -22,9 +22,6 @@ describe("Auto Run diagnostics integration", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([project]),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined),
       getLatestAutoRunSummaryWithDiagnostics: vi.fn().mockResolvedValue({
         state: null,

@@ -185,9 +185,6 @@ describe("desktop runtime subscriptions hook", () => {
         listProjects: vi.fn().mockResolvedValueOnce([project]).mockResolvedValue([]),
         getDesktopProjectSnapshot,
         getDesktopRuntimeRefresh,
-        refreshPackageFileChanges: vi
-          .fn()
-          .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
         watchPackageFiles: vi.fn().mockResolvedValue(undefined)
       });
       vi.stubGlobal("planweave", bridge);
@@ -248,9 +245,6 @@ describe("desktop runtime subscriptions hook", () => {
         runtimeStateChangedCallback = callback;
         return () => undefined;
       }),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined),
       watchRuntimeState: vi.fn().mockResolvedValue(undefined)
     });

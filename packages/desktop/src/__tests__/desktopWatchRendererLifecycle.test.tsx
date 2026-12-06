@@ -50,26 +50,38 @@ async function setup() {
   vi.stubGlobal("planweave", api);
   vi.resetModules();
   const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
+  const { useDesktopProjectSession } = await import("../renderer/hooks/useDesktopProjectSession");
   const { usePackageFileSync } = await import("../renderer/hooks/usePackageFileSync");
   const setError = vi.fn();
   const setFileSyncResult = vi.fn();
-  const refreshProjectDerivedState = vi.fn().mockResolvedValue(undefined);
   const updateSettings = vi.fn();
   const t = createTranslator("en");
   const hook = renderHook(
     ({ home }) => {
       const state = useDesktopProject({ planweaveHome: home, setError, updateSettings, t });
+      const session = useDesktopProjectSession({
+        captureErrorClear: () => vi.fn(),
+        projectState: state,
+        language: "en",
+        setError,
+        clearSelectedBlockRecords: vi.fn(),
+        selectBlock: vi.fn(),
+        setActiveView: vi.fn(),
+        setBlockInspectorOpen: vi.fn(),
+        setSelectedBlock: vi.fn(),
+        setSelectedRunRecord: vi.fn()
+      });
       usePackageFileSync({
         selectedProject: state.selectedProject,
         selectedCanvasId: state.selectedCanvasId,
-        reloadCurrentCanvas: vi.fn().mockResolvedValue(undefined),
-        refreshProjectDerivedState,
+        reloadCurrentCanvas: session.reloadCurrentCanvas,
+        refreshProjectDerivedState: state.refreshProjectDerivedState,
         setError,
         setFileSyncDiagnostics: vi.fn(),
         setFileSyncResult,
         setLastFileChange: vi.fn()
       });
-      return state;
+      return { ...state, reloadCurrentCanvas: session.reloadCurrentCanvas };
     },
     { initialProps: { home: "/home-a" } }
   );
@@ -115,8 +127,7 @@ async function setup() {
     emit,
     switchHome,
     setError,
-    setFileSyncResult,
-    refreshProjectDerivedState
+    setFileSyncResult
   };
 }
 
@@ -147,6 +158,118 @@ describe("renderer watch registration lifecycle", () => {
     await act(async () => h.emit(kind, currentA));
     if (kind === "runtime") expect(h.api.getGraphViewModel).toHaveBeenCalledOnce();
     else expect(h.api.refreshPackageFileChanges).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "no graph",
+    "unreadable",
+    "diagnostics rejected"
+  ])("does not start file sync or install a watch for an ordinary open with %s", async (failure) => {
+    const h = await setup();
+    const read = vi.mocked(h.api.getDesktopProjectSnapshot);
+    if (failure === "no graph") read.mockResolvedValueOnce(projectSnapshot({ graph: null }));
+    if (failure === "unreadable") read.mockRejectedValueOnce(new Error(failure));
+    if (failure === "diagnostics rejected")
+      vi.mocked(h.api.getDesktopGraphDiagnostics).mockRejectedValueOnce(new Error(failure));
+    vi.mocked(h.api.refreshPackageFileChanges).mockClear();
+    vi.mocked(h.api.watchPackageFiles).mockClear();
+    await act(async () => h.result.current.loadProject(projectB, "default"));
+    expect(h.api.refreshPackageFileChanges).not.toHaveBeenCalled();
+    expect(h.api.watchPackageFiles).not.toHaveBeenCalled();
+    if (failure !== "no graph") expect(h.setError).toHaveBeenCalledWith(failure);
+  });
+
+  it.each([
+    "prepared snapshot",
+    "pending registration",
+    "ordinary open"
+  ])("publishes the first unsignalled edit during %s", async (phase) => {
+    const h = await setup();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let title = "original title";
+    const read = vi.mocked(h.api.getDesktopProjectSnapshot);
+    read.mockImplementation(async () =>
+      projectSnapshot({ graph: { ...graph, projectTitle: title } })
+    );
+    if (phase === "prepared snapshot") {
+      read.mockImplementationOnce(async () => {
+        const captured = projectSnapshot({ graph: { ...graph, projectTitle: title } });
+        entered.resolve();
+        await release.promise;
+        return captured;
+      });
+    } else {
+      vi.mocked(h.api.watchPackageFiles).mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+    }
+    vi.mocked(h.api.getActiveTaskCanvasId).mockResolvedValue("default");
+    await act(async () => {
+      const loading =
+        phase === "ordinary open"
+          ? h.result.current.loadProject(projectA, "default")
+          : h.result.current.reloadCurrentCanvas();
+      await entered.promise;
+      title = "first edit";
+      if (phase === "ordinary open")
+        vi.mocked(h.api.refreshPackageFileChanges).mockResolvedValueOnce({
+          ...syncResult,
+          fullRefresh: true
+        });
+      release.resolve();
+      await loading;
+    });
+    expect(h.result.current.graph?.projectTitle).toBe("first edit");
+    expect(h.result.current.selectedCanvasId).toBe("default");
+    expect(h.registration("package").canvasId).toBe("default");
+    expect(h.api.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "newer event",
+    "newer event then reject",
+    "newer event still syncing",
+    "newer event still syncing then reject",
+    "switch",
+    "switch then reject"
+  ])("keeps the current graph and registration when the catch-up read settles after %s", async (route) => {
+    const h = await setup();
+    const old = deferred<ReturnType<typeof projectSnapshot>>();
+    const sync = deferred<typeof syncResult>();
+    const stillSyncing = route.includes("still syncing");
+    const read = vi.mocked(h.api.getDesktopProjectSnapshot);
+    const fresh = projectSnapshot({ graph: { ...graph, projectTitle: "newest" } });
+    vi.mocked(h.api.getActiveTaskCanvasId).mockResolvedValue("default");
+    read
+      .mockResolvedValueOnce(projectSnapshot())
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(fresh);
+    const loading = h.result.current.reloadCurrentCanvas();
+    await waitFor(() =>
+      expect(read.mock.calls.filter(([ref]) => ref.canvasId === "default")).toHaveLength(2)
+    );
+    if (stillSyncing) vi.mocked(h.api.refreshPackageFileChanges).mockReturnValueOnce(sync.promise);
+    if (route.startsWith("switch")) {
+      await h.switchHome("/home-b");
+    } else {
+      await act(async () => h.emit("package", h.registration("package")));
+    }
+    const owner = h.registration("package");
+    if (!stillSyncing) expect(h.result.current.graph?.projectTitle).toBe("newest");
+    h.setError.mockClear();
+    await act(async () => {
+      if (route.endsWith("reject")) old.reject(new Error("obsolete read"));
+      else old.resolve(projectSnapshot({ graph: { ...graph, projectTitle: "obsolete" } }));
+      await loading;
+    });
+    expect(h.setError).not.toHaveBeenCalledWith("obsolete read");
+    await act(async () => sync.resolve(syncResult));
+    expect(h.result.current.graph?.projectTitle).toBe("newest");
+    expect(h.registration("package")).toEqual(owner);
+    expect(h.api.unwatchPackageFiles).not.toHaveBeenCalledWith(owner);
+    expect(h.setError).not.toHaveBeenCalledWith("obsolete read");
   });
 
   it("lets a new workspace refresh complete while the old workspace's request remains pending", async () => {

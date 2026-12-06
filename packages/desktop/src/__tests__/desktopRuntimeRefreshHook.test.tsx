@@ -96,9 +96,6 @@ describe("desktop runtime refresh hook integration", () => {
         getLatestAutoRunSummaryWithDiagnostics: vi
           .fn()
           .mockResolvedValue({ state: null, diagnostics: [] }),
-        refreshPackageFileChanges: vi
-          .fn()
-          .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
         watchPackageFiles: vi.fn().mockResolvedValue(undefined),
         watchRuntimeState: vi.fn().mockResolvedValue(undefined)
       });
@@ -183,9 +180,6 @@ describe("desktop runtime refresh hook integration", () => {
         getLatestAutoRunSummaryWithDiagnostics: vi
           .fn()
           .mockResolvedValue({ state: null, diagnostics: [] }),
-        refreshPackageFileChanges: vi
-          .fn()
-          .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
         selectTaskCanvas: vi.fn().mockResolvedValue("canvas-main"),
         watchPackageFiles: vi.fn().mockResolvedValue(undefined),
         watchRuntimeState: vi.fn().mockResolvedValue(undefined)
@@ -291,9 +285,6 @@ describe("desktop runtime refresh hook integration", () => {
         getLatestAutoRunSummaryWithDiagnostics: vi
           .fn()
           .mockResolvedValue({ state: null, diagnostics: [] }),
-        refreshPackageFileChanges: vi
-          .fn()
-          .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
         selectTaskCanvas: vi.fn().mockResolvedValue("canvas-main"),
         watchPackageFiles: vi.fn().mockResolvedValue(undefined),
         watchRuntimeState: vi.fn().mockResolvedValue(undefined)

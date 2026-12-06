@@ -268,9 +268,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([project, restoredProject]),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -327,9 +324,6 @@ describe("desktop project loader hook", () => {
         executionReadiness: { ok: true, diagnostics: [] },
         diagnostics: [graphQualityDiagnostic]
       }),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -397,9 +391,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects,
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -508,9 +499,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined),
       getGraphViewModel: vi.fn().mockResolvedValue(graph),
       getTodoGroups: vi.fn().mockResolvedValue(null),
@@ -587,9 +575,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([]),
       getDesktopProjectSnapshot,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined),
       getGraphViewModel: vi.fn().mockResolvedValue(graph),
       getDesktopLayout: vi.fn().mockResolvedValue(nextLayout)
@@ -644,9 +629,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockReturnValue(pendingProjects.promise),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -690,9 +672,6 @@ describe("desktop project loader hook", () => {
         .fn()
         .mockResolvedValueOnce(projectSnapshot())
         .mockReturnValueOnce(pendingReload.promise),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -766,9 +745,6 @@ describe("desktop project loader hook", () => {
         .fn()
         .mockReturnValueOnce(staleDiagnostics.promise)
         .mockResolvedValueOnce(projectDiagnostics([activeDiagnostic])),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -861,9 +837,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([activeProject]),
       getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -1000,9 +973,6 @@ describe("desktop project loader hook", () => {
           errors: ["layout: layout.nodes.filter is not a function"]
         })
       ),
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);
@@ -1032,9 +1002,6 @@ describe("desktop project loader hook", () => {
     const bridge = createDesktopBridgeMock({
       listProjects: vi.fn().mockResolvedValue([project]),
       getDesktopProjectSnapshot,
-      refreshPackageFileChanges: vi
-        .fn()
-        .mockResolvedValue({ diagnostics: [], dirtyPromptRefs: [] }),
       watchPackageFiles: vi.fn().mockResolvedValue(undefined)
     });
     vi.stubGlobal("planweave", bridge);

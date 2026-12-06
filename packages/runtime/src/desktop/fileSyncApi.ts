@@ -429,6 +429,19 @@ export async function refreshPackageFileChanges(
   );
 }
 
+function differsFromObservedPackage(
+  snapshot: PackageFileSnapshot | undefined,
+  observedPackageFingerprint: string | undefined
+): boolean {
+  return (
+    observedPackageFingerprint !== undefined &&
+    (!snapshot?.promptMarkdown ||
+      Boolean(snapshot.promptReadFailures?.size) ||
+      packageFingerprintFromContent(snapshot.manifest, snapshot.promptMarkdown) !==
+        observedPackageFingerprint)
+  );
+}
+
 async function refreshPackageFileChangesLocked(
   projectRoot: ProjectWorkspace,
   options: DesktopPackageFileRefreshOptions
@@ -440,7 +453,10 @@ async function refreshPackageFileChangesLocked(
     return {
       ok: true,
       primed: true,
-      fullRefresh: false,
+      fullRefresh: differsFromObservedPackage(
+        snapshots.get(projectKey),
+        options.observedPackageFingerprint
+      ),
       affectedTasks: [],
       dirtyPromptRefs: [],
       refreshedPromptCount: 0,
@@ -505,7 +521,15 @@ async function refreshPackageFileChangesLocked(
     previous,
     result.snapshot
   );
-  if (indexed.ok) snapshots.set(projectKey, result.snapshot);
+  if (indexed.ok) {
+    snapshots.set(projectKey, result.snapshot);
+    if (
+      !indexed.fullRefresh &&
+      differsFromObservedPackage(result.snapshot, options.observedPackageFingerprint)
+    ) {
+      return { ...indexed, fullRefresh: true };
+    }
+  }
   return indexed;
 }
 
