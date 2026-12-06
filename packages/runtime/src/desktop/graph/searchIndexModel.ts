@@ -132,6 +132,12 @@ function documentMatches(document: DesktopSearchDocument, normalizedQuery: strin
   );
 }
 
+function splitsSurrogatePair(source: string, offset: number): boolean {
+  const before = source.charCodeAt(offset - 1);
+  const after = source.charCodeAt(offset);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+}
+
 export function highlightableExcerpt(
   source: string,
   matchStart: number,
@@ -161,6 +167,8 @@ export function highlightableExcerpt(
     }
   }
 
+  if (splitsSurrogatePair(source, excerptStart)) excerptStart += 1;
+  if (splitsSurrogatePair(source, excerptEnd)) excerptEnd -= 1;
   return { excerpt: source.slice(excerptStart, excerptEnd), excerptStart };
 }
 

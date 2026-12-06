@@ -472,6 +472,48 @@ describe("desktop search index model", () => {
     });
   });
 
+  it.each([
+    {
+      edge: "left",
+      body: `${"p".repeat(100)}😀${"a".repeat(54)}NeedleLeft${"t".repeat(150)}`,
+      query: "NeedleLeft",
+      from: 102,
+      to: 221
+    },
+    {
+      edge: "right",
+      body: `NeedleRight${"a".repeat(108)}😀${"b".repeat(100)}`,
+      query: "NeedleRight",
+      from: 0,
+      to: 119
+    },
+    {
+      edge: "both",
+      body: `${"p".repeat(100)}😀${"a".repeat(54)}NeedleBoth${"t".repeat(54)}🪐more`,
+      query: "NeedleBoth",
+      from: 102,
+      to: 220
+    }
+  ])("keeps the $edge excerpt boundary inside complete code points", ({
+    body,
+    query,
+    from,
+    to
+  }) => {
+    const document = searchDocument({ ref: "T-001", title: "", body });
+    const [result] = searchDesktopSearchIndex(searchIndex([document]), query);
+    const match = result!.match!;
+    expect(body.isWellFormed()).toBe(true);
+    expect(match.excerpt.isWellFormed()).toBe(true);
+    expect(match.excerpt.length).toBeLessThanOrEqual(120);
+    expect(match.excerptStart).toBe(from);
+    expect(match.excerpt).toBe(body.slice(from, to));
+    expect(match.start).toBe(body.indexOf(query));
+    expect(match.length).toBe(query.length);
+    const relative = match.start - match.excerptStart;
+    expect(match.excerpt.slice(relative, relative + match.length)).toBe(query);
+  });
+
   it("keeps match excerpt offsets aligned with the original source", () => {
     const body = `${"alpha\n".repeat(20)}wide   needle\tmatch ${"omega ".repeat(20)}`;
     const results = searchDesktopSearchIndex(
