@@ -164,6 +164,45 @@ it("leaves a healthy untouched project prompt on disk when a file notification i
 });
 
 it.each([
+  { match: "edit", saving: false, furtherEdit: false },
+  { match: "file read", saving: false, furtherEdit: false },
+  { match: "file read", saving: true, furtherEdit: false },
+  { match: "file read", saving: true, furtherEdit: true }
+])("follows the next file change after a matching $match (saving=$saving, furtherEdit=$furtherEdit)", async ({
+  match,
+  saving,
+  furtherEdit
+}) => {
+  const h = await harness();
+  const publish = async (markdown: string) => {
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+      projectSnapshot({ projectPromptMarkdown: markdown })
+    );
+    await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+  };
+  await publish("");
+  fireEvent.change(textbox("Project"), { target: { value: "x" } });
+  const pending = deferred<string>();
+  if (saving) {
+    vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
+    save("Project");
+  }
+  const matched = furtherEdit ? "typed while saving" : "x";
+  if (furtherEdit) fireEvent.change(textbox("Project"), { target: { value: matched } });
+  if (match === "edit") fireEvent.change(textbox("Project"), { target: { value: "" } });
+  else await publish(matched);
+  await publish("external after match");
+  expect(textbox("Project")).toHaveValue("external after match");
+  if (saving) {
+    await act(async () => pending.reject(new Error("late failure")));
+    expect(h.setError).not.toHaveBeenCalled();
+  }
+  expect(screen.getByRole("button", { name: "Save Project Prompt" })).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(saving ? 1 : 0);
+});
+
+it.each([
   ["resolve", "submitted", "new file body"],
   ["reject", "submitted", "submitted draft"],
   ["resolve", "edited again", "next draft"]
@@ -278,15 +317,14 @@ it("protects a pristine save while the authoritative prompt is pending and after
     await loading;
   });
   expect(h.setError).toHaveBeenCalledWith("cannot read project prompt");
+  expect(h.current.projectPromptMarkdown).toBeNull();
   expect(saveButton).toBeDisabled();
   fireEvent.change(textbox("Project"), { target: { value: "manually verified repair" } });
+  fireEvent.change(textbox("Project"), { target: { value: "" } });
   expect(saveButton).toBeEnabled();
   save("Project");
   await waitFor(() =>
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
-      project.rootPath,
-      "manually verified repair"
-    )
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "")
   );
 });
 
@@ -551,17 +589,19 @@ it.each([
   if (kind === "Global")
     vi.mocked(h.bridge.updateGlobalPrompt).mockReturnValueOnce(pending.promise);
   else vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
+  const original =
+    kind === "Global" ? h.current.globalPromptMarkdown : h.current.projectPromptMarkdown;
   fireEvent.change(textbox(kind), { target: { value: "saved-A" } });
   save(kind);
-  fireEvent.change(textbox(kind), { target: { value: "draft-B" } });
+  fireEvent.change(textbox(kind), { target: { value: original } });
   await act(async () => {
     pending.resolve("saved-A");
     await pending.promise;
   });
-  expect(textbox(kind)).toHaveValue("draft-B");
+  expect(textbox(kind)).toHaveValue(original);
   save(kind);
-  if (kind === "Global") expect(h.bridge.updateGlobalPrompt).toHaveBeenLastCalledWith("draft-B");
-  else expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, "draft-B");
+  if (kind === "Global") expect(h.bridge.updateGlobalPrompt).toHaveBeenLastCalledWith(original);
+  else expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, original);
 });
 
 it("discards a Project save ACK after loading another project", async () => {

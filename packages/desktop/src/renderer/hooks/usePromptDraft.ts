@@ -9,30 +9,32 @@ export function usePromptDraft(
 ) {
   const selection = useMemo(() => ({ scope }), [scope]);
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
-  const [draft, setDraft] = useState(markdown ?? "");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: authority updates preserve a dirty draft; only selection initializes it.
+  const [edited, setEdited] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const lastConfirmed = useRef(markdown);
+  const draft = edited ?? markdown ?? "";
+  const dirty = edited !== null && edited !== markdown;
   useLayoutEffect(() => {
     lifecycle.current.selection = selection;
     lifecycle.current.mounted = true;
     lifecycle.current.generation += 1;
     lifecycle.current.revision = 0;
-    setDraft(markdown ?? "");
-    setDirty(false);
-    setSaving(false);
+    setEdited(null);
+    setSubmitted(null);
     return () => {
       lifecycle.current.mounted = false;
       lifecycle.current.generation += 1;
     };
   }, [selection]);
   useLayoutEffect(() => {
-    if (!dirty) setDraft(markdown ?? "");
-  }, [dirty, markdown]);
+    const awaitingDifferentWrite =
+      submitted !== null && submitted !== edited && lastConfirmed.current === markdown;
+    lastConfirmed.current = markdown;
+    if (edited !== null && edited === markdown && !awaitingDifferentWrite) setEdited(null);
+  }, [edited, markdown, submitted]);
   const edit = useCallback((value: string) => {
     lifecycle.current.revision += 1;
-    setDraft(value);
-    setDirty(true);
+    setEdited(value);
   }, []);
   const save = useCallback(async () => {
     if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection) return;
@@ -44,15 +46,15 @@ export function usePromptDraft(
       lifecycle.current.selection === selection &&
       lifecycle.current.generation === generation &&
       lifecycle.current.write === write;
-    setSaving(true);
+    setSubmitted(draft);
     try {
       const accepted = await update(draft);
-      if (accepted && current() && lifecycle.current.revision === revision) setDirty(false);
+      if (accepted && current() && lifecycle.current.revision === revision) setEdited(null);
     } catch (caught) {
       if (current()) setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (current()) setSaving(false);
+      if (current()) setSubmitted(null);
     }
   }, [draft, selection, setError, update]);
-  return { draft, dirty, edit, save, saving };
+  return { draft, dirty, edit, save, saving: submitted !== null };
 }
