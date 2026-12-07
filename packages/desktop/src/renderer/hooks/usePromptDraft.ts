@@ -11,9 +11,13 @@ export function usePromptDraft(
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
   const [edited, setEdited] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
-  const lastConfirmed = useRef(markdown);
+  const confirmed = useMemo(
+    () => (typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : markdown),
+    [markdown]
+  );
+  const lastConfirmed = useRef(confirmed);
   const draft = edited ?? markdown ?? "";
-  const dirty = edited !== null && edited !== markdown;
+  const dirty = edited !== null && edited !== confirmed;
   useLayoutEffect(() => {
     lifecycle.current.selection = selection;
     lifecycle.current.mounted = true;
@@ -28,10 +32,10 @@ export function usePromptDraft(
   }, [selection]);
   useLayoutEffect(() => {
     const awaitingDifferentWrite =
-      submitted !== null && submitted !== edited && lastConfirmed.current === markdown;
-    lastConfirmed.current = markdown;
-    if (edited !== null && edited === markdown && !awaitingDifferentWrite) setEdited(null);
-  }, [edited, markdown, submitted]);
+      submitted !== null && submitted !== edited && lastConfirmed.current === confirmed;
+    lastConfirmed.current = confirmed;
+    if (edited !== null && edited === confirmed && !awaitingDifferentWrite) setEdited(null);
+  }, [edited, confirmed, submitted]);
   const edit = useCallback((value: string) => {
     lifecycle.current.revision += 1;
     setEdited(value);
@@ -46,7 +50,7 @@ export function usePromptDraft(
       lifecycle.current.selection === selection &&
       lifecycle.current.generation === generation &&
       lifecycle.current.write === write;
-    setSubmitted(draft);
+    setSubmitted(edited ?? confirmed ?? "");
     try {
       const accepted = await update(draft);
       if (accepted && current() && lifecycle.current.revision === revision) setEdited(null);
@@ -55,6 +59,6 @@ export function usePromptDraft(
     } finally {
       if (current()) setSubmitted(null);
     }
-  }, [draft, selection, setError, update]);
+  }, [confirmed, draft, edited, selection, setError, update]);
   return { draft, dirty, edit, save, saving: submitted !== null };
 }

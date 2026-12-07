@@ -11,7 +11,7 @@ import { createTranslator } from "../renderer/i18n";
 
 afterEach(cleanupRendererTestEnvironment);
 
-async function harness() {
+async function harness(globalBody = "global-base") {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -33,7 +33,7 @@ async function harness() {
       async (root) => promptFiles.get(root) ?? `base-${root}`
     ),
     listProjects: vi.fn().mockResolvedValue([]),
-    readGlobalPrompt: vi.fn().mockResolvedValue("global-base"),
+    readGlobalPrompt: vi.fn().mockResolvedValue(globalBody),
     updateGlobalPrompt: vi.fn<DesktopBridgeApi["updateGlobalPrompt"]>(async (text) => text),
     updateProjectPrompt: vi.fn<DesktopBridgeApi["updateProjectPrompt"]>(async (root, text) => {
       promptFiles.set(root, text);
@@ -98,7 +98,7 @@ async function harness() {
     );
   }
   const view = render(<App home="home-a" />);
-  await waitFor(() => expect(current.globalPromptMarkdown).toBe("global-base"));
+  await waitFor(() => expect(current.globalPromptMarkdown).toBe(globalBody));
   await act(async () => {
     await current.loadProject(project);
   });
@@ -108,6 +108,12 @@ async function harness() {
     promptFiles,
     view,
     setError,
+    async publishProjectBody(markdown: string) {
+      vi.mocked(bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+        projectSnapshot({ projectPromptMarkdown: markdown })
+      );
+      await act(async () => current.refreshProjectDerivedState({ includePrompt: true }));
+    },
     notifyFileChange(
       registration: Parameters<DesktopBridgeApi["watchPackageFiles"]>[0],
       path: string
@@ -147,20 +153,39 @@ function save(kind: "Global" | "Project") {
 }
 
 it("leaves a healthy untouched project prompt on disk when a file notification is still pending", async () => {
-  const h = await harness();
+  const h = await harness("global\r\nbase");
   h.promptFiles.set(project.rootPath, "externally edited");
   expect(screen.getByRole("button", { name: "Save Project Prompt" })).toBeEnabled();
   save("Project");
   expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
   expect(h.promptFiles.get(project.rootPath)).toBe("externally edited");
   expect(textbox("Project")).toHaveValue(`base-${project.rootPath}`);
-  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
-    projectSnapshot({ projectPromptMarkdown: "externally edited" })
-  );
-  await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+  await h.publishProjectBody("externally edited");
   expect(textbox("Project")).toHaveValue("externally edited");
   await act(async () => save("Global"));
-  expect(h.bridge.updateGlobalPrompt).toHaveBeenCalledWith("global-base");
+  expect(h.bridge.updateGlobalPrompt).toHaveBeenCalledExactlyOnceWith("global\r\nbase");
+  fireEvent.change(textbox("Global"), { target: { value: "global\nbase!" } });
+  fireEvent.change(textbox("Global"), { target: { value: "global\nbase" } });
+  await act(async () => save("Global"));
+  expect(h.bridge.updateGlobalPrompt).toHaveBeenNthCalledWith(2, "global\r\nbase");
+});
+
+it("keeps the original line endings on a reverted project save and writes real whitespace edits", async () => {
+  const h = await harness();
+  const original = "first\r\nsecond\rthird\r\n";
+  const visible = "first\nsecond\nthird\n";
+  await h.publishProjectBody(original);
+  expect(textbox("Project")).toHaveValue(visible);
+  fireEvent.change(textbox("Project"), { target: { value: `${visible}x` } });
+  fireEvent.change(textbox("Project"), { target: { value: visible } });
+  await act(async () => save("Project"));
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  expect(h.current.projectPromptMarkdown).toBe(original);
+  const changed = `${visible} \n`;
+  fireEvent.change(textbox("Project"), { target: { value: changed } });
+  await act(async () => save("Project"));
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(project.rootPath, changed);
+  expect(h.current.projectPromptMarkdown).toBe(changed);
 });
 
 it.each([
@@ -174,24 +199,18 @@ it.each([
   furtherEdit
 }) => {
   const h = await harness();
-  const publish = async (markdown: string) => {
-    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
-      projectSnapshot({ projectPromptMarkdown: markdown })
-    );
-    await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
-  };
-  await publish("");
-  fireEvent.change(textbox("Project"), { target: { value: "x" } });
+  await h.publishProjectBody("");
+  fireEvent.change(textbox("Project"), { target: { value: "x\ny" } });
   const pending = deferred<string>();
   if (saving) {
     vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
     save("Project");
   }
-  const matched = furtherEdit ? "typed while saving" : "x";
+  const matched = furtherEdit ? "typed while\nsaving" : "x\ny";
   if (furtherEdit) fireEvent.change(textbox("Project"), { target: { value: matched } });
   if (match === "edit") fireEvent.change(textbox("Project"), { target: { value: "" } });
-  else await publish(matched);
-  await publish("external after match");
+  else await h.publishProjectBody(matched.replace("\n", "\r\n"));
+  await h.publishProjectBody("external after match");
   expect(textbox("Project")).toHaveValue("external after match");
   if (saving) {
     await act(async () => pending.reject(new Error("late failure")));
@@ -588,12 +607,18 @@ it.each([
   const pending = deferred<string>();
   if (kind === "Global")
     vi.mocked(h.bridge.updateGlobalPrompt).mockReturnValueOnce(pending.promise);
-  else vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
-  const original =
-    kind === "Global" ? h.current.globalPromptMarkdown : h.current.projectPromptMarkdown;
+  else {
+    await h.publishProjectBody("old\r\nbody");
+    vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
+  }
+  const original = kind === "Global" ? h.current.globalPromptMarkdown : "old\nbody";
   fireEvent.change(textbox(kind), { target: { value: "saved-A" } });
   save(kind);
   fireEvent.change(textbox(kind), { target: { value: original } });
+  if (kind === "Project") {
+    await h.publishProjectBody("old\nbody");
+    await h.publishProjectBody("saved-A");
+  }
   await act(async () => {
     pending.resolve("saved-A");
     await pending.promise;
