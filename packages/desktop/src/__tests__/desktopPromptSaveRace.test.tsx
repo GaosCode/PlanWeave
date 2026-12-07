@@ -105,6 +105,7 @@ async function harness() {
   setError.mockClear();
   return {
     bridge,
+    promptFiles,
     view,
     setError,
     notifyFileChange(
@@ -145,9 +146,24 @@ function save(kind: "Global" | "Project") {
   fireEvent.click(screen.getByRole("button", { name: `Save ${kind} Prompt` }));
 }
 
+it("leaves a healthy untouched project prompt on disk when a file notification is still pending", async () => {
+  const h = await harness();
+  h.promptFiles.set(project.rootPath, "externally edited");
+  expect(screen.getByRole("button", { name: "Save Project Prompt" })).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  expect(h.promptFiles.get(project.rootPath)).toBe("externally edited");
+  expect(textbox("Project")).toHaveValue(`base-${project.rootPath}`);
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+    projectSnapshot({ projectPromptMarkdown: "externally edited" })
+  );
+  await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+  expect(textbox("Project")).toHaveValue("externally edited");
+  await act(async () => save("Global"));
+  expect(h.bridge.updateGlobalPrompt).toHaveBeenCalledWith("global-base");
+});
+
 it.each([
-  ["resolve", "clean", "new file body"],
-  ["reject", "clean", "new file body"],
   ["resolve", "submitted", "new file body"],
   ["reject", "submitted", "submitted draft"],
   ["resolve", "edited again", "next draft"]
@@ -155,8 +171,8 @@ it.each([
   const h = await harness();
   const pending = deferred<string>();
   vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
-  const submitted = form === "clean" ? `base-${project.rootPath}` : "submitted draft";
-  if (form !== "clean") fireEvent.change(textbox("Project"), { target: { value: submitted } });
+  const submitted = "submitted draft";
+  fireEvent.change(textbox("Project"), { target: { value: submitted } });
   save("Project");
   expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, submitted);
   if (form === "edited again")
@@ -174,7 +190,9 @@ it.each([
   expect(h.current.projectPromptMarkdown).toBe("new file body");
   expect(textbox("Project")).toHaveValue(expected);
   save("Project");
-  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
+  if (outcome === "resolve" && form === "submitted")
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledOnce();
+  else expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
 });
 
 it.each([
@@ -316,7 +334,7 @@ it.each([
   expect(textbox("Project")).toHaveValue("new disk body");
   expect(button).toBeEnabled();
   save("Project");
-  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, "new disk body");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -386,7 +404,7 @@ it.each([
   await waitFor(() => expect(textbox("Project")).toHaveValue(expected));
   expect(button).toBeEnabled();
   save("Project");
-  expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledOnce();
 });
 
 it("protects a notified change until a later file read verifies the same live watch", async () => {
@@ -442,9 +460,7 @@ it("keeps the markdown verification alive while saving the independent project p
   expect(h.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: false });
   expect(textbox("Project")).toHaveValue("external edit");
   save("Project");
-  await waitFor(() =>
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "external edit")
-  );
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -475,9 +491,9 @@ it.each([
   const expected = draft === "edited" ? "manual draft" : "external edit";
   expect(textbox("Project")).toHaveValue(expected);
   save("Project");
-  await waitFor(() =>
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, expected)
-  );
+  if (draft === "edited")
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, expected);
+  else expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
 });
 
 it.each([

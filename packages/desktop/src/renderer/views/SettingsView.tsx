@@ -149,7 +149,9 @@ export function SettingsView({
                 onGlobalPromptDraftChange={globalDraft.edit}
                 onGlobalPromptSave={globalDraft.save}
                 onProjectPromptDraftChange={projectDraft.edit}
-                onProjectPromptSave={projectDraft.save}
+                onProjectPromptSave={() => {
+                  if (projectDraft.dirty) void projectDraft.save();
+                }}
                 onProjectSelect={selectProject}
                 projectPromptAvailable={projectPromptAvailable}
                 projectPromptDraft={projectDraft.draft}
