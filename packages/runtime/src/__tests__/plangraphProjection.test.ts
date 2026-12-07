@@ -172,8 +172,11 @@ describe("PlanGraph projections", () => {
     graph.blocks.get(sixth)!.dependsOn = [first];
     verify(refs);
     graph.blocks.get(sixth)!.dependsOn = [];
-    graph.blocks.get(first)!.dependsOn = [fifth];
+    graph.blocks.get(first)!.dependsOn = [fifth, fifth];
     verify([second, third, fourth, fifth, first, sixth]);
+    graph.blocks.get(second)!.dependsOn = [first];
+    verify([third, fourth, fifth, first, second, sixth]);
+    graph.blocks.get(second)!.dependsOn = [];
     graph.blocks.get(fifth)!.dependsOn = [first];
     verify(refs);
     graph.blocks.get(fifth)!.dependsOn = [];
@@ -184,6 +187,9 @@ describe("PlanGraph projections", () => {
     graph.blocks.get(first)!.dependsOn = [];
     task.blockRefs = [first, second, first, third, fourth, fifth, sixth];
     verify(task.blockRefs);
+    graph.blocks.get(first)!.dependsOn = [fifth];
+    verify(task.blockRefs);
+    graph.blocks.get(first)!.dependsOn = [];
     task.blockRefs = ["T-001#missing", ...refs];
     verify(task.blockRefs, refs);
   });
@@ -214,6 +220,36 @@ describe("PlanGraph projections", () => {
     expect(projection.tasks[0]!.blocks.map((block) => block.ref)).toEqual(task.blockRefs);
     if (oneEdge) expect(reads).toBeLessThanOrEqual(2 * task.blockRefs.length);
     else expect(reads).toBe(task.blockRefs.length);
+  });
+
+  it("bounds block lookups when a reversed dependency leaves a wide ready queue", async () => {
+    const { root } = await createTestWorkspace();
+    const runtime = await loadRuntime({ projectRoot: root });
+    const { graph } = await loadPlanGraphPackage(root);
+    const task = graph.tasks.get("T-001")!;
+    const template = graph.blocks.get("T-001#B-001")!;
+    const refs = Array.from({ length: 256 }, (_, i) => `T-001#B-${i}`);
+    task.blockRefs = refs;
+    for (const ref of refs) {
+      graph.blocks.set(ref, { ...template, ref, dependsOn: ref === refs[0] ? [refs.at(-1)!] : [] });
+    }
+    const get = Map.prototype.get;
+    let lookups = 0;
+    let projection: ReturnType<typeof buildPlanGraphContentProjection>;
+    try {
+      Map.prototype.get = function (key) {
+        lookups++;
+        return get.call(this, key);
+      };
+      projection = buildPlanGraphContentProjection({ graph, runtime });
+    } finally {
+      Map.prototype.get = get;
+    }
+    expect(projection.tasks[0]!.blocks.map((block) => block.ref)).toEqual([
+      ...refs.slice(1),
+      refs[0]
+    ]);
+    expect(lookups).toBeLessThan(8 * refs.length * Math.log2(refs.length));
   });
 
   describe("execution status lookup", () => {

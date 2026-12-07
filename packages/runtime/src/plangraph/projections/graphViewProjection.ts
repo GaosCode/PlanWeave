@@ -114,13 +114,41 @@ function executorLabel(
   );
 }
 
+function enqueueReadyIndex(ready: number[], index: number): void {
+  let slot = ready.length;
+  ready.push(index);
+  while (slot > 0) {
+    const parent = Math.floor((slot - 1) / 2);
+    if (ready[parent] <= index) break;
+    ready[slot] = ready[parent];
+    slot = parent;
+  }
+  ready[slot] = index;
+}
+
+function takeFirstReadyIndex(ready: number[]): number {
+  const first = ready[0];
+  const last = ready.pop()!;
+  if (ready.length === 0) return first;
+  let slot = 0;
+  while (2 * slot + 1 < ready.length) {
+    let child = 2 * slot + 1;
+    if (child + 1 < ready.length && ready[child + 1] < ready[child]) child++;
+    if (last <= ready[child]) break;
+    ready[slot] = ready[child];
+    slot = child;
+  }
+  ready[slot] = last;
+  return first;
+}
+
 function sortedBlockRefsForTask(graph: PlanGraph, task: PlanGraphTaskNode): string[] {
   const refs = task.blockRefs;
   if (refs.every((ref) => graph.blocks.get(ref)?.dependsOn.length === 0)) return refs;
 
   const order = new Map(refs.map((ref, index) => [ref, index]));
+  if (order.size !== refs.length) return refs;
   if (
-    order.size === refs.length &&
     refs.every((ref, index) =>
       graph.blocks
         .get(ref)
@@ -129,37 +157,30 @@ function sortedBlockRefsForTask(graph: PlanGraph, task: PlanGraphTaskNode): stri
   ) {
     return refs;
   }
-  const dependencies = new Map(
-    refs.map((ref) => [ref, new Set(graph.blocks.get(ref)?.dependsOn ?? [])])
-  );
-  const dependents = new Map<string, string[]>();
-  for (const ref of refs) {
-    for (const dependency of graph.blocks.get(ref)?.dependsOn ?? []) {
-      dependents.set(dependency, [...(dependents.get(dependency) ?? []), ref]);
+  const pending: number[] = [];
+  const dependents: number[][] = refs.map(() => []);
+  const ready: number[] = [];
+  for (const [index, ref] of refs.entries()) {
+    if (!ref) return refs;
+    const dependencies = graph.blocks.get(ref)?.dependsOn ?? [];
+    pending.push(dependencies.length);
+    if (dependencies.length === 0) ready.push(index);
+    for (const dependency of dependencies) {
+      const prerequisite = order.get(dependency);
+      if (prerequisite === undefined) return refs;
+      dependents[prerequisite].push(index);
     }
   }
+
   const sorted: string[] = [];
-  const ready = refs.filter((ref) => (dependencies.get(ref)?.size ?? 0) === 0);
-
   while (ready.length > 0) {
-    ready.sort((left, right) => (order.get(left) ?? 0) - (order.get(right) ?? 0));
-    const current = ready.shift();
-    if (!current || sorted.includes(current)) {
-      continue;
-    }
-    sorted.push(current);
-    for (const dependent of dependents.get(current) ?? []) {
-      const remaining = dependencies.get(dependent);
-      if (!remaining) {
-        continue;
-      }
-      remaining.delete(current);
-      if (remaining.size === 0) {
-        ready.push(dependent);
-      }
+    const current = takeFirstReadyIndex(ready);
+    sorted.push(refs[current]);
+    for (const dependent of dependents[current]) {
+      pending[dependent]--;
+      if (pending[dependent] === 0) enqueueReadyIndex(ready, dependent);
     }
   }
-
   return sorted.length === refs.length ? sorted : refs;
 }
 
