@@ -169,8 +169,16 @@ describe("PlanGraph projections", () => {
       }
     };
     verify(refs);
+    graph.blocks.get(sixth)!.dependsOn = [first];
+    verify(refs);
+    graph.blocks.get(sixth)!.dependsOn = [];
     graph.blocks.get(first)!.dependsOn = [fifth];
     verify([second, third, fourth, fifth, first, sixth]);
+    graph.blocks.get(fifth)!.dependsOn = [first];
+    verify(refs);
+    graph.blocks.get(fifth)!.dependsOn = [];
+    graph.blocks.get(first)!.dependsOn = ["T-001#missing"];
+    verify(refs);
     graph.blocks.get(first)!.dependsOn = ["T-002#B-001"];
     verify(refs);
     graph.blocks.get(first)!.dependsOn = [];
@@ -180,7 +188,10 @@ describe("PlanGraph projections", () => {
     verify(task.blockRefs, refs);
   });
 
-  it("checks each independent block's dependencies once for a large content projection", async () => {
+  it.each([
+    false,
+    true
+  ])("bounds dependency reads for an ordered projection (one edge: %s)", async (oneEdge) => {
     const { root } = await createTestWorkspace();
     const runtime = await loadRuntime({ projectRoot: root });
     const { graph } = await loadPlanGraphPackage(root);
@@ -189,18 +200,20 @@ describe("PlanGraph projections", () => {
     task.blockRefs = Array.from({ length: 1000 }, (_, i) => `T-001#B-${1000 - i}`);
     let reads = 0;
     for (const ref of task.blockRefs) {
+      const dependencies = oneEdge && ref === task.blockRefs.at(-1) ? [task.blockRefs[0]!] : [];
       graph.blocks.set(ref, {
         ...template,
         ref,
         get dependsOn() {
           reads += 1;
-          return template.dependsOn;
+          return dependencies;
         }
       });
     }
     const projection = buildPlanGraphContentProjection({ graph, runtime });
     expect(projection.tasks[0]!.blocks.map((block) => block.ref)).toEqual(task.blockRefs);
-    expect(reads).toBe(task.blockRefs.length);
+    if (oneEdge) expect(reads).toBeLessThanOrEqual(2 * task.blockRefs.length);
+    else expect(reads).toBe(task.blockRefs.length);
   });
 
   describe("execution status lookup", () => {

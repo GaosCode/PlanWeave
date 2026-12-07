@@ -119,6 +119,16 @@ function sortedBlockRefsForTask(graph: PlanGraph, task: PlanGraphTaskNode): stri
   if (refs.every((ref) => graph.blocks.get(ref)?.dependsOn.length === 0)) return refs;
 
   const order = new Map(refs.map((ref, index) => [ref, index]));
+  if (
+    order.size === refs.length &&
+    refs.every((ref, index) =>
+      graph.blocks
+        .get(ref)
+        ?.dependsOn.every((dependency) => (order.get(dependency) ?? refs.length) < index)
+    )
+  ) {
+    return refs;
+  }
   const dependencies = new Map(
     refs.map((ref) => [ref, new Set(graph.blocks.get(ref)?.dependsOn ?? [])])
   );
