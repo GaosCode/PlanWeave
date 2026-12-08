@@ -16,11 +16,15 @@ function editProjectPrompt(value: string) {
 }
 
 it.each([
-  "first snapshot",
-  "watch registration",
-  "direct read"
-] as const)("publishes the first confirmed document after temporary input is withdrawn during the %s", async (stage) => {
+  ["first snapshot", "withdraw"],
+  ["watch registration", "withdraw"],
+  ["direct read", "withdraw"],
+  ["first snapshot", "keep"],
+  ["first snapshot", "resolve"],
+  ["first snapshot", "reject"]
+] as const)("preserves save intent during the %s and after %s", async (stage, action) => {
   const h = await harness();
+  const update = vi.mocked(h.bridge.updateProjectPrompt);
   const original = "Bravo\r\ninstructions";
   h.promptFiles.set(bravo.rootPath, original);
   const snapshot = deferred<ReturnType<typeof projectSnapshot>>();
@@ -43,7 +47,11 @@ it.each([
   expect(textbox("Project")).toHaveValue("");
   const button = screen.getByRole("button", { name: "Save Project Prompt" });
   editProjectPrompt("x");
-  editProjectPrompt("");
+  if (action === "withdraw" || action === "keep") {
+    save("Project");
+    expect(update).not.toHaveBeenCalled();
+  }
+  if (action === "withdraw") editProjectPrompt("");
   await act(async () => {
     if (stage === "first snapshot")
       snapshot.resolve(projectSnapshot({ projectPromptMarkdown: original }));
@@ -51,11 +59,36 @@ it.each([
     read.resolve(original);
     await loading;
   });
-  expect(textbox("Project")).toHaveValue("Bravo\ninstructions");
   expect(button).toBeEnabled();
+  if (action === "withdraw") {
+    expect(textbox("Project")).toHaveValue("Bravo\ninstructions");
+    save("Project");
+    expect(update).not.toHaveBeenCalled();
+    expect(h.promptFiles.get(bravo.rootPath)).toBe(original);
+    return;
+  }
+  expect(textbox("Project")).toHaveValue("x");
+  const receipt = deferred<string>();
+  if (action !== "keep")
+    update.mockImplementationOnce(async (root) => {
+      const stored = await receipt.promise;
+      h.promptFiles.set(root, stored);
+      return stored;
+    });
+  await act(async () => save("Project"));
+  if (action !== "keep") {
+    expect(button).toBeDisabled();
+    editProjectPrompt("");
+    await act(async () => {
+      if (action === "resolve") receipt.resolve("x");
+      else receipt.reject(new Error("write failed"));
+    });
+    if (action === "reject") expect(h.setError).toHaveBeenCalledWith("write failed");
+  }
+  expect(textbox("Project")).toHaveValue(action === "reject" ? "Bravo\ninstructions" : "x");
+  expect(h.promptFiles.get(bravo.rootPath)).toBe(action === "reject" ? original : "x");
   save("Project");
-  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
-  expect(h.promptFiles.get(bravo.rootPath)).toBe(original);
+  expect(update).toHaveBeenCalledExactlyOnceWith(bravo.rootPath, "x");
 });
 
 it.each([

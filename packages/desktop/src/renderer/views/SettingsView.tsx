@@ -99,6 +99,11 @@ export function SettingsView({
   );
   const settingsViewportRef = useRef<HTMLDivElement>(null);
   const projectPromptAvailable = Boolean(selectedProject && updateProjectPrompt);
+  const projectPromptSaveDisabled =
+    !projectPromptAvailable ||
+    projectPromptMarkdown === undefined ||
+    projectDraft.saving ||
+    (!projectDraft.dirty && !projectPromptSaveReady);
   const projectPromptPolicyAvailable = Boolean(
     selectedProject && projectPromptPolicy && updateProjectPromptPolicy
   );
@@ -150,16 +155,14 @@ export function SettingsView({
                 onGlobalPromptSave={globalDraft.save}
                 onProjectPromptDraftChange={projectDraft.edit}
                 onProjectPromptSave={() => {
-                  if (projectDraft.dirty) void projectDraft.save();
+                  if (!projectPromptSaveDisabled && projectDraft.dirty) void projectDraft.save();
                 }}
                 onProjectSelect={selectProject}
                 projectPromptAvailable={projectPromptAvailable}
                 projectPromptDraft={projectDraft.draft}
                 projectPromptPolicy={projectPromptPolicy}
                 projectPromptPolicyAvailable={projectPromptPolicyAvailable}
-                projectPromptSaveDisabled={
-                  projectDraft.saving || (!projectDraft.dirty && !projectPromptSaveReady)
-                }
+                projectPromptSaveDisabled={projectPromptSaveDisabled}
                 projectSelectorAvailable={projectSelectorAvailable}
                 projects={projects}
                 refreshRuntimeTools={refreshRuntimeTools}

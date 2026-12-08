@@ -45,12 +45,11 @@ export function usePromptDraft(
       lifecycle.current.revision += 1;
       setEditDraft((previous) => {
         const startedWhileReading = previous?.startedWhileReading ?? confirmed === undefined;
-        if (startedWhileReading && value === "" && (submitted === null || submitted === value))
-          return null;
+        if (startedWhileReading && value === "") return null;
         return { value, startedWhileReading };
       });
     },
-    [confirmed, submitted]
+    [confirmed]
   );
   const save = useCallback(async () => {
     if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection) return;
