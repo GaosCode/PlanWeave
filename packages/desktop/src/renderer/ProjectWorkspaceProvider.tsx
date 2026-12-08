@@ -313,6 +313,7 @@ export function ProjectWorkspaceProvider({
     createTaskCanvas: createTaskCanvasInSession,
     deleteTaskCanvas: deleteTaskCanvasInSession,
     duplicateTaskCanvas: duplicateTaskCanvasInSession,
+    getPendingCanvasWrites,
     openBlockInspector: handleOpenBlockInspector,
     openProject: openProjectInSession,
     openTaskInspector: handleOpenTaskInspector,
@@ -341,6 +342,7 @@ export function ProjectWorkspaceProvider({
       desktopProject,
       clearRemoteWorkspace: remoteWorkspace.clear,
       captureViewNavigation: shellInput.captureViewNavigation,
+      getPendingCanvasWrites,
       invalidateCanvasReload,
       openProjectInSession,
       setError

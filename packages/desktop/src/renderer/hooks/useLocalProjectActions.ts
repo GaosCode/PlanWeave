@@ -16,6 +16,7 @@ export function useLocalProjectActions({
   desktopProject,
   clearRemoteWorkspace,
   captureViewNavigation,
+  getPendingCanvasWrites,
   invalidateCanvasReload,
   openProjectInSession,
   setError
@@ -23,6 +24,7 @@ export function useLocalProjectActions({
   desktopProject: ReturnType<typeof useDesktopProject>;
   clearRemoteWorkspace: () => void;
   captureViewNavigation: () => () => boolean;
+  getPendingCanvasWrites: ReturnType<typeof useDesktopProjectSession>["getPendingCanvasWrites"];
   invalidateCanvasReload: (workspaceRoot: string) => void;
   openProjectInSession: OpenProject;
   setError: (message: string | null) => void;
@@ -68,6 +70,11 @@ export function useLocalProjectActions({
           let selectedProject = project;
           let selectedCanvasId = canvasId;
           if (read && api) {
+            const writes = getPendingCanvasWrites(project.workspaceRoot);
+            if (writes.length > 0) {
+              await Promise.allSettled(writes.map((write) => write.result));
+              if (!isCurrent()) return;
+            }
             read.invalidated = false;
             try {
               selectedCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
@@ -159,6 +166,7 @@ export function useLocalProjectActions({
       captureViewNavigation,
       clearRemoteWorkspace,
       desktopProject.selectedProject?.rootPath,
+      getPendingCanvasWrites,
       openProjectInSession,
       setError
     ]

@@ -56,7 +56,11 @@ export function useDesktopProjectSession({
   setSelectedBlock,
   setSelectedRunRecord
 }: UseDesktopProjectSessionArgs) {
-  const pendingCanvasWrite = useRef<PendingCanvasWrite | null>(null);
+  const pendingCanvasWrites = useRef(new Map<string, Set<PendingCanvasWrite>>());
+  const getPendingCanvasWrites = useCallback(
+    (workspaceRoot: string) => Array.from(pendingCanvasWrites.current.get(workspaceRoot) ?? []),
+    []
+  );
   const renameErrorClear = useRef<{
     projectRoot: string;
     canvasId: string;
@@ -269,13 +273,17 @@ export function useDesktopProjectSession({
             isCurrent: selection.isCurrent,
             result: bridge.selectTaskCanvas(project.rootPath, nextCanvasId)
           };
-          pendingCanvasWrite.current = write;
+          const writes =
+            pendingCanvasWrites.current.get(project.workspaceRoot) ?? new Set<PendingCanvasWrite>();
+          writes.add(write);
+          pendingCanvasWrites.current.set(project.workspaceRoot, writes);
           try {
             await write.result;
           } catch (caught) {
             throw new DesktopCanvasSelectionError(caught);
           } finally {
-            if (pendingCanvasWrite.current === write) pendingCanvasWrite.current = null;
+            writes.delete(write);
+            if (writes.size === 0) pendingCanvasWrites.current.delete(project.workspaceRoot);
           }
           if (!selection.isCurrent() || options.isOwnerCurrent?.() === false) return;
         }
@@ -313,7 +321,7 @@ export function useDesktopProjectSession({
   const { invalidateCanvasReload, reloadCurrentCanvas } = useCurrentCanvasReload(
     projectState,
     openProject,
-    pendingCanvasWrite,
+    getPendingCanvasWrites,
     setError
   );
 
@@ -507,6 +515,7 @@ export function useDesktopProjectSession({
     createProjectFromTaskCanvas,
     deleteTaskCanvas,
     duplicateTaskCanvas,
+    getPendingCanvasWrites,
     openBlockInspector,
     openProject,
     openTaskInspector,

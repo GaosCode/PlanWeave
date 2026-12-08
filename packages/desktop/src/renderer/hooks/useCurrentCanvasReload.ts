@@ -1,4 +1,4 @@
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useRef } from "react";
 import type { DesktopProjectSnapshot, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { useDesktopProject } from "./useDesktopProject";
@@ -29,7 +29,7 @@ export function useCurrentCanvasReload(
     selectedCanvasId
   }: ReturnType<typeof useDesktopProject>,
   openProject: OpenPersistedCanvas,
-  pendingWrite: RefObject<PendingCanvasWrite | null>,
+  getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[],
   setError: (message: string) => void
 ) {
   const owner = useRef<ReturnType<typeof captureProjectSelection> | null>(null);
@@ -50,8 +50,10 @@ export function useCurrentCanvasReload(
     const isCurrent = () => ownsReload() && selection.isCurrent();
     const canAdopt = () => ownsReload() && !read.invalidated;
     try {
-      const write = pendingWrite.current;
-      if (write?.isCurrent()) {
+      const write = getPendingCanvasWrites(selectedProject.workspaceRoot).find((pendingWrite) =>
+        pendingWrite.isCurrent()
+      );
+      if (write) {
         try {
           await write.result;
         } catch (error) {
@@ -114,7 +116,7 @@ export function useCurrentCanvasReload(
     captureProjectNavigation,
     captureProjectSelection,
     openProject,
-    pendingWrite,
+    getPendingCanvasWrites,
     source,
     refreshProjectDerivedState,
     selectedCanvasId,

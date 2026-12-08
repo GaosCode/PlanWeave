@@ -4,6 +4,11 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { DesktopAgentDetection, ExecutionHost } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
+import {
+  expectScope,
+  harness as canvasSelectionHarness,
+  otherProject
+} from "./helpers/desktopCanvasSelectionHarness";
 import { deferred, project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 import { graph } from "./helpers/graphFixtures";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
@@ -12,6 +17,149 @@ import { buildExecutorOptionViews } from "../renderer/executors/executorOptionVi
 import { createTranslator } from "../renderer/i18n";
 
 afterEach(cleanupRendererTestEnvironment);
+
+describe("opening a project's map while its canvas choices are settling", () => {
+  const finalCanvas = "canvas-second";
+  const earlierCanvas = "canvas-earlier";
+
+  it.each([
+    "earlier",
+    "later",
+    "earlier rejection"
+  ] as const)("waits for both canvas writes when the %s reply returns first", async (firstReply) => {
+    const h = await canvasSelectionHarness();
+    const earlier = deferred<string>();
+    const later = deferred<string>();
+    const onOpened = vi.fn();
+    let active = "canvas-main";
+    const read = vi.mocked(h.bridge.getActiveTaskCanvasId).mockImplementation(async () => active);
+    vi.mocked(h.bridge.selectTaskCanvas)
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(later.promise);
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    let map!: Promise<void>;
+    act(() => {
+      first = h.result.current.local.openLocalProject(project, earlierCanvas);
+      second = h.result.current.local.openLocalProject(project, finalCanvas);
+      map = h.result.current.local.openLocalProject(project, undefined, { onOpened });
+    });
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => {
+      if (firstReply === "earlier") earlier.resolve(earlierCanvas);
+      if (firstReply === "later") later.resolve(finalCanvas);
+      if (firstReply === "earlier rejection") earlier.reject(new Error("earlier write failed"));
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(onOpened).not.toHaveBeenCalled();
+    await act(async () => {
+      active = finalCanvas;
+      if (firstReply === "later") earlier.resolve(earlierCanvas);
+      else later.resolve(finalCanvas);
+      await Promise.all([first, second, map]);
+    });
+    expect(read).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expectScope(h, project, finalCanvas);
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: finalCanvas })
+    );
+    expect(onOpened).toHaveBeenCalledOnce();
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a rejected write and opens the still persisted canvas", async () => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const onOpened = vi.fn();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    let started!: Promise<void>;
+    let map!: Promise<void>;
+    act(() => {
+      started = h.result.current.local.openLocalProject(project, finalCanvas);
+      map = h.result.current.local.openLocalProject(project, undefined, { onOpened });
+    });
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+    await act(async () => {
+      write.reject(new Error("canvas write timed out"));
+      await Promise.all([started, map]);
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      finalCanvas
+    );
+    expect(onOpened).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "another project",
+    "settings"
+  ] as const)("discards a waiting map after opening %s", async (destination) => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const target = otherProject();
+    const onOpened = vi.fn();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    let selecting!: Promise<void>;
+    let map!: Promise<void>;
+    act(() => {
+      selecting = h.result.current.local.openLocalProject(project, finalCanvas);
+      map = h.result.current.local.openLocalProject(project, undefined, { onOpened });
+    });
+    if (destination === "another project") {
+      await act(async () => h.result.current.local.openLocalProject(target));
+      expectScope(h, target, "canvas-main");
+    } else h.view.version += 1;
+    await act(async () => {
+      write.resolve(finalCanvas);
+      await Promise.all([selecting, map]);
+    });
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalledWith(project.rootPath);
+    expectScope(
+      h,
+      destination === "another project" ? target : project,
+      destination === "another project" ? "canvas-main" : finalCanvas
+    );
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "resolve",
+    "reject"
+  ] as const)("ignores the old map's %s after another project takes over", async (outcome) => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const read = deferred<string>();
+    const target = otherProject();
+    const onOpened = vi.fn();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockReturnValueOnce(read.promise);
+    let selecting!: Promise<void>;
+    let map!: Promise<void>;
+    act(() => {
+      selecting = h.result.current.local.openLocalProject(project, finalCanvas);
+      map = h.result.current.local.openLocalProject(project, undefined, { onOpened });
+    });
+    await act(async () => write.resolve(finalCanvas));
+    await waitFor(() =>
+      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath)
+    );
+    await act(async () => h.result.current.local.openLocalProject(target));
+    h.setError("latest error");
+    await act(async () => {
+      if (outcome === "resolve") read.resolve(finalCanvas);
+      else read.reject(new Error("stale read failed"));
+      await Promise.all([selecting, map]);
+    });
+    expectScope(h, target, "canvas-main");
+    expect(h.setError).toHaveBeenLastCalledWith("latest error");
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: target.rootPath })
+    );
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+});
 
 const nativeHost: ExecutionHost = { kind: "native" };
 const ubuntuHost: ExecutionHost = { kind: "wsl", distribution: "Ubuntu" };

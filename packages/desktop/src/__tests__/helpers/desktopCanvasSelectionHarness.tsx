@@ -88,6 +88,7 @@ export async function harness(autoSelectInitialProject = false) {
           const version = view.version;
           return () => view.version === version;
         },
+        getPendingCanvasWrites: session.getPendingCanvasWrites,
         invalidateCanvasReload: session.invalidateCanvasReload,
         openProjectInSession: session.openProject,
         setError
