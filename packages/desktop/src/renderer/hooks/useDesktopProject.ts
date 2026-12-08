@@ -195,6 +195,7 @@ export function useDesktopProject({
   }, [clearProjectState, planweaveHome, selectCanvas]);
 
   const {
+    promptReadPending,
     promptIsWatched,
     handleOpenProject,
     loadProject,
@@ -314,7 +315,8 @@ export function useDesktopProject({
     projectPromptSaveReady: Boolean(
       promptIsWatched && graph && !projectLoading && projectPromptMarkdown !== null
     ),
-    projectPromptMarkdown,
+    projectPromptMarkdown:
+      projectPromptMarkdown === null && promptReadPending ? undefined : projectPromptMarkdown,
     projectPromptPolicy,
     projectRefreshing,
     refreshProjects,

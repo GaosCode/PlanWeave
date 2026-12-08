@@ -136,6 +136,13 @@ export function useDesktopProjectLoader({
   t,
   updateSettings
 }: UseDesktopProjectLoaderArgs) {
+  const [promptRead, setPromptRead] = useState<{ isCurrent: () => boolean } | null>(null);
+  const beginPromptRead = useCallback((isCurrent: () => boolean) => {
+    if (!isCurrent()) return () => undefined;
+    const owner = { isCurrent };
+    setPromptRead(owner);
+    return () => setPromptRead((active) => (active === owner ? null : active));
+  }, []);
   const promptWrites = useRef({ markdown: 0, policy: 0 });
   const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
     null
@@ -259,7 +266,9 @@ export function useDesktopProjectLoader({
           Boolean(write?.isCurrent());
         if (write && current())
           void write.stored.then((stored) => {
-            if (stored) return readPrompt(registration, current, reportError);
+            if (!stored || !current()) return;
+            const finishPromptRead = beginPromptRead(current);
+            return readPrompt(registration, current, reportError).finally(finishPromptRead);
           });
       };
       const refreshPrompt = async (revision: number, registration: PackageWatch | null = null) => {
@@ -275,6 +284,7 @@ export function useDesktopProjectLoader({
           canvasRef,
           () => isCurrent() && request.graph.isCurrent() && revision === fileRevision()
         );
+      const finishPromptRead = beginPromptRead(() => isCurrent() && request.writeScope().prompt);
       try {
         try {
           const initial = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
@@ -336,6 +346,7 @@ export function useDesktopProjectLoader({
                 confirmWatchedPrompt(registration, latest.snapshot.projectPromptMarkdown);
               else verifyAfterWrite(registration);
               promptNeedsVerification = false;
+              finishPromptRead();
               if (request.graph.isCurrent()) await refreshDiagnostics(fileRevision());
             }
           } else if (!preparedSnapshot) {
@@ -359,11 +370,13 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
+        finishPromptRead();
         if (loadRequest.isCurrent()) selection.finishLoading();
       }
     },
     [
       applyDesktopProjectSnapshot,
+      beginPromptRead,
       beginProjectRequest,
       beginProjectSelection,
       beginSnapshotRequest,
@@ -489,7 +502,12 @@ export function useDesktopProjectLoader({
       };
       let promptPublished = false;
       try {
-        const snapshot = await bridge.getDesktopProjectSnapshot(canvasRef);
+        const finishPromptRead = beginPromptRead(
+          () => options.isOwnerCurrent?.() !== false && writeScope().prompt
+        );
+        const snapshot = await bridge
+          .getDesktopProjectSnapshot(canvasRef)
+          .finally(finishPromptRead);
         if (!assertCurrent()) return;
         if (options.requireGraph) requireDesktopSnapshotGraph(snapshot);
         const publishSnapshotDiagnostics = applyDesktopProjectSnapshot(
@@ -521,6 +539,7 @@ export function useDesktopProjectLoader({
     },
     [
       applyDesktopProjectSnapshot,
+      beginPromptRead,
       beginSnapshotRequest,
       confirmWatchedPrompt,
       refreshDesktopGraphDiagnostics,
@@ -790,6 +809,7 @@ export function useDesktopProjectLoader({
   );
 
   return {
+    promptReadPending: Boolean(promptRead?.isCurrent()),
     promptIsWatched: Boolean(
       verifiedPromptWatch?.isCurrent() && verifiedPromptWatch === packageWatch.current
     ),

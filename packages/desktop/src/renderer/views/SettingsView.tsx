@@ -93,7 +93,7 @@ export function SettingsView({
   );
   const globalDraft = usePromptDraft(
     settings.planweaveHome,
-    globalPromptMarkdown,
+    globalPromptMarkdown ?? null,
     updateGlobalPrompt,
     setError
   );

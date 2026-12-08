@@ -35,7 +35,7 @@ type AppSettingsRouteProps = {
   setError?: (message: string | null) => void;
   settings: DesktopUiSettings;
   projectPromptSaveReady: boolean;
-  projectPromptMarkdown: string | null;
+  projectPromptMarkdown: string | null | undefined;
   projectPromptPolicy: ProjectPromptPolicy | null;
   t: ReturnType<typeof createTranslator>;
   updateProjectPrompt: (markdown: string) => Promise<boolean>;

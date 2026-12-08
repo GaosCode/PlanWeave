@@ -1,156 +1,110 @@
 /* @vitest-environment jsdom */
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { DesktopBridgeApi, ProjectPromptPolicy } from "@planweave-ai/runtime";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ProjectPromptPolicy } from "@planweave-ai/runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDesktopBridgeMock } from "./desktopBridgeMock";
+import { harness, save, textbox } from "./helpers/settingsPromptHarness";
 import { deferred, project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
-import { defaultDesktopSettings } from "../renderer/settings";
-import { createTranslator } from "../renderer/i18n";
 
 afterEach(cleanupRendererTestEnvironment);
 
-async function harness(globalBody = "global-base") {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  );
-  const promptFiles = new Map<string, string>();
-  const listeners = new Set<Parameters<DesktopBridgeApi["onPackageFileChanged"]>[0]>();
-  const bridge = createDesktopBridgeMock({
-    onPackageFileChanged: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    readProjectPrompt: vi.fn<DesktopBridgeApi["readProjectPrompt"]>(
-      async (root) => promptFiles.get(root) ?? `base-${root}`
-    ),
-    listProjects: vi.fn().mockResolvedValue([]),
-    readGlobalPrompt: vi.fn().mockResolvedValue(globalBody),
-    updateGlobalPrompt: vi.fn<DesktopBridgeApi["updateGlobalPrompt"]>(async (text) => text),
-    updateProjectPrompt: vi.fn<DesktopBridgeApi["updateProjectPrompt"]>(async (root, text) => {
-      promptFiles.set(root, text);
-      return text;
-    }),
-    updateProjectPromptPolicy: vi.fn<DesktopBridgeApi["updateProjectPromptPolicy"]>(
-      async (_, patch) => ({ includeGlobalPrompt: patch.includeGlobalPrompt !== false })
-    ),
-    getDesktopProjectSnapshot: vi.fn<DesktopBridgeApi["getDesktopProjectSnapshot"]>(async (ref) =>
-      projectSnapshot({
-        projectPromptMarkdown: `base-${ref.projectRoot}`,
-        projectPromptPolicy: { includeGlobalPrompt: true }
-      })
-    )
+const bravo = { ...project, projectId: "P-B", rootPath: "/tmp/b", sourceRoot: "/tmp/b" };
+
+function editProjectPrompt(value: string) {
+  fireEvent.change(textbox("Project"), { target: { value } });
+}
+
+it.each([
+  "first snapshot",
+  "watch registration",
+  "direct read"
+] as const)("publishes the first confirmed document after temporary input is withdrawn during the %s", async (stage) => {
+  const h = await harness();
+  const original = "Bravo\r\ninstructions";
+  h.promptFiles.set(bravo.rootPath, original);
+  const snapshot = deferred<ReturnType<typeof projectSnapshot>>();
+  const read = deferred<string>();
+  const registration = deferred<void>();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(snapshot.promise);
+  vi.mocked(h.bridge.readProjectPrompt).mockClear().mockReturnValueOnce(read.promise);
+  if (stage === "watch registration")
+    vi.mocked(h.bridge.watchPackageFiles).mockClear().mockReturnValueOnce(registration.promise);
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(bravo);
   });
-  vi.stubGlobal("planweave", bridge);
-  vi.resetModules();
-  const { useGlobalPrompt } = await import("../renderer/hooks/useGlobalPrompt");
-  const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
-  const { SettingsView } = await import("../renderer/views/SettingsView");
-  const setError = vi.fn();
-  const updateSettings = vi.fn();
-  const t = createTranslator("en");
-  let current!: ReturnType<typeof useDesktopProject> & ReturnType<typeof useGlobalPrompt>;
-  function App({ home }: { home: string }) {
-    const local = useDesktopProject({
-      planweaveHome: home,
-      setError,
-      t,
-      updateSettings,
-      autoSelectInitialProject: false
-    });
-    const global = useGlobalPrompt(setError, home);
-    current = { ...local, ...global };
-    return (
-      <SettingsView
-        agentDetectionRefreshing={false}
-        agents={[]}
-        graph={local.graph}
-        language="en"
-        refreshAgentDetections={async () => undefined}
-        refreshRuntimeTools={async () => undefined}
-        runtimeTools={{ tmux: { available: true, command: "tmux" } }}
-        projects={[project]}
-        selectedProject={local.selectedProject}
-        selectedCanvasId={local.selectedCanvasId}
-        loadProject={local.loadProject}
-        setActiveView={vi.fn()}
-        setError={setError}
-        settings={{ ...defaultDesktopSettings, planweaveHome: home }}
-        t={t}
-        updateSettings={updateSettings}
-        updateSettingsAndWait={async () => undefined}
-        globalPromptMarkdown={global.globalPromptMarkdown}
-        updateGlobalPrompt={global.updateGlobalPrompt}
-        projectPromptSaveReady={local.projectPromptSaveReady}
-        projectPromptMarkdown={local.projectPromptMarkdown}
-        projectPromptPolicy={local.projectPromptPolicy}
-        updateProjectPrompt={local.updateProjectPrompt}
-        updateProjectPromptPolicy={local.updateProjectPromptPolicy}
-      />
-    );
-  }
-  const view = render(<App home="home-a" />);
-  await waitFor(() => expect(current.globalPromptMarkdown).toBe(globalBody));
+  if (stage !== "first snapshot")
+    await act(async () => snapshot.resolve(projectSnapshot({ projectPromptMarkdown: null })));
+  if (stage === "watch registration")
+    await waitFor(() => expect(h.bridge.watchPackageFiles).toHaveBeenCalledOnce());
+  if (stage === "direct read")
+    await waitFor(() => expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath));
+  expect(textbox("Project")).toHaveValue("");
+  const button = screen.getByRole("button", { name: "Save Project Prompt" });
+  editProjectPrompt("x");
+  editProjectPrompt("");
   await act(async () => {
-    await current.loadProject(project);
+    if (stage === "first snapshot")
+      snapshot.resolve(projectSnapshot({ projectPromptMarkdown: original }));
+    registration.resolve();
+    read.resolve(original);
+    await loading;
   });
-  setError.mockClear();
-  return {
-    bridge,
-    promptFiles,
-    view,
-    setError,
-    async publishProjectBody(markdown: string) {
-      vi.mocked(bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
-        projectSnapshot({ projectPromptMarkdown: markdown })
-      );
-      await act(async () => current.refreshProjectDerivedState({ includePrompt: true }));
-    },
-    notifyFileChange(
-      registration: Parameters<DesktopBridgeApi["watchPackageFiles"]>[0],
-      path: string
-    ) {
-      for (const listener of listeners)
-        listener({
-          ...registration,
-          canvasId: registration.canvasId ?? null,
-          paths: [path],
-          triggeredAt: new Date().toISOString()
-        });
-    },
-    get current() {
-      return current;
-    },
-    setHome(home: string) {
-      view.rerender(<App home={home} />);
-    },
-    async selectProjectInHome(home: string) {
-      const registeredProject = { ...project, workspaceRoot: `/${home}/workspace` };
-      vi.mocked(bridge.listProjects).mockResolvedValueOnce([registeredProject]);
-      view.rerender(<App home={home} />);
-      await waitFor(() => expect(current.projects).toEqual([registeredProject]));
-      expect(current.selectedProject).toBeNull();
-      expect(current.projectPromptMarkdown).toBeNull();
-      await act(async () => {
-        await current.loadProject(registeredProject);
-      });
-    }
-  };
-}
-function textbox(kind: "Global" | "Project") {
-  return screen.getByRole("textbox", { name: `${kind} Prompt` });
-}
-function save(kind: "Global" | "Project") {
-  fireEvent.click(screen.getByRole("button", { name: `Save ${kind} Prompt` }));
-}
+  expect(textbox("Project")).toHaveValue("Bravo\ninstructions");
+  expect(button).toBeEnabled();
+  save("Project");
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  expect(h.promptFiles.get(bravo.rootPath)).toBe(original);
+});
+
+it.each([
+  "before failure",
+  "after failure",
+  "during retry"
+])("uses the value shown at the start of editing %s to distinguish withdrawal and explicit empty repair", async (when) => {
+  const h = await harness();
+  const initial = deferred<string>();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+    projectSnapshot({ projectPromptMarkdown: null })
+  );
+  vi.mocked(h.bridge.readProjectPrompt).mockClear().mockReturnValueOnce(initial.promise);
+  let loading!: Promise<void>;
+  act(() => {
+    loading = h.current.loadProject(bravo);
+  });
+  await waitFor(() => expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath));
+  expect(textbox("Project")).toHaveValue("");
+  if (when === "before failure") editProjectPrompt("x");
+  await act(async () => {
+    initial.reject(new Error("unreadable"));
+    await loading;
+  });
+  expect(h.setError).toHaveBeenCalledWith("unreadable");
+  if (when === "before failure") {
+    editProjectPrompt("");
+    expect(screen.getByRole("button", { name: "Save Project Prompt" })).toBeDisabled();
+  }
+  if (when === "after failure") editProjectPrompt("x");
+  const retry = deferred<ReturnType<typeof projectSnapshot>>();
+  vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(retry.promise);
+  let refresh!: Promise<void>;
+  act(() => {
+    refresh = h.current.refreshProjectDerivedState({ includePrompt: true });
+  });
+  if (when === "during retry") editProjectPrompt("x");
+  if (when !== "before failure") editProjectPrompt("");
+  await act(async () => {
+    retry.resolve(projectSnapshot({ projectPromptMarkdown: "recovered" }));
+    await refresh;
+  });
+  const repair = when === "after failure";
+  expect(textbox("Project")).toHaveValue(repair ? "" : "recovered");
+  await act(async () => save("Project"));
+  if (repair)
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(bravo.rootPath, "");
+  else expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+});
 
 it("leaves a healthy untouched project prompt on disk when a file notification is still pending", async () => {
   const h = await harness("global\r\nbase");

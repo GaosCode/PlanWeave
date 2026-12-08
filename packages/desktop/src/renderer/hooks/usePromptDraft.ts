@@ -9,13 +9,17 @@ export function usePromptDraft(
 ) {
   const selection = useMemo(() => ({ scope }), [scope]);
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
-  const [edited, setEdited] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    value: string;
+    startedWhileReading: boolean;
+  } | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
   const confirmed = useMemo(
     () => (typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : markdown),
     [markdown]
   );
   const lastConfirmed = useRef(confirmed);
+  const edited = editDraft?.value ?? null;
   const draft = edited ?? markdown ?? "";
   const dirty = edited !== null && edited !== confirmed;
   useLayoutEffect(() => {
@@ -23,7 +27,7 @@ export function usePromptDraft(
     lifecycle.current.mounted = true;
     lifecycle.current.generation += 1;
     lifecycle.current.revision = 0;
-    setEdited(null);
+    setEditDraft(null);
     setSubmitted(null);
     return () => {
       lifecycle.current.mounted = false;
@@ -34,12 +38,20 @@ export function usePromptDraft(
     const awaitingDifferentWrite =
       submitted !== null && submitted !== edited && lastConfirmed.current === confirmed;
     lastConfirmed.current = confirmed;
-    if (edited !== null && edited === confirmed && !awaitingDifferentWrite) setEdited(null);
+    if (edited !== null && edited === confirmed && !awaitingDifferentWrite) setEditDraft(null);
   }, [edited, confirmed, submitted]);
-  const edit = useCallback((value: string) => {
-    lifecycle.current.revision += 1;
-    setEdited(value);
-  }, []);
+  const edit = useCallback(
+    (value: string) => {
+      lifecycle.current.revision += 1;
+      setEditDraft((previous) => {
+        const startedWhileReading = previous?.startedWhileReading ?? confirmed === undefined;
+        if (startedWhileReading && value === "" && (submitted === null || submitted === value))
+          return null;
+        return { value, startedWhileReading };
+      });
+    },
+    [confirmed, submitted]
+  );
   const save = useCallback(async () => {
     if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection) return;
     const generation = lifecycle.current.generation;
@@ -53,7 +65,7 @@ export function usePromptDraft(
     setSubmitted(edited ?? confirmed ?? "");
     try {
       const accepted = await update(draft);
-      if (accepted && current() && lifecycle.current.revision === revision) setEdited(null);
+      if (accepted && current() && lifecycle.current.revision === revision) setEditDraft(null);
     } catch (caught) {
       if (current()) setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
