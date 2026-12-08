@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type {
   DesktopAutoRunState,
@@ -13,11 +14,143 @@ import { useState } from "react";
 import type { AppView } from "../renderer/types";
 import { createTranslator } from "../renderer/i18n";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
+import { harness, save, textbox } from "./helpers/settingsPromptHarness";
 import type { useDesktopProject } from "../renderer/hooks/useDesktopProject";
 
 afterEach(cleanupRendererTestEnvironment);
 
 type DesktopProjectState = ReturnType<typeof useDesktopProject>;
+
+describe("project prompt while selecting a canvas", () => {
+  const original = "Project A instructions\r\nDo not discard.";
+  const visibleOriginal = "Project A instructions\nDo not discard.";
+  const secondCanvasId = "canvas-second";
+  const thirdCanvasId = "canvas-third";
+
+  function editPrompt(value: string) {
+    fireEvent.change(textbox("Project"), { target: { value } });
+  }
+
+  it.each([
+    "during selection",
+    "after the snapshot"
+  ])("keeps the same project's prompt on disk when saving %s after withdrawing input", async (timing) => {
+    const h = await harness();
+    h.promptFiles.set(project.rootPath, original);
+    await h.publishProjectBody(original);
+    const selection = deferred<string>();
+    const snapshot = deferred<ReturnType<typeof projectSnapshot>>();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(selection.promise);
+    const read = vi.mocked(h.bridge.getDesktopProjectSnapshot).mockClear();
+    read.mockReturnValueOnce(snapshot.promise);
+    let opening!: Promise<void>;
+    act(() => {
+      opening = h.current.openProject(project, secondCanvasId);
+    });
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, secondCanvasId);
+    expect(textbox("Project")).toHaveValue("");
+    expect(read).not.toHaveBeenCalled();
+    editPrompt("x");
+    editPrompt("");
+    const button = screen.getByRole("button", { name: "Save Project Prompt" });
+    if (timing === "during selection") {
+      save("Project");
+      expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+      expect(button).toBeDisabled();
+    }
+    await act(async () => selection.resolve(secondCanvasId));
+    expect(read).toHaveBeenCalledWith({ projectRoot: project.rootPath, canvasId: secondCanvasId });
+    await act(async () => {
+      snapshot.resolve(projectSnapshot({ projectPromptMarkdown: original }));
+      await opening;
+    });
+    expect(h.current.selectedCanvasId).toBe(secondCanvasId);
+    expect(textbox("Project")).toHaveValue(visibleOriginal);
+    expect(button).toBeEnabled();
+    save("Project");
+    expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+    expect(h.promptFiles.get(project.rootPath)).toBe(original);
+  });
+
+  it.each([
+    ["selection", "resolve"],
+    ["selection", "reject"],
+    ["snapshot", "resolve"],
+    ["snapshot", "reject"]
+  ] as const)("keeps the latest canvas pending when the old %s handlers %s", async (phase, outcome) => {
+    const h = await harness();
+    const oldSelection = deferred<string>();
+    const oldSnapshot = deferred<ReturnType<typeof projectSnapshot>>();
+    const currentSelection = deferred<string>();
+    const select = vi.mocked(h.bridge.selectTaskCanvas);
+    select.mockReturnValueOnce(oldSelection.promise).mockReturnValueOnce(currentSelection.promise);
+    if (phase === "snapshot")
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(oldSnapshot.promise);
+    h.promptFiles.set(project.rootPath, original);
+    let oldOpen!: Promise<void>;
+    act(() => {
+      oldOpen = h.current.openProject(project, secondCanvasId);
+    });
+    if (phase === "snapshot") await act(async () => oldSelection.resolve(secondCanvasId));
+    let currentOpen!: Promise<void>;
+    act(() => {
+      currentOpen = h.current.openProject(project, thirdCanvasId);
+    });
+    await act(async () => {
+      if (phase === "selection" && outcome === "resolve") oldSelection.resolve(secondCanvasId);
+      if (phase === "snapshot" && outcome === "resolve")
+        oldSnapshot.resolve(projectSnapshot({ projectPromptMarkdown: "old prompt" }));
+      if (outcome === "reject") {
+        const previous = phase === "selection" ? oldSelection : oldSnapshot;
+        previous.reject(new Error("old canvas failed"));
+      }
+      await oldOpen;
+    });
+    expect(h.current.selectedCanvasId).toBe(thirdCanvasId);
+    expect(h.setError).not.toHaveBeenCalledWith("old canvas failed");
+    expect(textbox("Project")).toHaveValue("");
+    editPrompt("x");
+    save("Project");
+    expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+    editPrompt("");
+    await act(async () => {
+      currentSelection.resolve(thirdCanvasId);
+      await currentOpen;
+    });
+    expect(textbox("Project")).toHaveValue(visibleOriginal);
+    expect(h.promptFiles.get(project.rootPath)).toBe(original);
+  });
+
+  it.each([
+    "selection",
+    "prompt read"
+  ])("allows a manual repair after a current %s failure", async (phase) => {
+    const h = await harness();
+    if (phase === "selection") {
+      vi.mocked(h.bridge.selectTaskCanvas).mockRejectedValueOnce(new Error("cannot select canvas"));
+      await act(async () => {
+        await expect(h.current.openProject(project, secondCanvasId)).rejects.toThrow(
+          "cannot select canvas"
+        );
+      });
+    } else {
+      vi.mocked(h.bridge.selectTaskCanvas).mockResolvedValueOnce(secondCanvasId);
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(projectSnapshot());
+      vi.mocked(h.bridge.readProjectPrompt).mockRejectedValueOnce(new Error("cannot read prompt"));
+      await act(async () => h.current.openProject(project, secondCanvasId));
+      expect(h.setError).toHaveBeenCalledWith("cannot read prompt");
+    }
+    const button = screen.getByRole("button", { name: "Save Project Prompt" });
+    expect(button).toBeDisabled();
+    editPrompt("repaired project prompt");
+    expect(button).toBeEnabled();
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      "repaired project prompt"
+    );
+  });
+});
 
 function latestAutoRunState(patch: Partial<DesktopAutoRunState> = {}): DesktopAutoRunState {
   const base: DesktopAutoRunState = {

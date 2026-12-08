@@ -48,11 +48,26 @@ export async function harness(globalBody = "global-base") {
   vi.resetModules();
   const { useGlobalPrompt } = await import("../../renderer/hooks/useGlobalPrompt");
   const { useDesktopProject } = await import("../../renderer/hooks/useDesktopProject");
+  const { useDesktopProjectSession } = await import(
+    "../../renderer/hooks/useDesktopProjectSession"
+  );
   const { SettingsView } = await import("../../renderer/views/SettingsView");
   const setError = vi.fn();
   const updateSettings = vi.fn();
   const t = createTranslator("en");
-  let current!: ReturnType<typeof useDesktopProject> & ReturnType<typeof useGlobalPrompt>;
+  const noop = () => undefined;
+  const sessionActions = {
+    captureErrorClear: () => noop,
+    clearSelectedBlockRecords: noop,
+    language: "en" as const,
+    selectBlock: async () => undefined,
+    setActiveView: noop,
+    setBlockInspectorOpen: noop,
+    setError,
+    setSelectedBlock: noop,
+    setSelectedRunRecord: noop
+  };
+  let current!: ReturnType<typeof useDesktopProjectSession> & ReturnType<typeof useGlobalPrompt>;
   function App({ home }: { home: string }) {
     const local = useDesktopProject({
       planweaveHome: home,
@@ -61,8 +76,9 @@ export async function harness(globalBody = "global-base") {
       updateSettings,
       autoSelectInitialProject: false
     });
+    const session = useDesktopProjectSession({ ...sessionActions, projectState: local });
     const global = useGlobalPrompt(setError, home);
-    current = { ...local, ...global };
+    current = { ...session, ...global };
     return (
       <SettingsView
         agentDetectionRefreshing={false}

@@ -316,7 +316,10 @@ export function useDesktopProject({
       promptIsWatched && graph && !projectLoading && projectPromptMarkdown !== null
     ),
     projectPromptMarkdown:
-      projectPromptMarkdown === null && promptReadPending ? undefined : projectPromptMarkdown,
+      projectPromptMarkdown === null &&
+      ((selectedProject !== null && projectLoading) || promptReadPending)
+        ? undefined
+        : projectPromptMarkdown,
     projectPromptPolicy,
     projectRefreshing,
     refreshProjects,
