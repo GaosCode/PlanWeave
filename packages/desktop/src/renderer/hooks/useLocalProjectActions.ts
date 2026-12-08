@@ -2,7 +2,10 @@ import { useCallback, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
 import type { useDesktopProject } from "./useDesktopProject";
-import type { useDesktopProjectSession } from "./useDesktopProjectSession";
+import {
+  DesktopCanvasSelectionError,
+  type useDesktopProjectSession
+} from "./useDesktopProjectSession";
 import { useGraphHistoryActions } from "./useGraphHistoryActions";
 
 type OpenProject = ReturnType<typeof useDesktopProjectSession>["openProject"];
@@ -49,7 +52,9 @@ export function useLocalProjectActions({
     async (project: DesktopProjectSummary, canvasId?: string | null, options?: OpenOptions) => {
       const projectIntent = beginProjectNavigation();
       const viewIsCurrent = captureViewNavigation();
-      const isCurrent = () => projectIntent.isCurrent() && viewIsCurrent();
+      const ownsNavigation = () =>
+        projectIntent.isCurrent() && options?.isOwnerCurrent?.() !== false;
+      const isCurrent = () => ownsNavigation() && viewIsCurrent();
       const api = bridge;
       const read =
         api && canvasId === undefined
@@ -79,16 +84,63 @@ export function useLocalProjectActions({
             reportError: (message) => {
               if (isCurrent() && !read?.invalidated) setError(message);
             },
+            isOwnerCurrent: ownsNavigation,
             preserveNavigation: true,
             recordCanvasSelection: canvasId === undefined ? false : options?.recordCanvasSelection
           });
-          const selection = captureProjectSelection();
+          let selection = captureProjectSelection();
           try {
             await loading;
           } catch (caught) {
-            if (!isCurrent()) return;
+            const ownsSelection = () => ownsNavigation() && selection.isCurrent();
+            if (!ownsSelection()) return;
             if (read?.invalidated) continue;
-            throw caught;
+            if (
+              !(caught instanceof DesktopCanvasSelectionError) ||
+              !api ||
+              desktopProject.selectedProject?.rootPath !== project.rootPath
+            ) {
+              if (isCurrent()) throw caught;
+              return;
+            }
+
+            const recovery = { workspaceRoot: project.workspaceRoot, invalidated: false };
+            pending.current = recovery;
+            const reportRecoveryError = (message: string) => {
+              if (ownsSelection() && !recovery.invalidated)
+                setError(`${caught.message}\n${message}`);
+            };
+            setError(caught.message);
+            try {
+              do {
+                recovery.invalidated = false;
+                try {
+                  const activeCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+                  if (!ownsSelection() || recovery.invalidated) continue;
+                  const restoring = openProjectInSession(
+                    { ...project, activeCanvasId },
+                    activeCanvasId,
+                    {
+                      isOwnerCurrent: () => ownsNavigation() && !recovery.invalidated,
+                      preserveError: true,
+                      preserveNavigation: true,
+                      recordCanvasSelection: false,
+                      reportError: reportRecoveryError
+                    }
+                  );
+                  selection = captureProjectSelection();
+                  await restoring;
+                } catch (recoveryError) {
+                  reportRecoveryError(
+                    recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
+                  );
+                }
+              } while (ownsSelection() && recovery.invalidated);
+            } finally {
+              if (pending.current === recovery) pending.current = null;
+            }
+            if (options?.throwOnErrors && ownsSelection()) throw caught;
+            return;
           }
           if (read?.invalidated) continue;
           if (isCurrent() && selection.isCurrent()) await options?.onOpened?.();
@@ -103,6 +155,7 @@ export function useLocalProjectActions({
       captureProjectSelection,
       captureViewNavigation,
       clearRemoteWorkspace,
+      desktopProject.selectedProject?.rootPath,
       openProjectInSession,
       setError
     ]

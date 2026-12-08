@@ -18,6 +18,12 @@ import { resolveProjectCanvasId, useDesktopProject } from "./useDesktopProject";
 
 type DesktopProjectState = ReturnType<typeof useDesktopProject>;
 
+export class DesktopCanvasSelectionError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 type UseDesktopProjectSessionArgs = {
   captureErrorClear: CaptureDesktopErrorClear;
   clearSelectedBlockRecords: () => void;
@@ -266,6 +272,8 @@ export function useDesktopProjectSession({
           pendingCanvasWrite.current = write;
           try {
             await write.result;
+          } catch (caught) {
+            throw new DesktopCanvasSelectionError(caught);
           } finally {
             if (pendingCanvasWrite.current === write) pendingCanvasWrite.current = null;
           }
@@ -288,7 +296,7 @@ export function useDesktopProjectSession({
           options.reportError
         );
       } catch (caught) {
-        if (selection.isCurrent()) throw caught;
+        if (selection.isCurrent() && options.isOwnerCurrent?.() !== false) throw caught;
       } finally {
         selection.finishLoading();
       }
