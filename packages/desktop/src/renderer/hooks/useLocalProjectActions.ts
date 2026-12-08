@@ -28,11 +28,13 @@ export function useLocalProjectActions({
   setError: (message: string | null) => void;
 }) {
   const { beginProjectNavigation, captureProjectSelection, handleOpenProject } = desktopProject;
-  const pending = useRef<PendingCanvasRead | null>(null);
+  const pendingReads = useRef(new Set<PendingCanvasRead>());
   const onHistoryCommit = useCallback(
     (workspaceRoot: string) => {
       invalidateCanvasReload(workspaceRoot);
-      if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
+      for (const read of pendingReads.current) {
+        if (read.workspaceRoot === workspaceRoot) read.invalidated = true;
+      }
     },
     [invalidateCanvasReload]
   );
@@ -52,15 +54,15 @@ export function useLocalProjectActions({
     async (project: DesktopProjectSummary, canvasId?: string | null, options?: OpenOptions) => {
       const projectIntent = beginProjectNavigation();
       const viewIsCurrent = captureViewNavigation();
-      const ownsNavigation = () =>
-        projectIntent.isCurrent() && options?.isOwnerCurrent?.() !== false;
+      const hasExternalOwner = () => options?.isOwnerCurrent?.() !== false;
+      const ownsNavigation = () => projectIntent.isCurrent() && hasExternalOwner();
       const isCurrent = () => ownsNavigation() && viewIsCurrent();
       const api = bridge;
       const read =
         api && canvasId === undefined
           ? { workspaceRoot: project.workspaceRoot, invalidated: false }
           : null;
-      pending.current = read;
+      if (read) pendingReads.current.add(read);
       try {
         while (isCurrent()) {
           let selectedProject = project;
@@ -84,7 +86,7 @@ export function useLocalProjectActions({
             reportError: (message) => {
               if (isCurrent() && !read?.invalidated) setError(message);
             },
-            isOwnerCurrent: ownsNavigation,
+            isOwnerCurrent: hasExternalOwner,
             preserveNavigation: true,
             recordCanvasSelection: canvasId === undefined ? false : options?.recordCanvasSelection
           });
@@ -92,7 +94,7 @@ export function useLocalProjectActions({
           try {
             await loading;
           } catch (caught) {
-            const ownsSelection = () => ownsNavigation() && selection.isCurrent();
+            const ownsSelection = () => hasExternalOwner() && selection.isCurrent();
             if (!ownsSelection()) return;
             if (read?.invalidated) continue;
             if (
@@ -105,12 +107,12 @@ export function useLocalProjectActions({
             }
 
             const recovery = { workspaceRoot: project.workspaceRoot, invalidated: false };
-            pending.current = recovery;
+            pendingReads.current.add(recovery);
             const reportRecoveryError = (message: string) => {
-              if (ownsSelection() && !recovery.invalidated)
+              if (ownsSelection() && projectIntent.isCurrent() && !recovery.invalidated)
                 setError(`${caught.message}\n${message}`);
             };
-            setError(caught.message);
+            if (projectIntent.isCurrent()) setError(caught.message);
             try {
               do {
                 recovery.invalidated = false;
@@ -121,7 +123,7 @@ export function useLocalProjectActions({
                     { ...project, activeCanvasId },
                     activeCanvasId,
                     {
-                      isOwnerCurrent: () => ownsNavigation() && !recovery.invalidated,
+                      isOwnerCurrent: () => hasExternalOwner() && !recovery.invalidated,
                       preserveError: true,
                       preserveNavigation: true,
                       recordCanvasSelection: false,
@@ -137,9 +139,10 @@ export function useLocalProjectActions({
                 }
               } while (ownsSelection() && recovery.invalidated);
             } finally {
-              if (pending.current === recovery) pending.current = null;
+              pendingReads.current.delete(recovery);
             }
-            if (options?.throwOnErrors && ownsSelection()) throw caught;
+            if (options?.throwOnErrors && ownsSelection() && projectIntent.isCurrent())
+              throw caught;
             return;
           }
           if (read?.invalidated) continue;
@@ -147,7 +150,7 @@ export function useLocalProjectActions({
           return;
         }
       } finally {
-        if (pending.current === read) pending.current = null;
+        if (read) pendingReads.current.delete(read);
       }
     },
     [

@@ -123,7 +123,7 @@ describe("failed local canvas selection", () => {
     expect(onOpened).not.toHaveBeenCalled();
   });
 
-  it("stops an old recovery when a new implicit opening is still reading its canvas", async () => {
+  it("finishes the current recovery while a new implicit opening is still reading its canvas", async () => {
     const h = await harness();
     const oldRead = deferred<string>();
     const newRead = deferred<string>();
@@ -138,8 +138,8 @@ describe("failed local canvas selection", () => {
       oldRead.resolve("canvas-main");
       await oldOpen;
     });
-    expect(h.result.current.state.selectedCanvasId).toBe(failedCanvas);
-    expect(h.bridge.watchPackageFiles).toHaveBeenCalledTimes(1);
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.watchPackageFiles).toHaveBeenCalledTimes(2);
     await act(async () => {
       newRead.resolve("canvas-new");
       expect(await newOpen).toBeUndefined();

@@ -14,12 +14,120 @@ import { useState } from "react";
 import type { AppView } from "../renderer/types";
 import { createTranslator } from "../renderer/i18n";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
+import {
+  expectScope,
+  harness as canvasSelectionHarness,
+  otherProject
+} from "./helpers/desktopCanvasSelectionHarness";
 import { harness, save, textbox } from "./helpers/settingsPromptHarness";
 import type { useDesktopProject } from "../renderer/hooks/useDesktopProject";
 
 afterEach(cleanupRendererTestEnvironment);
 
 type DesktopProjectState = ReturnType<typeof useDesktopProject>;
+
+describe("local project navigation while another project is reading", () => {
+  const nextCanvas = "canvas-branch";
+  const newerProject = otherProject();
+  const newerError = new Error("cannot read newer project");
+
+  it.each([
+    "failed",
+    "cancelled by settings",
+    "adopted"
+  ] as const)("settles the current selection when the other project is %s", async (outcome) => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const read = deferred<string>();
+    const openedA = vi.fn();
+    const openedB = vi.fn();
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockReturnValueOnce(read.promise);
+    let first!: Promise<void>;
+    let next!: Promise<void>;
+    act(() => {
+      first = h.result.current.local.openLocalProject(project, nextCanvas, { onOpened: openedA });
+    });
+    act(() => {
+      next = h.result.current.local.openLocalProject(newerProject, undefined, {
+        onOpened: openedB
+      });
+    });
+    await waitFor(() =>
+      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(newerProject.rootPath)
+    );
+    if (outcome === "cancelled by settings") h.view.version += 1;
+    await act(async () => {
+      if (outcome === "failed") read.reject(newerError);
+      else read.resolve("canvas-newer");
+      await next;
+    });
+    const lastError = h.setError.mock.lastCall;
+    const newestWatch = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall;
+    await act(async () => {
+      write.resolve(nextCanvas);
+      await first;
+    });
+    if (outcome === "adopted") {
+      expectScope(h, newerProject, "canvas-newer");
+      expect(vi.mocked(h.bridge.watchPackageFiles).mock.lastCall).toBe(newestWatch);
+      expect(openedB).toHaveBeenCalledOnce();
+    } else {
+      expectScope(h, project, nextCanvas);
+      expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          projectRoot: project.rootPath,
+          canvasId: nextCanvas
+        })
+      );
+      expect(openedB).not.toHaveBeenCalled();
+    }
+    expect(openedA).not.toHaveBeenCalled();
+    expect(h.setError.mock.lastCall).toBe(lastError);
+    if (outcome === "failed") expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, nextCanvas);
+  });
+
+  it.each([
+    "before the newer opening",
+    "after the newer failure"
+  ] as const)("recovers the current canvas when selection fails %s", async (timing) => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const restore = deferred<string>();
+    const read = vi.mocked(h.bridge.getActiveTaskCanvasId);
+    read.mockImplementation((root) =>
+      root === project.rootPath ? restore.promise : Promise.reject(newerError)
+    );
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    const onOpened = vi.fn();
+    let first!: Promise<void>;
+    act(() => {
+      first = h.result.current.local.openLocalProject(project, nextCanvas, { onOpened });
+    });
+    if (timing === "before the newer opening") {
+      await act(async () => write.reject(new Error("old selection timed out")));
+      await waitFor(() => expect(read).toHaveBeenCalledWith(project.rootPath));
+    }
+    await act(async () => h.result.current.local.openLocalProject(newerProject));
+    expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
+    await act(async () => {
+      if (timing === "after the newer failure") write.reject(new Error("old selection timed out"));
+      restore.resolve("canvas-main");
+      await first;
+    });
+    expectScope(h, project, "canvas-main");
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      })
+    );
+    expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, nextCanvas);
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+});
 
 describe("project prompt while selecting a canvas", () => {
   const original = "Project A instructions\r\nDo not discard.";
