@@ -11,7 +11,7 @@ export function usePromptDraft(
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
   const [editDraft, setEditDraft] = useState<{
     value: string;
-    startedWhileReading: boolean;
+    startedFromPlaceholder: boolean;
   } | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
   const confirmed = useMemo(
@@ -44,9 +44,9 @@ export function usePromptDraft(
     (value: string) => {
       lifecycle.current.revision += 1;
       setEditDraft((previous) => {
-        const startedWhileReading = previous?.startedWhileReading ?? confirmed === undefined;
-        if (startedWhileReading && value === "") return null;
-        return { value, startedWhileReading };
+        const startedFromPlaceholder = previous?.startedFromPlaceholder ?? confirmed === undefined;
+        if (startedFromPlaceholder && value === "") return null;
+        return { value, startedFromPlaceholder };
       });
     },
     [confirmed]

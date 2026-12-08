@@ -95,7 +95,7 @@ it.each([
   "before failure",
   "after failure",
   "during retry"
-])("uses the value shown at the start of editing %s to distinguish withdrawal and explicit empty repair", async (when) => {
+])("withdraws a draft started on unconfirmed text %s", async (when) => {
   const h = await harness();
   const initial = deferred<string>();
   vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
@@ -114,29 +114,25 @@ it.each([
     await loading;
   });
   expect(h.setError).toHaveBeenCalledWith("unreadable");
-  if (when === "before failure") {
-    editProjectPrompt("");
-    expect(screen.getByRole("button", { name: "Save Project Prompt" })).toBeDisabled();
-  }
   if (when === "after failure") editProjectPrompt("x");
+  if (when !== "during retry") editProjectPrompt("");
   const retry = deferred<ReturnType<typeof projectSnapshot>>();
   vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(retry.promise);
   let refresh!: Promise<void>;
   act(() => {
     refresh = h.current.refreshProjectDerivedState({ includePrompt: true });
   });
-  if (when === "during retry") editProjectPrompt("x");
-  if (when !== "before failure") editProjectPrompt("");
+  if (when === "during retry") {
+    editProjectPrompt("x");
+    editProjectPrompt("");
+  }
   await act(async () => {
     retry.resolve(projectSnapshot({ projectPromptMarkdown: "recovered" }));
     await refresh;
   });
-  const repair = when === "after failure";
-  expect(textbox("Project")).toHaveValue(repair ? "" : "recovered");
+  expect(textbox("Project")).toHaveValue("recovered");
   await act(async () => save("Project"));
-  if (repair)
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(bravo.rootPath, "");
-  else expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
 });
 
 it("leaves a healthy untouched project prompt on disk when a file notification is still pending", async () => {
@@ -325,12 +321,14 @@ it("protects a pristine save while the authoritative prompt is pending and after
   expect(h.setError).toHaveBeenCalledWith("cannot read project prompt");
   expect(h.current.projectPromptMarkdown).toBeNull();
   expect(saveButton).toBeDisabled();
-  fireEvent.change(textbox("Project"), { target: { value: "manually verified repair" } });
-  fireEvent.change(textbox("Project"), { target: { value: "" } });
+  editProjectPrompt("manually verified repair");
   expect(saveButton).toBeEnabled();
   save("Project");
   await waitFor(() =>
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "")
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
+      project.rootPath,
+      "manually verified repair"
+    )
   );
 });
 

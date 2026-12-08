@@ -87,7 +87,7 @@ export function SettingsView({
   }, []);
   const projectDraft = usePromptDraft(
     JSON.stringify([settings.planweaveHome, selectedProject?.rootPath ?? null]),
-    projectPromptMarkdown,
+    projectPromptMarkdown ?? undefined,
     updateProjectPrompt,
     setError
   );

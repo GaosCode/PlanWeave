@@ -124,8 +124,10 @@ describe("project prompt while selecting a canvas", () => {
   it.each([
     "selection",
     "prompt read"
-  ])("allows a manual repair after a current %s failure", async (phase) => {
+  ])("discards withdrawal after a current %s failure and saves a manual repair", async (phase) => {
     const h = await harness();
+    h.promptFiles.set(project.rootPath, original);
+    await h.publishProjectBody(original);
     if (phase === "selection") {
       vi.mocked(h.bridge.selectTaskCanvas).mockRejectedValueOnce(new Error("cannot select canvas"));
       await act(async () => {
@@ -141,6 +143,13 @@ describe("project prompt while selecting a canvas", () => {
       expect(h.setError).toHaveBeenCalledWith("cannot read prompt");
     }
     const button = screen.getByRole("button", { name: "Save Project Prompt" });
+    expect(h.current.projectLoading).toBe(false);
+    expect(textbox("Project")).toHaveValue("");
+    editPrompt("x");
+    editPrompt("");
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+    expect(h.promptFiles.get(project.rootPath)).toBe(original);
     expect(button).toBeDisabled();
     editPrompt("repaired project prompt");
     expect(button).toBeEnabled();
@@ -149,6 +158,22 @@ describe("project prompt while selecting a canvas", () => {
       project.rootPath,
       "repaired project prompt"
     );
+    expect(h.promptFiles.get(project.rootPath)).toBe("repaired project prompt");
+  });
+
+  it.each([
+    "",
+    original
+  ])("treats confirmed text %j as project content when editing to empty", async (body) => {
+    const h = await harness();
+    h.promptFiles.set(project.rootPath, body);
+    await h.publishProjectBody(body);
+    expect(textbox("Project")).toHaveValue(body ? visibleOriginal : "");
+    if (!body) editPrompt("x");
+    editPrompt("");
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(body ? 1 : 0);
+    expect(h.promptFiles.get(project.rootPath)).toBe("");
   });
 });
 
