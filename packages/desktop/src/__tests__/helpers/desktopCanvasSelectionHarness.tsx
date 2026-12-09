@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
+import { useCallback } from "react";
 import { expect, vi } from "vitest";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
 import {
@@ -46,6 +47,7 @@ export async function harness(autoSelectInitialProject = false) {
   });
   vi.stubGlobal("planweave", bridge);
   vi.resetModules();
+  const { useDesktopErrorState } = await import("../../renderer/hooks/useDesktopErrorState");
   const { useDesktopProject } = await import("../../renderer/hooks/useDesktopProject");
   const { useDesktopProjectSession } = await import(
     "../../renderer/hooks/useDesktopProjectSession"
@@ -62,18 +64,27 @@ export async function harness(autoSelectInitialProject = false) {
       home: string;
       updateSettings: (update: DesktopSettingsUpdate) => void;
     }) => {
+      const { error, setError: showError, captureErrorClear } = useDesktopErrorState();
+      const reportError = useCallback(
+        (message: string | null) => {
+          setError(message);
+          showError(message);
+        },
+        [showError]
+      );
       const state = useDesktopProject({
+        captureErrorClear,
         planweaveHome: home,
         autoSelectInitialProject,
-        setError,
+        setError: reportError,
         t: createTranslator("en"),
         updateSettings
       });
       const session = useDesktopProjectSession({
-        captureErrorClear: () => vi.fn(),
+        captureErrorClear,
         projectState: state,
         language: "en",
-        setError,
+        setError: reportError,
         clearSelectedBlockRecords,
         selectBlock: vi.fn(),
         setActiveView: vi.fn(),
@@ -91,9 +102,9 @@ export async function harness(autoSelectInitialProject = false) {
         getPendingCanvasWrites: session.getPendingCanvasWrites,
         invalidateCanvasReload: session.invalidateCanvasReload,
         openProjectInSession: session.openProject,
-        setError
+        setError: reportError
       });
-      return { state, session, local };
+      return { state, session, local, error, reportError };
     },
     { initialProps: { home: "/tmp/selection-home-a", updateSettings } }
   );

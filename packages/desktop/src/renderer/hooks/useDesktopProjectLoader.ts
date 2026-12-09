@@ -19,6 +19,7 @@ import { bridge, desktopCanvasReference } from "../bridge";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type { PendingCanvasWrite } from "./useDesktopProject";
 import type {
   ApplyDesktopProjectSnapshotOptions,
@@ -39,11 +40,13 @@ type UseDesktopProjectLoaderArgs = {
   planweaveHome: string;
   beginProjectSelection: (
     project: DesktopProjectSummary,
-    canvasId: string | null
+    canvasId: string | null,
+    preserveError?: boolean
   ) => DesktopSelectionReceipt & { finishLoading: () => void };
   beginSelectionIntent: ReturnType<
     typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
   >["beginSelectionIntent"];
+  captureErrorClear?: CaptureDesktopErrorClear;
   captureProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: ReturnType<
     typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
@@ -114,6 +117,7 @@ export function useDesktopProjectLoader({
   planweaveHome,
   beginProjectSelection,
   beginSelectionIntent,
+  captureErrorClear,
   captureProjectNavigation,
   captureProjectSelection,
   beginProjectRequest,
@@ -677,6 +681,7 @@ export function useDesktopProjectLoader({
       if (!bridge || (options.isCurrent && !options.isCurrent())) {
         return false;
       }
+      const clearError = captureErrorClear?.();
       const navigation = captureProjectNavigation();
       let request = captureProjectSelection("projects");
       let loadOwner: DesktopSelectionReceipt | null = null;
@@ -711,7 +716,8 @@ export function useDesktopProjectLoader({
           if (!describesSelection) setProjects(nextProjects);
           const selection = beginProjectSelection(
             project,
-            resolveProjectCanvasId(project, canvasId)
+            resolveProjectCanvasId(project, canvasId),
+            true
           );
           loadOwner = selection;
           request = captureProjectSelection("projects");
@@ -719,7 +725,9 @@ export function useDesktopProjectLoader({
             isOwnerCurrent: isCurrent,
             throwOnErrors: options.throwOnErrors
           });
-          return isCurrent();
+          if (!isCurrent()) return false;
+          clearError?.();
+          return true;
         };
         const requestedProject = options.selectProjectId
           ? (nextProjects.find((item) => item.projectId === options.selectProjectId) ?? null)
@@ -739,7 +747,7 @@ export function useDesktopProjectLoader({
               ? currentProject.projectId
               : currentExpandedProjectId
           );
-          setError(null);
+          clearError?.();
           return true;
         }
         if (!mayAdoptSelection()) return false;
@@ -761,7 +769,7 @@ export function useDesktopProjectLoader({
         setSelectedCanvasId(null);
         setExpandedProjectId(null);
         clearProjectState();
-        setError(null);
+        clearError?.();
         return true;
       } catch (caught) {
         if (!isCurrent() || (!loadOwner && !navigation.isCurrent())) return false;
@@ -774,6 +782,7 @@ export function useDesktopProjectLoader({
     },
     [
       beginProjectSelection,
+      captureErrorClear,
       captureProjectNavigation,
       captureProjectSelection,
       clearProjectState,

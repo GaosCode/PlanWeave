@@ -142,7 +142,6 @@ export function ProjectWorkspaceProvider({
     setError,
     setSuccessMessage,
     settings,
-    settingsHydrated,
     t,
     updateLayoutSettings,
     updateGlobalPrompt,
@@ -170,16 +169,7 @@ export function ProjectWorkspaceProvider({
     remoteWorkspace,
     selectRemoteCanvas,
     workspaceCanvasCommands
-  } = useProjectWorkspaceAuthority({
-    activeView,
-    settings,
-    settingsHydrated,
-    setActiveView,
-    setError,
-    setSuccessMessage,
-    t,
-    updateSettings
-  });
+  } = useProjectWorkspaceAuthority(shellInput);
   const lerpedNodeDrag = useLerpedNodeDrag({
     nodes,
     setNodes,

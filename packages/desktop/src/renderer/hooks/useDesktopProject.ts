@@ -14,6 +14,7 @@ import type {
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
 import {
@@ -27,6 +28,7 @@ export { resolveProjectCanvasId } from "./useDesktopProjectLoader";
 export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
 
 export type UseDesktopProjectArgs = {
+  captureErrorClear?: CaptureDesktopErrorClear;
   planweaveHome: string;
   autoSelectInitialProject?: boolean;
   initialProjectPath?: string;
@@ -37,6 +39,7 @@ export type UseDesktopProjectArgs = {
 };
 
 export function useDesktopProject({
+  captureErrorClear,
   planweaveHome,
   autoSelectInitialProject = true,
   initialProjectPath = "",
@@ -235,6 +238,7 @@ export function useDesktopProject({
     promptPublication,
     beginProjectSelection,
     beginSelectionIntent,
+    captureErrorClear,
     captureProjectNavigation,
     captureProjectSelection,
     beginProjectRequest,

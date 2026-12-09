@@ -218,6 +218,7 @@ describe("Provider Workspace Canvas session authority", () => {
       ({ settings }: { settings: DesktopUiSettings }) =>
         useProjectWorkspaceAuthority({
           activeView: "graph",
+          captureErrorClear: () => vi.fn(),
           settings,
           settingsHydrated: true,
           setActiveView: vi.fn(),

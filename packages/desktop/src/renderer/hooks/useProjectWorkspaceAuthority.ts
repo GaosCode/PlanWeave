@@ -12,6 +12,7 @@ import { collaborationSurfaceCanvasIdForView } from "../collaboration/workspaceC
 import type { createTranslator } from "../i18n";
 import type { AppView, DesktopSettingsUpdate, DesktopUiSettings } from "../types";
 import { useCollaborationSurface } from "./useCollaborationSurface";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopProject } from "./useDesktopProject";
 import { useRemoteCanvasWorkspace } from "./useRemoteCanvasWorkspace";
 import { useWorkspaceCanvasCommands } from "./useWorkspaceCanvasCommands";
@@ -19,6 +20,7 @@ import { useWorkspaceRuntime } from "./useWorkspaceRuntime";
 
 type UseProjectWorkspaceAuthorityInput = {
   activeView: AppView;
+  captureErrorClear: CaptureDesktopErrorClear;
   settings: Pick<DesktopUiSettings, "lastOpenedWorkspaceLocator" | "runtimePath" | "planweaveHome">;
   settingsHydrated: boolean;
   setActiveView: Dispatch<SetStateAction<AppView>>;
@@ -35,6 +37,7 @@ export function useProjectWorkspaceAuthority(input: UseProjectWorkspaceAuthority
     [input.settings.lastOpenedWorkspaceLocator]
   );
   const desktopProject = useDesktopProject({
+    captureErrorClear: input.captureErrorClear,
     planweaveHome: input.settings.planweaveHome,
     autoSelectInitialProject: persistedWorkspaceLocator === null,
     initialProjectPath: input.settings.runtimePath,

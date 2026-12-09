@@ -375,6 +375,96 @@ describe("project catalog ownership during a newer navigation", () => {
   });
 });
 
+describe("error ownership for an older project catalog refresh", () => {
+  it.each([
+    ["ready", true],
+    ["ready", false],
+    ["empty", true],
+    ["empty", false],
+    ["canvas load", true],
+    ["canvas load", false]
+  ] as const)("clears only the captured error for %s (new error: %s)", async (scope, newerError) => {
+    const h = await canvasSelectionHarness();
+    const list = deferred<DesktopProjectSummary[]>();
+    const snapshot = deferred<DesktopProjectSnapshot>();
+    const newCanvas = scope === "canvas load";
+    vi.mocked(h.bridge.listProjects).mockReturnValueOnce(list.promise);
+    if (newCanvas)
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(snapshot.promise);
+    let refresh!: Promise<boolean>;
+    act(() => {
+      h.result.current.reportError("Original error");
+      refresh = h.result.current.state.refreshProjects(
+        newCanvas ? { selectProjectId: project.projectId, selectCanvasId: selected } : undefined
+      );
+      if (newerError) h.result.current.reportError("Newer error");
+    });
+    await act(async () => list.resolve(scope === "empty" ? [] : [twoCanvases]));
+    if (newCanvas) {
+      expect(h.result.current.state.projectLoading).toBe(true);
+      expect(h.result.current.error).toBe(newerError ? "Newer error" : "Original error");
+    }
+    await act(async () => {
+      if (newCanvas) snapshot.resolve(projectSnapshot());
+      expect(await refresh).toBe(true);
+    });
+    expect(h.result.current.error).toBe(newerError ? "Newer error" : null);
+    expect(h.result.current.state.selectedCanvasId).toBe(
+      scope === "empty" ? null : newCanvas ? selected : "canvas-main"
+    );
+  });
+
+  it.each([
+    "before",
+    "after"
+  ] as const)("preserves Bravo's real read error returning %s the old list", async (order) => {
+    const h = await canvasSelectionHarness();
+    const bravo = otherProject();
+    const list = deferred<DesktopProjectSummary[]>();
+    const reader = deferred<string>();
+    vi.mocked(h.bridge.listProjects).mockReturnValueOnce(list.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockReturnValueOnce(reader.promise);
+    let refresh!: Promise<boolean>;
+    let navigate!: Promise<void>;
+    act(() => {
+      refresh = h.result.current.state.refreshProjects();
+      navigate = h.result.current.local.openLocalProject(bravo);
+    });
+    const fail = async () => {
+      await act(async () => {
+        reader.reject(new Error("Bravo could not open"));
+        await navigate;
+      });
+      expect(h.result.current.error).toBe("Bravo could not open");
+    };
+    if (order === "before") await fail();
+    await act(async () => {
+      list.resolve([project, bravo]);
+      expect(await refresh).toBe(true);
+    });
+    if (order === "after") await fail();
+    expect(h.result.current.error).toBe("Bravo could not open");
+    expectScope(h, project, "canvas-main");
+  });
+
+  it("keeps the actual failure reported by the new canvas loader", async () => {
+    const h = await canvasSelectionHarness();
+    vi.mocked(h.bridge.listProjects).mockResolvedValueOnce([twoCanvases]);
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockRejectedValueOnce(
+      new Error("Snapshot failed")
+    );
+    await act(async () => {
+      h.result.current.reportError("Original error");
+      await h.result.current.state.refreshProjects({
+        selectProjectId: project.projectId,
+        selectCanvasId: selected
+      });
+    });
+    expect(h.result.current.error).toBe("Snapshot failed");
+    expect(h.result.current.state.projectLoading).toBe(false);
+  });
+});
+
 describe("opening a project's map while its canvas choices are settling", () => {
   const finalCanvas = "canvas-second";
   const earlierCanvas = "canvas-earlier";
