@@ -198,6 +198,183 @@ describe("refreshing the project catalog during a canvas selection", () => {
   });
 });
 
+describe("project catalog ownership during a newer navigation", () => {
+  it.each([
+    "missing project",
+    "empty catalog",
+    "explicit destination",
+    "catalog rejection",
+    "compatible catalog",
+    "newer navigation rejection"
+  ] as const)("reconciles a delayed %s without taking over the newer project intent", async (catalogResult) => {
+    const h = await canvasSelectionHarness();
+    const bravo = otherProject();
+    const atlas = {
+      ...bravo,
+      projectId: "P-ATLAS",
+      rootPath: "/tmp/atlas",
+      workspaceRoot: "/tmp/atlas"
+    };
+    const list = vi.mocked(h.bridge.listProjects);
+    list.mockResolvedValueOnce([project, bravo, atlas]);
+    await act(async () => h.result.current.state.refreshProjects());
+    const catalog = deferred<DesktopProjectSummary[]>();
+    const active = deferred<string>();
+    list.mockReturnValueOnce(catalog.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockReturnValueOnce(active.promise);
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockClear();
+    h.setError.mockClear();
+    const onOpened = vi.fn();
+    let refresh!: Promise<boolean>;
+    let navigation!: Promise<void>;
+    act(() => {
+      refresh = h.result.current.state.refreshProjects(
+        catalogResult === "explicit destination" ? { selectProjectId: atlas.projectId } : undefined
+      );
+      navigation = h.result.current.local.openLocalProject(bravo, undefined, { onOpened });
+    });
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(bravo.rootPath);
+
+    const compatible = { ...project, name: "Updated current project" };
+    await act(async () => {
+      if (catalogResult === "catalog rejection") catalog.reject(new Error("obsolete directory"));
+      else if (catalogResult === "empty catalog") catalog.resolve([]);
+      else if (catalogResult === "explicit destination" || catalogResult === "compatible catalog")
+        catalog.resolve([compatible, bravo, atlas]);
+      else catalog.resolve([atlas, bravo]);
+      await refresh;
+    });
+    expectScope(h, project, "canvas-main");
+    expect(
+      h.result.current.state.projects.some((item) => item.projectId === project.projectId)
+    ).toBe(true);
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+    expect(h.setError).not.toHaveBeenCalledWith("obsolete directory");
+    expect(onOpened).not.toHaveBeenCalled();
+    if (catalogResult === "compatible catalog")
+      expect(h.result.current.state.selectedProject?.name).toBe(compatible.name);
+
+    await act(async () => {
+      if (catalogResult === "newer navigation rejection")
+        active.reject(new Error("Bravo read failed"));
+      else active.resolve("canvas-main");
+      await navigation;
+    });
+    if (catalogResult === "newer navigation rejection") {
+      expectScope(h, project, "canvas-main");
+      expect(h.setError).toHaveBeenLastCalledWith("Bravo read failed");
+      expect(onOpened).not.toHaveBeenCalled();
+    } else {
+      expectScope(h, bravo, "canvas-main");
+      expect(onOpened).toHaveBeenCalledOnce();
+    }
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectRoot:
+          catalogResult === "newer navigation rejection" ? project.rootPath : bravo.rootPath,
+        canvasId: "canvas-main"
+      })
+    );
+  });
+
+  it("finishes a previously admitted catalog selection when a later project read fails", async () => {
+    const h = await canvasSelectionHarness();
+    const bravo = otherProject();
+    const snapshot = deferred<DesktopProjectSnapshot>();
+    vi.mocked(h.bridge.listProjects).mockResolvedValueOnce([twoCanvases, bravo]);
+    const snapshots = vi.mocked(h.bridge.getDesktopProjectSnapshot);
+    snapshots.mockClear().mockReturnValueOnce(snapshot.promise);
+    let refresh!: Promise<boolean>;
+    act(() => {
+      refresh = h.result.current.state.refreshProjects({
+        selectProjectId: project.projectId,
+        selectCanvasId: selected
+      });
+    });
+    await waitFor(() => expect(snapshots).toHaveBeenCalled());
+    const failure = new Error("newer Bravo read failed");
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockRejectedValueOnce(failure);
+    await act(async () => h.result.current.local.openLocalProject(bravo));
+    expect(h.setError).toHaveBeenLastCalledWith(failure.message);
+
+    await act(async () => {
+      snapshot.resolve(
+        projectSnapshot({ graph: { ...graph, projectTitle: `${project.rootPath}:${selected}` } })
+      );
+      expect(await refresh).toBe(true);
+    });
+    expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${selected}`);
+    expect(h.setError).toHaveBeenLastCalledWith(failure.message);
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: project.rootPath, canvasId: selected })
+    );
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "pending write",
+    "active ID read"
+  ] as const)("keeps the newer project intent when catalog recovery is in its %s", async (phase) => {
+    const h = await canvasSelectionHarness();
+    const bravo = otherProject();
+    const write = deferred<string>();
+    const read = deferred<string>();
+    const bravoRead = deferred<string>();
+    const active = vi
+      .mocked(h.bridge.getActiveTaskCanvasId)
+      .mockImplementation((root) => (root === project.rootPath ? read.promise : bravoRead.promise));
+    const list = vi.mocked(h.bridge.listProjects);
+    list.mockResolvedValueOnce([twoCanvases, bravo]);
+    await act(async () => h.result.current.state.refreshProjects());
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    let selecting!: Promise<void>;
+    act(() => {
+      selecting = h.result.current.local.openLocalProject(twoCanvases, selected);
+    });
+    if (phase === "active ID read") {
+      await act(async () => {
+        write.resolve(selected);
+        await selecting;
+      });
+    }
+    list.mockResolvedValueOnce([project, bravo]);
+    let refresh!: Promise<boolean>;
+    await act(async () => {
+      refresh = h.result.current.state.refreshProjects();
+    });
+    if (phase === "active ID read")
+      expect(active).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    else expect(active).not.toHaveBeenCalled();
+    let navigation!: Promise<void>;
+    act(() => {
+      navigation = h.result.current.local.openLocalProject(bravo);
+    });
+    await act(async () => {
+      write.resolve(selected);
+      read.resolve("canvas-main");
+      await Promise.all([selecting, refresh]);
+    });
+    expectScope(h, project, selected);
+    expect(h.result.current.state.projects[0]?.taskCanvases.map((item) => item.canvasId)).toContain(
+      selected
+    );
+    expect(active.mock.calls.map(([root]) => root)).toEqual(
+      phase === "active ID read" ? [project.rootPath, bravo.rootPath] : [bravo.rootPath]
+    );
+    await act(async () => {
+      bravoRead.resolve("canvas-main");
+      await navigation;
+    });
+    expectScope(h, bravo, "canvas-main");
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: bravo.rootPath, canvasId: "canvas-main" })
+    );
+  });
+});
+
 describe("opening a project's map while its canvas choices are settling", () => {
   const finalCanvas = "canvas-second";
   const earlierCanvas = "canvas-earlier";

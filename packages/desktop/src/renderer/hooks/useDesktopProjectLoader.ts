@@ -44,6 +44,7 @@ type UseDesktopProjectLoaderArgs = {
   beginSelectionIntent: ReturnType<
     typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
   >["beginSelectionIntent"];
+  captureProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: ReturnType<
     typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
   >["captureProjectSelection"];
@@ -113,6 +114,7 @@ export function useDesktopProjectLoader({
   planweaveHome,
   beginProjectSelection,
   beginSelectionIntent,
+  captureProjectNavigation,
   captureProjectSelection,
   beginProjectRequest,
   beginSnapshotRequest,
@@ -675,42 +677,62 @@ export function useDesktopProjectLoader({
       if (!bridge || (options.isCurrent && !options.isCurrent())) {
         return false;
       }
+      const navigation = captureProjectNavigation();
       let request = captureProjectSelection("projects");
       let loadOwner: DesktopSelectionReceipt | null = null;
       const isCurrent = () => (loadOwner ?? request).isCurrent() && options.isCurrent?.() !== false;
-      const loadRefreshedProject = async (
-        project: DesktopProjectSummary,
-        canvasId?: string | null
-      ) => {
-        const selection = beginProjectSelection(project, resolveProjectCanvasId(project, canvasId));
-        loadOwner = selection;
-        request = captureProjectSelection("projects");
-        await loadProject(project, canvasId, selection, {
-          isOwnerCurrent: isCurrent,
-          throwOnErrors: options.throwOnErrors
-        });
-      };
+      const mayAdoptSelection = () => isCurrent() && navigation.isCurrent();
       setProjectRefreshing(true);
       try {
         const nextProjects = await bridge.listProjects();
         if (!isCurrent()) return false;
-        setProjects(nextProjects);
+        const { projectRoot, canvasId, hasGraph } = currentCanvasRef.current;
+        const currentProject =
+          nextProjects.find((item) => item.rootPath === projectRoot) ??
+          nextProjects.find(
+            (item) =>
+              selectedProject?.rootPath === projectRoot &&
+              item.projectId === selectedProject?.projectId
+          ) ??
+          null;
+        const hasCurrentCanvas = currentProject?.taskCanvases.some(
+          (canvas) => canvas.canvasId === canvasId
+        );
+        const describesSelection =
+          projectRoot === null ||
+          (currentProject?.rootPath === projectRoot && (canvasId === null || hasCurrentCanvas));
+        if (describesSelection) setProjects(nextProjects);
+
+        const loadRefreshedProject = async (
+          project: DesktopProjectSummary,
+          canvasId?: string | null
+        ) => {
+          if (!mayAdoptSelection()) return false;
+          if (!describesSelection) setProjects(nextProjects);
+          const selection = beginProjectSelection(
+            project,
+            resolveProjectCanvasId(project, canvasId)
+          );
+          loadOwner = selection;
+          request = captureProjectSelection("projects");
+          await loadProject(project, canvasId, selection, {
+            isOwnerCurrent: isCurrent,
+            throwOnErrors: options.throwOnErrors
+          });
+          return isCurrent();
+        };
         const requestedProject = options.selectProjectId
           ? (nextProjects.find((item) => item.projectId === options.selectProjectId) ?? null)
           : null;
         if (requestedProject) {
-          await loadRefreshedProject(requestedProject, options.selectCanvasId);
-          return isCurrent();
+          return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
-        const currentProject =
-          nextProjects.find((item) => item.projectId === selectedProject?.projectId) ??
-          nextProjects.find((item) => item.rootPath === selectedProject?.rootPath) ??
-          null;
-        const { canvasId, hasGraph } = currentCanvasRef.current;
-        const hasCurrentCanvas = currentProject?.taskCanvases.some(
-          (canvas) => canvas.canvasId === canvasId
-        );
-        if (currentProject && hasCurrentCanvas && (hasGraph || isSelectionLoading())) {
+        if (
+          describesSelection &&
+          currentProject &&
+          hasCurrentCanvas &&
+          (hasGraph || isSelectionLoading())
+        ) {
           setSelectedProject(currentProject);
           setExpandedProjectId((currentExpandedProjectId) =>
             currentExpandedProjectId === selectedProject?.projectId
@@ -720,22 +742,21 @@ export function useDesktopProjectLoader({
           setError(null);
           return true;
         }
+        if (!mayAdoptSelection()) return false;
         if (currentProject) {
           const writes = getPendingCanvasWrites(currentProject.workspaceRoot);
           if (writes.length > 0) {
             await Promise.allSettled(writes.map((write) => write.result));
-            if (!isCurrent()) return false;
+            if (!mayAdoptSelection()) return false;
           }
           const activeCanvasId = await bridge.getActiveTaskCanvasId(currentProject.rootPath);
-          if (!isCurrent()) return false;
-          await loadRefreshedProject({ ...currentProject, activeCanvasId }, activeCanvasId);
-          return isCurrent();
+          return await loadRefreshedProject({ ...currentProject, activeCanvasId }, activeCanvasId);
         }
         const nextProject = nextProjects[0];
         if (nextProject) {
-          await loadRefreshedProject(nextProject);
-          return isCurrent();
+          return await loadRefreshedProject(nextProject);
         }
+        if (!describesSelection) setProjects(nextProjects);
         setSelectedProject(null);
         setSelectedCanvasId(null);
         setExpandedProjectId(null);
@@ -743,7 +764,7 @@ export function useDesktopProjectLoader({
         setError(null);
         return true;
       } catch (caught) {
-        if (!isCurrent()) return false;
+        if (!isCurrent() || (!loadOwner && !navigation.isCurrent())) return false;
         setError(errorMessage(caught));
         if (options.throwOnErrors) throw caught;
         return false;
@@ -753,6 +774,7 @@ export function useDesktopProjectLoader({
     },
     [
       beginProjectSelection,
+      captureProjectNavigation,
       captureProjectSelection,
       clearProjectState,
       currentCanvasRef,

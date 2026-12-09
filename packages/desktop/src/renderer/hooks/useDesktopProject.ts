@@ -235,6 +235,7 @@ export function useDesktopProject({
     promptPublication,
     beginProjectSelection,
     beginSelectionIntent,
+    captureProjectNavigation,
     captureProjectSelection,
     beginProjectRequest,
     beginSnapshotRequest,
