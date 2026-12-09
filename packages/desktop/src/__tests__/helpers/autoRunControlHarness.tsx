@@ -15,6 +15,8 @@ import { createTranslator } from "../../renderer/i18n";
 type UseAutoRunControl = typeof import("../../renderer/hooks/useAutoRunControl").useAutoRunControl;
 type AutoRunControlArgs = Parameters<UseAutoRunControl>[0];
 
+const captureErrorClear: AutoRunControlArgs["captureErrorClear"] = () => (publish) => publish?.();
+
 export const project: DesktopProjectSummary = {
   projectId: "P-001",
   name: "Demo project",
@@ -155,10 +157,11 @@ export async function loadAutoRunControl() {
   return {
     ...module,
     useAutoRunControl: (
-      input: Omit<AutoRunControlArgs, "runtimeAvailability"> &
-        Partial<Pick<AutoRunControlArgs, "runtimeAvailability">>
+      input: Omit<AutoRunControlArgs, "captureErrorClear" | "runtimeAvailability"> &
+        Partial<Pick<AutoRunControlArgs, "captureErrorClear" | "runtimeAvailability">>
     ) =>
       module.useAutoRunControl({
+        captureErrorClear,
         runtimeAvailability: { kind: "not_applicable" },
         ...input
       })
@@ -170,6 +173,7 @@ export function defaultAutoRunControlArgs(
 ): AutoRunControlArgs {
   return {
     autoRunState: null,
+    captureErrorClear,
     runtimeAvailability: { kind: "not_applicable" },
     openRunWorkspace: vi.fn(),
     selectedCanvasId: "canvas-main",

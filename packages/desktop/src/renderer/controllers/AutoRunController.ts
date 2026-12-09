@@ -18,6 +18,7 @@ import { usePackageFileSync, type PackageFileSyncCompletion } from "../hooks/use
 import type { WorkspaceTabsAutoRunProps, WorkspaceTabsFileSyncProps } from "../views/WorkspaceTabs";
 import type { CollaborationRuntimeAvailabilityView } from "../collaboration/runtimeAvailabilityView";
 import type { CanvasLocator } from "../../shared/canvasLocator";
+import type { CaptureDesktopErrorClear } from "../hooks/useDesktopErrorState";
 
 export type AutoRunController = WorkspaceTabsAutoRunProps & {
   startAutoRunWithScope: ReturnType<typeof useAutoRunControl>["startAutoRunWithScope"];
@@ -37,6 +38,7 @@ export function createFileSyncController(props: FileSyncController): FileSyncCon
 
 export function useAutoRunController({
   autoRunState,
+  captureErrorClear,
   openRunWorkspace,
   onAutoRunDerivedStateRefresh,
   onPositionCommit,
@@ -57,6 +59,7 @@ export function useAutoRunController({
   resetWorkspaceRuntime
 }: {
   autoRunState: DesktopAutoRunState | null;
+  captureErrorClear: CaptureDesktopErrorClear;
   openRunWorkspace: (locator: {
     projectRoot: string;
     canvasId: string;
@@ -104,6 +107,7 @@ export function useAutoRunController({
     stopAutoRunControlDrag
   } = useAutoRunControl({
     autoRunState,
+    captureErrorClear,
     onAutoRunDerivedStateRefresh,
     selectedCanvasId,
     selectedBlock,

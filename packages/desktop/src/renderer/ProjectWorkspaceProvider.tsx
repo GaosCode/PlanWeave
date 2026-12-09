@@ -463,6 +463,7 @@ export function ProjectWorkspaceProvider({
 
   const autoRunController = useAutoRunController({
     autoRunState,
+    captureErrorClear,
     onAutoRunDerivedStateRefresh: refreshGraph,
     selectedCanvasId: activeCanvasId,
     selectedBlock,

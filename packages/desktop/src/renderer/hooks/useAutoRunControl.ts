@@ -26,6 +26,7 @@ import type {
 import type { CollaborationRuntimeAvailabilityView } from "../collaboration/runtimeAvailabilityView";
 import type { CanvasLocator } from "../../shared/canvasLocator";
 import { useAutoRunSelectionGuard } from "./useAutoRunSelectionGuard";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import {
   collaborationRuntimeOperationsAllowed,
   collaborationRuntimeResetAllowed,
@@ -47,6 +48,7 @@ export type EndpointScopeRunPhase =
 
 type UseAutoRunControlArgs = {
   autoRunState: DesktopAutoRunState | null;
+  captureErrorClear: CaptureDesktopErrorClear;
   onAutoRunDerivedStateRefresh?: () => Promise<void>;
   selectedCanvasId: string | null;
   selectedBlock: DesktopBlockDetail | null;
@@ -168,6 +170,7 @@ function positionFromPointer(
 
 export function useAutoRunControl({
   autoRunState,
+  captureErrorClear,
   onAutoRunDerivedStateRefresh,
   selectedCanvasId,
   selectedBlock,
@@ -330,6 +333,7 @@ export function useAutoRunControl({
     }
     let cancelled = false;
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
+    const publishErrorIfCurrent = captureErrorClear();
     const shouldUseLatestEffectiveRun =
       autoRunState?.phase === "completed" && autoRunState.stepCount === 0;
     const loadRetrospective =
@@ -350,7 +354,9 @@ export function useAutoRunControl({
             return;
           }
           setAutoRunRetrospective(null);
-          setError(caught instanceof Error ? caught.message : String(caught));
+          publishErrorIfCurrent(() =>
+            setError(caught instanceof Error ? caught.message : String(caught))
+          );
         }
       });
     return () => {
@@ -361,6 +367,7 @@ export function useAutoRunControl({
     autoRunRunId,
     autoRunState?.phase,
     autoRunState?.stepCount,
+    captureErrorClear,
     selectedCanvasId,
     selectedProject,
     setAutoRunState,

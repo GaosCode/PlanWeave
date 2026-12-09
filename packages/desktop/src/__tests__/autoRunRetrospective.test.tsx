@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { renderHook, waitFor } from "@testing-library/react";
+import type {
+  DesktopAutoRunRetrospectiveSummary,
+  DesktopProjectSummary
+} from "@planweave-ai/runtime";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   autoRunState,
@@ -12,12 +16,108 @@ import {
   selectedBlock,
   stubAutoRunControlBridge
 } from "./helpers/autoRunControlHarness";
+import { deferred } from "./helpers/desktopProjectFixtures";
 
 afterEach(() => {
   cleanupAutoRunControlTestEnvironment();
 });
 
 describe("auto run control hook retrospective", () => {
+  it.each([
+    ["getAutoRunRetrospective", "refresh first"],
+    ["getAutoRunRetrospective", "retrospective first"],
+    ["getLatestAutoRunRetrospective", "refresh first"],
+    ["getLatestAutoRunRetrospective", "retrospective first"]
+  ] as const)("keeps the manual refresh error for %s with %s", async (method, order) => {
+    const run =
+      method === "getAutoRunRetrospective"
+        ? autoRunState({ phase: "blocked", stepCount: 1 })
+        : null;
+    const retrospective = deferred<DesktopAutoRunRetrospectiveSummary | null>();
+    const projectList = deferred<DesktopProjectSummary[]>();
+    const refreshError = "EACCES: permission denied, scandir '/tmp/home/projects'";
+    const retrospectiveError = "EACCES: permission denied, open '/tmp/demo/auto-runs/state.json'";
+    const bridge = stubAutoRunControlBridge(
+      createDesktopBridgeMock({
+        listProjects: vi.fn().mockReturnValue(projectList.promise),
+        [method]: vi.fn().mockReturnValue(retrospective.promise)
+      })
+    );
+    vi.resetModules();
+    const { useAutoRunController } = await import("../renderer/controllers/AutoRunController");
+    const { useDesktopErrorState } = await import("../renderer/hooks/useDesktopErrorState");
+    const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
+    const t = createTranslator("en");
+    const updateSettings = vi.fn();
+    const setAutoRunState = vi.fn();
+    const { result } = renderHook(() => {
+      const { error, setError, captureErrorClear } = useDesktopErrorState();
+      const { refreshProjects } = useDesktopProject({
+        captureErrorClear,
+        planweaveHome: "/tmp/home",
+        setError,
+        settingsHydrated: false,
+        t,
+        updateSettings
+      });
+      useAutoRunController({
+        autoRunState: run,
+        captureErrorClear,
+        onAutoRunDerivedStateRefresh: vi.fn(),
+        onPositionCommit: vi.fn(),
+        openRunWorkspace: vi.fn(),
+        position: null,
+        runtimeAvailability: { kind: "not_applicable" },
+        selectedBlock: null,
+        selectedCanvasId: "canvas-main",
+        selectedProject: project,
+        selectedTaskPanelId: null,
+        setAutoRunState,
+        setError,
+        t,
+        tmuxMonitoringEnabled: false
+      });
+      return { refreshProjects, error };
+    });
+
+    const ref = { projectRoot: project.rootPath, canvasId: "canvas-main" };
+    expect(bridge[method]).toHaveBeenCalledExactlyOnceWith(...(run ? [ref, run.runId] : [ref]));
+    expect(
+      run ? bridge.getLatestAutoRunRetrospective : bridge.getAutoRunRetrospective
+    ).not.toHaveBeenCalled();
+
+    let refresh = Promise.resolve(false);
+    act(() => {
+      refresh = result.current.refreshProjects();
+    });
+    expect(bridge.listProjects).toHaveBeenCalledTimes(1);
+
+    const failRefresh = async () => {
+      await act(async () => {
+        projectList.reject(new Error(refreshError));
+        expect(await refresh).toBe(false);
+      });
+      expect(result.current.error).toBe(refreshError);
+    };
+    const failRetrospective = async () => {
+      await act(async () => {
+        retrospective.reject(new Error(retrospectiveError));
+      });
+    };
+
+    if (order === "refresh first") {
+      await failRefresh();
+      await failRetrospective();
+    } else {
+      await failRetrospective();
+      expect(result.current.error).toBe(retrospectiveError);
+      await failRefresh();
+    }
+
+    expect(result.current.error).toBe(refreshError);
+    expect(setAutoRunState).not.toHaveBeenCalled();
+  });
+
   it("loads retrospective only for non-active auto-run states", async () => {
     const runningState = autoRunState({ phase: "running", runId: "DESKTOP-RUN-ACTIVE" });
     const blockedState = autoRunState({
