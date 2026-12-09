@@ -37,7 +37,22 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     { navigation: "failure", delivery: "navigation first", refresh: "before rename" },
     { navigation: "failure", delivery: "navigation first", refresh: "after rename" },
     { navigation: "success", delivery: "navigation first", refresh: "before rename" },
-    { navigation: "success", delivery: "rename first", refresh: "after rename" }
+    { navigation: "success", delivery: "rename first", refresh: "after rename" },
+    {
+      navigation: "failure",
+      delivery: "navigation first",
+      refresh: "during successful confirmation"
+    },
+    {
+      navigation: "failure",
+      delivery: "navigation first",
+      refresh: "during rejected confirmation"
+    },
+    {
+      navigation: "success",
+      delivery: "navigation first",
+      refresh: "during successful confirmation"
+    }
   ] as const)("recovers a moved managed project with navigation $navigation, $delivery and refresh $refresh", async ({
     navigation,
     delivery,
@@ -70,6 +85,8 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     ]);
     const supersedesRecovery = navigation === "superseded recovery";
     const navigationFails = navigation === "failure" || supersedesRecovery;
+    const refreshDuringConfirmation =
+      refresh === "during successful confirmation" || refresh === "during rejected confirmation";
     let catalog = [thirdProject, secondProject, managed];
     const api = createDesktopBridgeMock({
       listProjects: vi.fn(async () => catalog),
@@ -127,7 +144,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       await act(async () => navigationResult.resolve());
       if (navigationFails) expect(screen.getByRole("alert").textContent).toBe(readError);
     }
-    if (refresh === "before rename") {
+    if (refresh === "before rename" || refreshDuringConfirmation) {
       await userEvent.click(refreshButton);
       expect(await screen.findByRole("button", { name: moved.name })).toBeVisible();
       await waitFor(() => expect(refreshButton).toBeEnabled());
@@ -138,7 +155,30 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
         expect.objectContaining({ projectRoot: stillSelected.rootPath })
       );
     }
+    const watchBeforeConfirmation = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    const confirmationStarted = deferred<void>();
+    const releaseConfirmation = deferred<void>();
+    if (refreshDuringConfirmation) {
+      vi.mocked(api.listProjects).mockImplementationOnce(async () => {
+        const read = catalog;
+        confirmationStarted.resolve();
+        await releaseConfirmation.promise;
+        if (refresh === "during rejected confirmation") throw new Error("Stale catalog failure");
+        return read;
+      });
+    }
     await act(async () => renameResult.resolve());
+    if (refreshDuringConfirmation) {
+      await confirmationStarted.promise;
+      const newerThird = { ...thirdProject, name: "Third project after second refresh" };
+      catalog = [newerThird, secondProject, moved];
+      await userEvent.click(refreshButton);
+      expect(await screen.findByRole("button", { name: newerThird.name })).toBeVisible();
+      await waitFor(() => expect(refreshButton).toBeEnabled());
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeConfirmation);
+      await act(async () => releaseConfirmation.resolve());
+      expect(screen.getByRole("button", { name: newerThird.name })).toBeVisible();
+    }
     if (supersedesRecovery) {
       expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(moved.rootPath);
       await userEvent.click(screen.getByRole("button", { name: thirdProject.name }));
@@ -175,6 +215,12 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     });
     expect(api.unwatchPackageFiles).toHaveBeenCalledWith(oldWatch);
     expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
+    if (refreshDuringConfirmation && navigation === "success") {
+      expect(watch).toEqual(watchBeforeConfirmation);
+      expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
+        expect.objectContaining({ projectRoot: moved.rootPath })
+      );
+    }
     if (!supersedesRecovery)
       expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
         expect.objectContaining({ projectRoot: thirdProject.rootPath })

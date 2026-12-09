@@ -121,22 +121,28 @@ export function useDesktopProject({
         const isRenameCurrent = () =>
           catalogSession.current === session && session.get(project.projectId) === receipt;
         const changedIdentity = updated.projectId !== project.projectId;
-        const catalogReadAtReceipt = catalogReadPublication.current;
-        const reconcile = catalogReadAtReceipt !== catalogReadAtStart;
+        const reconcile = catalogReadPublication.current !== catalogReadAtStart;
         const matchesUpdated = (item: DesktopProjectSummary) =>
           matchesProjectIdentity(item, updated);
         let confirmed = updated;
         if (reconcile) {
-          const isConfirmationCurrent = () =>
-            isRenameCurrent() && catalogReadPublication.current === catalogReadAtReceipt;
-          try {
-            const current = (await api.listProjects()).find(matchesUpdated);
-            if (!isConfirmationCurrent() || !current) return;
-            confirmed = current;
-          } catch (caught) {
-            if (isConfirmationCurrent()) throw caught;
-            return;
+          while (isRenameCurrent()) {
+            const catalogReadAtConfirmation = catalogReadPublication.current;
+            const isConfirmationCurrent = () =>
+              isRenameCurrent() && catalogReadPublication.current === catalogReadAtConfirmation;
+            try {
+              const current = (await api.listProjects()).find(matchesUpdated);
+              if (isConfirmationCurrent()) {
+                if (!current) return;
+                confirmed = current;
+                break;
+              }
+            } catch (caught) {
+              if (isConfirmationCurrent()) throw caught;
+            }
+            if (!changedIdentity) return;
           }
+          if (!isRenameCurrent()) return;
           receipt.name = confirmed.name;
         }
         const matchesOriginal = (item: DesktopProjectSummary) =>
