@@ -269,6 +269,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     await userEvent.type(input, "Renamed other{Enter}");
     await waitFor(() => expect(output).toHaveTextContent('"selected":"P-002"'));
     let newInput: HTMLElement | null = null;
+    let refreshedWatch: Parameters<DesktopBridgeApi["watchPackageFiles"]>[0] | undefined;
     if (transition === "project") {
       vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce(
         projectSnapshot({
@@ -278,6 +279,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       view.rerender(<RenameSidebar onError={onError} targetProjectId="P-003" />);
       await waitFor(() => expect(output).toHaveTextContent('"graph":"Current third graph"'));
     } else if (transition === "refresh") {
+      vi.mocked(api.getActiveTaskCanvasId).mockResolvedValueOnce("canvas-main");
       vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce(
         projectSnapshot({
           graph: { ...graph, projectTitle: "Current refreshed graph" }
@@ -285,6 +287,17 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       );
       await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
       await waitFor(() => expect(output).toHaveTextContent('"graph":"Current refreshed graph"'));
+      await waitFor(() => expect(output).toHaveTextContent('"loading":false'));
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+      expect(api.getDesktopProjectSnapshot).toHaveBeenLastCalledWith({
+        projectRoot: secondProject.rootPath,
+        canvasId: "canvas-main"
+      });
+      refreshedWatch = vi.mocked(api.watchPackageFiles).mock.calls.at(-1)?.[0];
+      expect(refreshedWatch).toMatchObject({
+        projectRoot: secondProject.rootPath,
+        canvasId: "canvas-main"
+      });
     } else if (transition === "canvas-rename") {
       const canvasInput = await openRename("canvas");
       vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce(
@@ -329,6 +342,11 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     )
       expect(output.textContent).toBe(currentState);
     if (transition !== "unmount") expect(output).toHaveTextContent('"loading":false');
+    if (transition === "refresh") {
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(refreshedWatch);
+      expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(refreshedWatch);
+      expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+    }
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(onError).not.toHaveBeenCalled();
     if (newInput) expect(newInput).toHaveValue("New draft");
@@ -552,6 +570,53 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     expect(output).toHaveTextContent('"loading":false');
     expect(output).toHaveTextContent('"refreshing":false');
     expect(output).toHaveTextContent('"graph":null');
+  });
+
+  it("restores the same-canvas watch with a healthy refresh after a rejected rename snapshot", async () => {
+    render(<RenameSidebar onError={onError} />);
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent('"loading":false'));
+    const watches = vi.mocked(api.watchPackageFiles);
+    const previousWatch = watches.mock.calls.at(-1)?.[0];
+    if (!previousWatch) throw new Error("Expected the original watch");
+    const input = await openRename("project");
+    const gate = deferred<ReturnType<typeof projectSnapshot>>();
+    const snapshots = vi.mocked(api.getDesktopProjectSnapshot);
+    snapshots.mockReturnValueOnce(gate.promise);
+    await userEvent.clear(input);
+    await userEvent.type(input, "Saved with stale read{Enter}");
+    await waitFor(() => expect(api.unwatchPackageFiles).toHaveBeenCalledWith(previousWatch));
+    vi.mocked(api.listProjects).mockRejectedValueOnce(new Error("Newer refresh failed"));
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    await userEvent.click(refresh);
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("Newer refresh failed")
+    );
+    await act(async () => gate.reject(new Error("Obsolete rename snapshot failure")));
+    expect(screen.getByRole("alert")).toHaveTextContent("Newer refresh failed");
+    expect(output).toHaveTextContent('"graph":"Demo project"');
+
+    vi.mocked(api.getActiveTaskCanvasId).mockResolvedValueOnce("canvas-main");
+    snapshots.mockResolvedValueOnce(
+      projectSnapshot({ graph: { ...graph, projectTitle: "Fresh same-canvas graph" } })
+    );
+    await userEvent.click(refresh);
+    await waitFor(() => expect(output).toHaveTextContent('"graph":"Fresh same-canvas graph"'));
+    await waitFor(() => expect(output).toHaveTextContent('"loading":false'));
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(initialProject.rootPath);
+    const recoveredWatch = watches.mock.calls.at(-1)?.[0];
+    expect(recoveredWatch).toMatchObject({
+      projectRoot: initialProject.rootPath,
+      canvasId: "canvas-main"
+    });
+    expect(recoveredWatch?.registrationId).not.toBe(previousWatch.registrationId);
+
+    const reads = snapshots.mock.calls.length;
+    await userEvent.click(refresh);
+    await waitFor(() => expect(output).toHaveTextContent('"refreshing":false'));
+    expect(snapshots).toHaveBeenCalledTimes(reads);
+    expect(watches).toHaveBeenLastCalledWith(recoveredWatch);
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
   });
 
   it.each([

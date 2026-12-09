@@ -167,6 +167,7 @@ export function useDesktopProjectLoader({
     stopObserving?: () => void;
   };
   const packageWatch = useRef<PackageWatch | null>(null);
+  const renameLoadOwner = useRef<DesktopSelectionReceipt | null>(null);
   const [verifiedPromptWatch, setVerifiedPromptWatch] = useState<PackageWatch | null>(null);
   const confirmWatchedPrompt = useCallback(
     (watch: PackageWatch | null, markdown: string | null) => {
@@ -670,17 +671,18 @@ export function useDesktopProjectLoader({
   );
 
   const refreshProjects = useCallback(
-    async (
-      options: {
-        selectProjectId?: string;
-        selectCanvasId?: string;
-        isCurrent?: () => boolean;
-        throwOnErrors?: boolean;
-      } = {}
-    ) => {
+    async (refreshOptions?: {
+      afterProjectRename?: boolean;
+      selectProjectId?: string;
+      selectCanvasId?: string;
+      isCurrent?: () => boolean;
+      throwOnErrors?: boolean;
+    }) => {
+      const options = refreshOptions ?? {};
       if (!bridge || (options.isCurrent && !options.isCurrent())) {
         return false;
       }
+      const renameAtStart = refreshOptions === undefined ? renameLoadOwner.current : null;
       const clearError = captureErrorClear?.();
       const navigation = captureProjectNavigation();
       let request = captureProjectSelection("projects");
@@ -706,6 +708,7 @@ export function useDesktopProjectLoader({
         const describesSelection =
           projectRoot === null ||
           (currentProject?.rootPath === projectRoot && (canvasId === null || hasCurrentCanvas));
+        const reloadsRenamedProject = renameAtStart?.isCurrent() === true;
         if (describesSelection) setProjects(nextProjects);
 
         const loadRefreshedProject = async (
@@ -714,20 +717,33 @@ export function useDesktopProjectLoader({
         ) => {
           if (!mayAdoptSelection()) return false;
           if (!describesSelection) setProjects(nextProjects);
-          const selection = beginProjectSelection(
-            project,
-            resolveProjectCanvasId(project, canvasId),
-            true
-          );
+          const targetCanvasId = resolveProjectCanvasId(project, canvasId);
+          const selection = beginProjectSelection(project, targetCanvasId, true);
           loadOwner = selection;
           request = captureProjectSelection("projects");
-          await loadProject(project, canvasId, selection, {
-            isOwnerCurrent: isCurrent,
-            reportError: (message) => {
-              if (isCurrent() && request.isCurrent()) setError(message);
-            },
-            throwOnErrors: options.throwOnErrors
-          });
+          if (
+            (options.afterProjectRename && project.projectId === options.selectProjectId) ||
+            (reloadsRenamedProject && project.rootPath === projectRoot)
+          )
+            renameLoadOwner.current = selection;
+          try {
+            await loadProject(project, targetCanvasId, selection, {
+              isOwnerCurrent: isCurrent,
+              reportError: (message) => {
+                if (isCurrent() && request.isCurrent()) setError(message);
+              },
+              throwOnErrors: options.throwOnErrors
+            });
+          } finally {
+            const watch = packageWatch.current;
+            if (
+              renameLoadOwner.current === selection &&
+              (!selection.isCurrent() ||
+                targetCanvasId === null ||
+                (watch?.registered && watch.isCurrent()))
+            )
+              renameLoadOwner.current = null;
+          }
           if (!isCurrent()) return false;
           clearError?.();
           return true;
@@ -742,6 +758,7 @@ export function useDesktopProjectLoader({
           describesSelection &&
           currentProject &&
           hasCurrentCanvas &&
+          !reloadsRenamedProject &&
           (hasGraph || isSelectionLoading())
         ) {
           setSelectedProject(currentProject);

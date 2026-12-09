@@ -14,6 +14,7 @@ type RenameActionsOptions = {
   captureErrorClear: CaptureDesktopErrorClear;
   captureProjectSelection: () => RenameRequest;
   refreshProjects: (options: {
+    afterProjectRename: true;
     selectProjectId: string;
     throwOnErrors: boolean;
   }) => Promise<boolean>;
@@ -78,6 +79,7 @@ export function useDesktopRenameActions({
         let refreshAccepted = false;
         isSaveOwnerCurrent = () => refreshAccepted;
         refreshAccepted = await refreshProjects({
+          afterProjectRename: true,
           selectProjectId: updated.projectId,
           throwOnErrors: true
         });
