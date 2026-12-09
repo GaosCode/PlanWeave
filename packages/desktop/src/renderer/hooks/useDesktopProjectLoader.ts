@@ -35,7 +35,10 @@ export type DesktopGraphRefreshOptions = {
   onReadStarted?: (readSequence: number) => void;
 };
 
+const retryProjectCatalog = Symbol("retryProjectCatalog");
+
 type UseDesktopProjectLoaderArgs = {
+  catalogPublication: MutableRefObject<number>;
   promptPublication: MutableRefObject<number>;
   planweaveHome: string;
   beginProjectSelection: (
@@ -113,6 +116,7 @@ function errorMessage(caught: unknown): string {
 }
 
 export function useDesktopProjectLoader({
+  catalogPublication,
   promptPublication,
   planweaveHome,
   beginProjectSelection,
@@ -401,6 +405,28 @@ export function useDesktopProjectLoader({
     ]
   );
 
+  const readProjectCatalog = useCallback(
+    async <T>(
+      api: NonNullable<typeof bridge>,
+      isOwnerCurrent: () => boolean,
+      publish: (
+        projects: DesktopProjectSummary[],
+        isCatalogCurrent: () => boolean
+      ) => T | typeof retryProjectCatalog | Promise<T | typeof retryProjectCatalog>
+    ) => {
+      while (isOwnerCurrent()) {
+        const publication = catalogPublication.current;
+        const projects = await api.listProjects();
+        if (!isOwnerCurrent()) return;
+        const isCatalogCurrent = () => catalogPublication.current === publication;
+        if (!isCatalogCurrent()) continue;
+        const result = await publish(projects, isCatalogCurrent);
+        if (result !== retryProjectCatalog) return result;
+      }
+    },
+    [catalogPublication]
+  );
+
   useEffect(() => {
     if (initialProjectsHome.current !== planweaveHome) {
       initialProjectsHome.current = planweaveHome;
@@ -415,12 +441,10 @@ export function useDesktopProjectLoader({
     }
     let cancelled = false;
     const request = captureProjectSelection("projects");
-    bridge
-      .listProjects()
-      .then((items) => {
-        if (cancelled) return;
-        initialProjectsLoaded.current = true;
-        if (!request.isCurrent()) return;
+    void readProjectCatalog(
+      bridge,
+      () => !cancelled && request.isCurrent(),
+      (items) => {
         setProjects(items);
         if (autoSelectInitialProjectRef.current === false) {
           setProjectLoading(false);
@@ -435,13 +459,15 @@ export function useDesktopProjectLoader({
           return;
         }
         setProjectLoading(false);
-      })
+      }
+    )
       .catch((caught: unknown) => {
-        if (cancelled) return;
-        initialProjectsLoaded.current = true;
-        if (!request.isCurrent()) return;
+        if (cancelled || !request.isCurrent()) return;
         setProjectLoading(false);
         setError(errorMessage(caught));
+      })
+      .finally(() => {
+        if (!cancelled) initialProjectsLoaded.current = true;
       });
     return () => {
       cancelled = true;
@@ -450,6 +476,7 @@ export function useDesktopProjectLoader({
     captureProjectSelection,
     loadProject,
     planweaveHome,
+    readProjectCatalog,
     setError,
     setProjectLoading,
     setProjects,
@@ -649,21 +676,22 @@ export function useDesktopProjectLoader({
         return null;
       }
       const request = captureProjectSelection("projects");
-      const nextProjects = await bridge.listProjects();
-      if (!request.isCurrent()) return null;
-      setProjects(nextProjects);
-      const project = nextProjects.find((item) => item.rootPath === projectRoot) ?? null;
-      if (project && currentCanvasRef.current.projectRoot === projectRoot) {
-        setSelectedProject(project);
-        if (canvasId !== undefined) {
-          setSelectedCanvasId(canvasId);
-        }
-      }
-      return project;
+      return (
+        (await readProjectCatalog(bridge, request.isCurrent, (nextProjects) => {
+          setProjects(nextProjects);
+          const project = nextProjects.find((item) => item.rootPath === projectRoot) ?? null;
+          if (project && currentCanvasRef.current.projectRoot === projectRoot) {
+            setSelectedProject(project);
+            if (canvasId !== undefined) setSelectedCanvasId(canvasId);
+          }
+          return project;
+        })) ?? null
+      );
     },
     [
       captureProjectSelection,
       currentCanvasRef,
+      readProjectCatalog,
       setProjects,
       setSelectedCanvasId,
       setSelectedProject
@@ -680,7 +708,8 @@ export function useDesktopProjectLoader({
       updateError?: (message: string | null) => void;
     }) => {
       const options = refreshOptions ?? {};
-      if (!bridge || (options.isCurrent && !options.isCurrent())) {
+      const api = bridge;
+      if (!api || (options.isCurrent && !options.isCurrent())) {
         return false;
       }
       const renameAtStart = refreshOptions === undefined ? renameLoadOwner.current : null;
@@ -693,9 +722,10 @@ export function useDesktopProjectLoader({
       const isCurrent = () => (loadOwner ?? request).isCurrent() && options.isCurrent?.() !== false;
       const mayAdoptSelection = () => isCurrent() && navigation.isCurrent();
       setProjectRefreshing(true);
-      try {
-        const nextProjects = await bridge.listProjects();
-        if (!isCurrent()) return false;
+      const publishCatalog = async (
+        nextProjects: DesktopProjectSummary[],
+        isCatalogCurrent: () => boolean
+      ): Promise<boolean | typeof retryProjectCatalog> => {
         const { projectRoot, canvasId, hasGraph } = currentCanvasRef.current;
         const currentProject =
           nextProjects.find((item) => item.rootPath === projectRoot) ??
@@ -778,9 +808,17 @@ export function useDesktopProjectLoader({
           const writes = getPendingCanvasWrites(currentProject.workspaceRoot);
           if (writes.length > 0) {
             await Promise.allSettled(writes.map((write) => write.result));
+            if (!isCatalogCurrent()) return retryProjectCatalog;
             if (!mayAdoptSelection()) return false;
           }
-          const activeCanvasId = await bridge.getActiveTaskCanvasId(currentProject.rootPath);
+          let activeCanvasId: string | null;
+          try {
+            activeCanvasId = await api.getActiveTaskCanvasId(currentProject.rootPath);
+          } catch (caught) {
+            if (!isCatalogCurrent()) return retryProjectCatalog;
+            throw caught;
+          }
+          if (!isCatalogCurrent()) return retryProjectCatalog;
           return await loadRefreshedProject({ ...currentProject, activeCanvasId }, activeCanvasId);
         }
         const nextProject = nextProjects[0];
@@ -794,6 +832,9 @@ export function useDesktopProjectLoader({
         clearProjectState();
         clearError?.();
         return true;
+      };
+      try {
+        return (await readProjectCatalog(api, isCurrent, publishCatalog)) ?? false;
       } catch (caught) {
         if (!isCurrent() || !request.isCurrent() || (!loadOwner && !navigation.isCurrent()))
           return false;
@@ -814,6 +855,7 @@ export function useDesktopProjectLoader({
       getPendingCanvasWrites,
       isSelectionLoading,
       loadProject,
+      readProjectCatalog,
       selectedProject?.projectId,
       selectedProject?.rootPath,
       setError,
@@ -857,26 +899,25 @@ export function useDesktopProjectLoader({
       const request = captureProjectSelection("projects");
       await bridge.removeProject(project.projectId);
       if (!request.isCurrent()) return;
-      const nextProjects = await bridge.listProjects();
-      if (!request.isCurrent()) return;
-      setProjects(nextProjects);
-      if (selectedProject?.projectId !== project.projectId) {
-        return;
-      }
-      const nextProject = nextProjects[0] ?? null;
-      if (nextProject) {
-        await loadProject(nextProject);
-        return;
-      }
-      setSelectedProject(null);
-      setSelectedCanvasId(null);
-      setExpandedProjectId(null);
-      clearProjectState();
+      await readProjectCatalog(bridge, request.isCurrent, async (nextProjects) => {
+        setProjects(nextProjects);
+        if (selectedProject?.projectId !== project.projectId) return;
+        const nextProject = nextProjects[0];
+        if (nextProject) {
+          await loadProject(nextProject);
+          return;
+        }
+        setSelectedProject(null);
+        setSelectedCanvasId(null);
+        setExpandedProjectId(null);
+        clearProjectState();
+      });
     },
     [
       captureProjectSelection,
       clearProjectState,
       loadProject,
+      readProjectCatalog,
       selectedProject?.projectId,
       setExpandedProjectId,
       setProjects,

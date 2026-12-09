@@ -50,6 +50,7 @@ export function useDesktopProject({
 }: UseDesktopProjectArgs) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
+  const catalogPublication = useRef(0);
   const renameSequence = useRef(0);
   useLayoutEffect(() => {
     catalogSession.current = new Map();
@@ -85,6 +86,7 @@ export function useDesktopProject({
         const published = session.get(project.projectId);
         if (published && published.sequence > sequence) return;
         session.set(project.projectId, { sequence, name: updated.name });
+        catalogPublication.current += 1;
         const matchesOriginal = (item: DesktopProjectSummary) =>
           item.projectId === project.projectId &&
           item.workspaceRoot === project.workspaceRoot &&
@@ -287,6 +289,7 @@ export function useDesktopProject({
     updateProjectPromptPolicy
   } = useDesktopProjectLoader({
     planweaveHome,
+    catalogPublication,
     promptPublication,
     beginProjectSelection,
     beginSelectionIntent,

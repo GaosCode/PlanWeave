@@ -6,7 +6,13 @@ import { desktopCommandBridge } from "../../renderer/desktopCommandBridge";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
 import { deferred, projectSnapshot } from "./desktopProjectFixtures";
 import { graph } from "./graphFixtures";
-import { initialProject, openRename, RenameSidebar, secondProject } from "./sidebarRenameHarness";
+import {
+  initialProject,
+  openRename,
+  RenameSidebar,
+  secondProject,
+  thirdProject
+} from "./sidebarRenameHarness";
 import type { RenameBridgeState } from "./sidebarRenameScenarios";
 
 export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState) {
@@ -24,19 +30,22 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   it.each([
     "rename before navigation",
     "navigation before rename",
-    "navigation before rename directory"
+    "navigation before rename directory",
+    "an earlier manual refresh"
   ] as const)("keeps a single B navigation and the saved A name with %s", async (order) => {
     const rename = deferred<void>();
     const activeCanvas = deferred<void>();
     const renameDirectory = deferred<void>();
+    const freshDirectory = deferred<void>();
     const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
-    let projects: DesktopProjectSummary[] = [initialProject, secondProject];
+    const refreshedThirdProject = { ...thirdProject, name: "Refreshed third project" };
+    let projects: DesktopProjectSummary[] = [initialProject, secondProject, thirdProject];
     const api = createDesktopBridgeMock({
       listProjects: vi.fn(async () => projects),
       renameProject: vi.fn(async (_projectId, name) => {
         await rename.promise;
         const renamed = { ...initialProject, name };
-        projects = [renamed, secondProject];
+        projects = [renamed, secondProject, refreshedThirdProject];
         return renamed;
       }),
       getActiveTaskCanvasId: vi.fn(async (root) => {
@@ -77,12 +86,36 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       await act(async () => rename.resolve());
       expect(api.listProjects).toHaveBeenCalledTimes(2);
     }
+    if (order === "an earlier manual refresh") {
+      vi.mocked(api.listProjects)
+        .mockImplementationOnce(async () => {
+          const catalog = projects;
+          expect(catalog[0]?.name).toBe(initialProject.name);
+          await renameDirectory.promise;
+          return catalog;
+        })
+        .mockImplementationOnce(async () => {
+          await freshDirectory.promise;
+          return projects;
+        });
+      await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+      expect(api.listProjects).toHaveBeenCalledTimes(2);
+    }
 
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
     expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
-    if (order === "rename before navigation") {
+    if (order === "rename before navigation" || order === "an earlier manual refresh") {
       await act(async () => rename.resolve());
       expect(output).toHaveTextContent(`"selected":"${initialProject.projectId}"`);
+    }
+    if (order === "an earlier manual refresh") {
+      expect(screen.getByRole("button", { name: "Saved A" })).toBeVisible();
+      await act(async () => renameDirectory.resolve());
+      expect(screen.getByRole("button", { name: "Saved A" })).toBeVisible();
+      await act(async () => freshDirectory.resolve());
+      expect(screen.getByRole("button", { name: "Refreshed third project" })).toBeVisible();
+      expect(output).toHaveTextContent(`"selected":"${initialProject.projectId}"`);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     }
 
     await act(async () => activeCanvas.resolve());
