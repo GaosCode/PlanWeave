@@ -49,6 +49,14 @@ export function useDesktopProject({
   updateSettings
 }: UseDesktopProjectArgs) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
+  const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
+  const renameSequence = useRef(0);
+  useLayoutEffect(() => {
+    catalogSession.current = new Map();
+    return () => {
+      catalogSession.current = null;
+    };
+  }, []);
   const [projectLoading, setProjectLoading] = useState(Boolean(bridge));
   const selectionLoading = useRef<DesktopSelectionReceipt | null>(null);
   const isSelectionLoading = useCallback(() => selectionLoading.current?.isCurrent() === true, []);
@@ -68,6 +76,49 @@ export function useDesktopProject({
   }, []);
   const [projectRefreshing, setProjectRefreshing] = useState(false);
   const [selectedProject, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
+  const captureProjectRenamePublication = useCallback(
+    (project: DesktopProjectSummary) => {
+      const session = catalogSession.current;
+      const sequence = ++renameSequence.current;
+      return (updated: DesktopProjectSummary) => {
+        if (session === null || catalogSession.current !== session) return;
+        const published = session.get(project.projectId);
+        if (published && published.sequence > sequence) return;
+        session.set(project.projectId, { sequence, name: updated.name });
+        const matchesOriginal = (item: DesktopProjectSummary) =>
+          item.projectId === project.projectId &&
+          item.workspaceRoot === project.workspaceRoot &&
+          item.rootPath === project.rootPath &&
+          (item.name === project.name || item.name === published?.name);
+        const changedIdentity = updated.projectId !== project.projectId;
+        setProjects((items) => {
+          if (changedIdentity && items.some((item) => item.projectId === updated.projectId)) {
+            return items.filter((item) => !matchesOriginal(item));
+          }
+          return items.map((item) => {
+            if (!matchesOriginal(item)) return item;
+            return project.kind === "managed" ? updated : { ...item, name: updated.name };
+          });
+        });
+        if (!changedIdentity) {
+          setSelectedProjectState((current) =>
+            current && matchesOriginal(current) ? { ...current, name: updated.name } : current
+          );
+        } else {
+          updateSettings((current) => ({
+            pinnedProjectIds: Array.from(
+              new Set(
+                current.pinnedProjectIds.map((id) =>
+                  id === project.projectId ? updated.projectId : id
+                )
+              )
+            )
+          }));
+        }
+      };
+    },
+    [updateSettings]
+  );
   const [selectedCanvasId, setSelectedCanvasIdState] = useState<string | null>(null);
   const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
   const [{ graph, graphReadSequence }, setGraphPublication] = useState<{
@@ -210,6 +261,7 @@ export function useDesktopProject({
   useLayoutEffect(() => {
     if (previousHome.current === planweaveHome) return;
     previousHome.current = planweaveHome;
+    catalogSession.current = new Map();
     selectCanvas(null, null);
     setProjects([]);
     setSelectedProjectState(null);
@@ -326,6 +378,7 @@ export function useDesktopProject({
     acceptEmptyProject,
     beginProjectNavigation,
     captureProjectNavigation,
+    captureProjectRenamePublication,
     beginProjectSelection,
     captureProjectSelection,
     beginProjectRequest,

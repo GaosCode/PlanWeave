@@ -31,9 +31,7 @@ export function useDesktopProjectActions({
   createProjectFromTaskCanvas,
   deleteTaskCanvas,
   duplicateTaskCanvas,
-  captureProjectSelection,
-  refreshProjects,
-  updateSettings,
+  projectState,
   renameTaskCanvas,
   refreshProjectSummary,
   removeProject,
@@ -273,9 +271,7 @@ export function useDesktopProjectActions({
 
   const { handleRenameProject, handleRenameTaskCanvas } = useDesktopRenameActions({
     captureErrorClear,
-    captureProjectSelection,
-    refreshProjects,
-    updateSettings,
+    projectState,
     renameTaskCanvas,
     setError,
     t

@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
-import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
+import type { useDesktopProject } from "./useDesktopProject";
 import type {
   ProjectRenameHandler,
   RenameRequest,
@@ -12,14 +12,13 @@ import type {
 
 type RenameActionsOptions = {
   captureErrorClear: CaptureDesktopErrorClear;
-  captureProjectSelection: () => RenameRequest;
-  refreshProjects: (options: {
-    afterProjectRename: true;
-    selectProjectId: string;
-    throwOnErrors: boolean;
-    updateError: (message: string | null) => void;
-  }) => Promise<boolean>;
-  updateSettings: (update: DesktopSettingsUpdate) => void;
+  projectState: Pick<
+    ReturnType<typeof useDesktopProject>,
+    | "captureProjectNavigation"
+    | "captureProjectRenamePublication"
+    | "captureProjectSelection"
+    | "refreshProjects"
+  >;
   renameTaskCanvas: TaskCanvasRenameHandler;
   setError: (message: string | null) => void;
   t: ReturnType<typeof createTranslator>;
@@ -27,13 +26,17 @@ type RenameActionsOptions = {
 
 export function useDesktopRenameActions({
   captureErrorClear,
-  captureProjectSelection,
-  refreshProjects,
-  updateSettings,
+  projectState,
   renameTaskCanvas,
   setError,
   t
 }: RenameActionsOptions) {
+  const {
+    captureProjectNavigation,
+    captureProjectRenamePublication,
+    captureProjectSelection,
+    refreshProjects
+  } = projectState;
   const save = useCallback(
     async (
       name: string,
@@ -68,22 +71,14 @@ export function useDesktopRenameActions({
   const handleRenameProject: ProjectRenameHandler = useCallback(
     async (project, name, request) => {
       const selection = captureProjectSelection();
-      let isSaveOwnerCurrent = selection.isCurrent;
+      const navigation = captureProjectNavigation();
+      const publishRename = captureProjectRenamePublication(project);
+      let isSaveOwnerCurrent = () => selection.isCurrent() && navigation.isCurrent();
       const saveRequest = { isCurrent: () => request.isCurrent() && isSaveOwnerCurrent() };
       return save(name, saveRequest, async (api, updateError) => {
         const updated = await api.renameProject(project.projectId, name.trim());
-        if (!request.isCurrent() || !selection.isCurrent()) return;
-        if (updated.projectId !== project.projectId) {
-          updateSettings((current) => ({
-            pinnedProjectIds: Array.from(
-              new Set(
-                current.pinnedProjectIds.map((id) =>
-                  id === project.projectId ? updated.projectId : id
-                )
-              )
-            )
-          }));
-        }
+        publishRename(updated);
+        if (!saveRequest.isCurrent()) return;
         let refreshAccepted = false;
         isSaveOwnerCurrent = () => refreshAccepted;
         refreshAccepted = await refreshProjects({
@@ -94,7 +89,13 @@ export function useDesktopRenameActions({
         });
       });
     },
-    [captureProjectSelection, refreshProjects, save, updateSettings]
+    [
+      captureProjectNavigation,
+      captureProjectRenamePublication,
+      captureProjectSelection,
+      refreshProjects,
+      save
+    ]
   );
 
   const handleRenameTaskCanvas: TaskCanvasRenameHandler = useCallback(

@@ -7,6 +7,7 @@ import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { useDesktopProject } from "../../renderer/hooks/useDesktopProject";
 import { useDesktopProjectSession } from "../../renderer/hooks/useDesktopProjectSession";
 import { useDesktopProjectActions } from "../../renderer/hooks/useDesktopProjectActions";
+import { useLocalProjectActions } from "../../renderer/hooks/useLocalProjectActions";
 import { ProjectSidebar } from "../../renderer/sidebar/ProjectSidebar";
 import { createTranslator } from "../../renderer/i18n";
 import type { AppView } from "../../renderer/types";
@@ -15,6 +16,7 @@ import { project } from "./desktopProjectFixtures";
 export type RenameKind = "project" | "canvas";
 const t = createTranslator("en");
 const ignore = () => undefined;
+const captureViewNavigation = () => () => true;
 export const secondProject = {
   ...project,
   projectId: "P-002",
@@ -81,6 +83,15 @@ export function RenameSidebar({
     setSelectedBlock: ignore,
     setSelectedRunRecord: ignore
   });
+  const { openLocalProject } = useLocalProjectActions({
+    desktopProject: state,
+    clearRemoteWorkspace: ignore,
+    captureViewNavigation,
+    getPendingCanvasWrites: state.getPendingCanvasWrites,
+    invalidateCanvasReload: session.invalidateCanvasReload,
+    openProjectInSession: session.openProject,
+    setError: publishError
+  });
   const sessionRef = useRef(session);
   sessionRef.current = session;
   useEffect(() => {
@@ -103,9 +114,7 @@ export function RenameSidebar({
     deleteTaskCanvas: session.deleteTaskCanvas,
     duplicateTaskCanvas: session.duplicateTaskCanvas,
     renameTaskCanvas: session.renameTaskCanvas,
-    captureProjectSelection: state.captureProjectSelection,
-    refreshProjects: state.refreshProjects,
-    updateSettings: ignore,
+    projectState: state,
     refreshProjectSummary: state.refreshProjectSummary,
     removeProject: state.removeProject,
     setActiveView: ignore,
@@ -126,6 +135,7 @@ export function RenameSidebar({
       <output data-testid="rename-project-state">
         {JSON.stringify({
           selected: state.selectedProject?.projectId,
+          canvas: state.selectedCanvasId,
           graph: state.graph?.projectTitle ?? null,
           layout: state.layout?.projectId ?? null,
           layoutUpdatedAt: state.layout?.updatedAt ?? null,
@@ -146,7 +156,7 @@ export function RenameSidebar({
           handleRefreshProjects={state.refreshProjects}
           handleRevealTaskNode={ignore}
           handleTaskPanelSelect={ignore}
-          loadProject={session.openProject}
+          loadProject={openLocalProject}
           notificationItems={[]}
           onToggleSidebar={ignore}
           onTogglePinnedProject={ignore}
