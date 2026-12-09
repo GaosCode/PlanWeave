@@ -10,10 +10,11 @@ import type {
 } from "@planweave-ai/runtime";
 import type { Edge, ReactFlowInstance } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ReactNode, Suspense } from "react";
+import { type ReactNode, Suspense, useCallback } from "react";
 import type { ProjectWorkspaceValue } from "../renderer/ProjectWorkspaceProvider";
 import type { ProjectWorkspaceShellInput } from "../renderer/projectWorkspaceShell";
 import { useAppViewHistory } from "../renderer/hooks/useAppViewHistory";
+import { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
 import { createTranslator } from "../renderer/i18n";
 import { defaultDesktopSettings } from "../shared/desktopSettings";
 import type { AppFlowNode } from "../renderer/types";
@@ -203,7 +204,6 @@ async function mountGraph(waitForInit = true) {
     refreshRuntimeTools: vi.fn(),
     refreshSettings: vi.fn(),
     runtimeTools: { tmux: { available: false, command: "tmux" } },
-    setError,
     setSuccessMessage: vi.fn(),
     settings,
     settingsHydrated: true,
@@ -214,7 +214,12 @@ async function mountGraph(waitForInit = true) {
     updateSettingsAndWait: vi.fn()
   } satisfies Omit<
     ProjectWorkspaceShellInput,
-    "activeView" | "setActiveView" | "appHistory" | "captureViewNavigation"
+    | "activeView"
+    | "setActiveView"
+    | "appHistory"
+    | "captureViewNavigation"
+    | "captureErrorClear"
+    | "setError"
   >;
   function Probe() {
     current = useProjectWorkspace();
@@ -222,6 +227,14 @@ async function mountGraph(waitForInit = true) {
   }
   function Harness({ children }: { children: ReactNode }) {
     const [activeView, setView, appHistory, captureViewNavigation] = useAppViewHistory("graph");
+    const { captureErrorClear, setError: publishError } = useDesktopErrorState();
+    const reportError = useCallback(
+      (message: string | null) => {
+        setError(message);
+        publishError(message);
+      },
+      [publishError]
+    );
     history = appHistory;
     setActiveView = setView;
     return (
@@ -230,8 +243,10 @@ async function mountGraph(waitForInit = true) {
           ...stableShell,
           activeView,
           appHistory,
+          captureErrorClear,
           captureViewNavigation,
-          setActiveView: setView
+          setActiveView: setView,
+          setError: reportError
         }}
       >
         {children}
