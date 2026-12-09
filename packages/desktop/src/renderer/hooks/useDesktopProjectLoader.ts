@@ -19,6 +19,7 @@ import { bridge, desktopCanvasReference } from "../bridge";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
+import type { PendingCanvasWrite } from "./useDesktopProject";
 import type {
   ApplyDesktopProjectSnapshotOptions,
   CurrentDesktopCanvasRef,
@@ -59,7 +60,9 @@ type UseDesktopProjectLoaderArgs = {
   >["applyDesktopProjectSnapshot"];
   clearProjectState: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
+  getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[];
   initialProjectPath: string;
+  isSelectionLoading: () => boolean;
   refreshDesktopGraphDiagnostics: (
     canvasRef: {
       projectRoot: string;
@@ -117,7 +120,9 @@ export function useDesktopProjectLoader({
   applyDesktopProjectSnapshot,
   clearProjectState,
   currentCanvasRef,
+  getPendingCanvasWrites,
   initialProjectPath,
+  isSelectionLoading,
   refreshDesktopGraphDiagnostics,
   selectedCanvasId,
   selectedProject,
@@ -671,9 +676,14 @@ export function useDesktopProjectLoader({
         return false;
       }
       let request = captureProjectSelection("projects");
-      const isCurrent = () => request.isCurrent() && (!options.isCurrent || options.isCurrent());
-      const loadRefreshedProject = async (project: DesktopProjectSummary, canvasId?: string) => {
+      let loadOwner: DesktopSelectionReceipt | null = null;
+      const isCurrent = () => (loadOwner ?? request).isCurrent() && options.isCurrent?.() !== false;
+      const loadRefreshedProject = async (
+        project: DesktopProjectSummary,
+        canvasId?: string | null
+      ) => {
         const selection = beginProjectSelection(project, resolveProjectCanvasId(project, canvasId));
+        loadOwner = selection;
         request = captureProjectSelection("projects");
         await loadProject(project, canvasId, selection, {
           isOwnerCurrent: isCurrent,
@@ -696,12 +706,11 @@ export function useDesktopProjectLoader({
           nextProjects.find((item) => item.projectId === selectedProject?.projectId) ??
           nextProjects.find((item) => item.rootPath === selectedProject?.rootPath) ??
           null;
-        if (
-          currentCanvasRef.current.hasGraph &&
-          currentProject?.taskCanvases.some(
-            (canvas) => canvas.canvasId === currentCanvasRef.current.canvasId
-          )
-        ) {
+        const { canvasId, hasGraph } = currentCanvasRef.current;
+        const hasCurrentCanvas = currentProject?.taskCanvases.some(
+          (canvas) => canvas.canvasId === canvasId
+        );
+        if (currentProject && hasCurrentCanvas && (hasGraph || isSelectionLoading())) {
           setSelectedProject(currentProject);
           setExpandedProjectId((currentExpandedProjectId) =>
             currentExpandedProjectId === selectedProject?.projectId
@@ -711,7 +720,18 @@ export function useDesktopProjectLoader({
           setError(null);
           return true;
         }
-        const nextProject = currentProject ?? nextProjects[0];
+        if (currentProject) {
+          const writes = getPendingCanvasWrites(currentProject.workspaceRoot);
+          if (writes.length > 0) {
+            await Promise.allSettled(writes.map((write) => write.result));
+            if (!isCurrent()) return false;
+          }
+          const activeCanvasId = await bridge.getActiveTaskCanvasId(currentProject.rootPath);
+          if (!isCurrent()) return false;
+          await loadRefreshedProject({ ...currentProject, activeCanvasId }, activeCanvasId);
+          return isCurrent();
+        }
+        const nextProject = nextProjects[0];
         if (nextProject) {
           await loadRefreshedProject(nextProject);
           return isCurrent();
@@ -736,6 +756,8 @@ export function useDesktopProjectLoader({
       captureProjectSelection,
       clearProjectState,
       currentCanvasRef,
+      getPendingCanvasWrites,
+      isSelectionLoading,
       loadProject,
       selectedProject?.projectId,
       selectedProject?.rootPath,

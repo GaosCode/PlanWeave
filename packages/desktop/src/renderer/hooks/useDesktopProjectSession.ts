@@ -1,4 +1,4 @@
-import { useCurrentCanvasReload, type PendingCanvasWrite } from "./useCurrentCanvasReload";
+import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type {
@@ -56,11 +56,7 @@ export function useDesktopProjectSession({
   setSelectedBlock,
   setSelectedRunRecord
 }: UseDesktopProjectSessionArgs) {
-  const pendingCanvasWrites = useRef(new Map<string, Set<PendingCanvasWrite>>());
-  const getPendingCanvasWrites = useCallback(
-    (workspaceRoot: string) => Array.from(pendingCanvasWrites.current.get(workspaceRoot) ?? []),
-    []
-  );
+  const { getPendingCanvasWrites, trackCanvasWrite } = projectState;
   const renameErrorClear = useRef<{
     projectRoot: string;
     canvasId: string;
@@ -273,17 +269,13 @@ export function useDesktopProjectSession({
             isCurrent: selection.isCurrent,
             result: bridge.selectTaskCanvas(project.rootPath, nextCanvasId)
           };
-          const writes =
-            pendingCanvasWrites.current.get(project.workspaceRoot) ?? new Set<PendingCanvasWrite>();
-          writes.add(write);
-          pendingCanvasWrites.current.set(project.workspaceRoot, writes);
+          const finishWrite = trackCanvasWrite(project.workspaceRoot, write);
           try {
             await write.result;
           } catch (caught) {
             throw new DesktopCanvasSelectionError(caught);
           } finally {
-            writes.delete(write);
-            if (writes.size === 0) pendingCanvasWrites.current.delete(project.workspaceRoot);
+            finishWrite();
           }
           if (!selection.isCurrent() || options.isOwnerCurrent?.() === false) return;
         }
@@ -314,7 +306,8 @@ export function useDesktopProjectSession({
       projectState.beginProjectRequest,
       projectState.beginProjectSelection,
       projectState.loadProject,
-      refreshLatestAutoRunSummary
+      refreshLatestAutoRunSummary,
+      trackCanvasWrite
     ]
   );
 

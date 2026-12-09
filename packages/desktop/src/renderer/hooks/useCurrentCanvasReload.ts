@@ -1,10 +1,8 @@
 import { useCallback, useRef } from "react";
 import type { DesktopProjectSnapshot, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
-import type { useDesktopProject } from "./useDesktopProject";
+import type { PendingCanvasWrite, useDesktopProject } from "./useDesktopProject";
 import { preparePersistedCanvas } from "./preparePersistedCanvas";
-
-export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
 
 type OpenPersistedCanvas = (
   project: DesktopProjectSummary,

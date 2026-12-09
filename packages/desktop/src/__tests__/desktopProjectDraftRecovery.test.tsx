@@ -23,6 +23,7 @@ afterEach(async () => {
 
 async function interruptedProjectDraft() {
   vi.resetModules();
+  const { getActiveTaskCanvasId } = await import("../../../runtime/src/desktop/canvasApi");
   const { listProjects } = await import("../../../runtime/src/desktop/projectApi");
   const { getDesktopProjectSnapshot } = await import("../../../runtime/src/desktop/graphApi");
   const { rollbackPendingImportRecovery, listPendingImportRecoveries } = await import(
@@ -49,6 +50,7 @@ async function interruptedProjectDraft() {
   expect(project.taskCanvases.map((canvas) => canvas.canvasId)).toContain("imported");
   const api = createDesktopBridgeMock({
     listProjects: vi.fn(listProjects),
+    getActiveTaskCanvasId: vi.fn((projectRoot) => getActiveTaskCanvasId(projectRoot, "open")),
     getDesktopProjectSnapshot: vi.fn(getDesktopProjectSnapshot),
     rollbackPendingImportRecovery: vi.fn(rollbackPendingImportRecovery),
     watchPackageFiles: vi.fn().mockResolvedValue(undefined),
@@ -145,6 +147,7 @@ describe("project draft import recovery selection", () => {
     await expect(
       stat(join(f.project.workspaceRoot, "canvases", "imported", "package"))
     ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(f.project.rootPath);
     expect(f.api.getDesktopProjectSnapshot).toHaveBeenCalledWith({
       projectRoot: f.project.rootPath,
       canvasId: "default"

@@ -67,7 +67,6 @@ function snapshotDiagnosticDomain(diagnostic: ValidationIssue): keyof SnapshotWr
 
 type UseDesktopProjectSnapshotArgs = {
   planweaveHome: string;
-  graph: DesktopGraphViewModel | null;
   selectedCanvasId: string | null;
   selectedProjectRoot: string | null;
   setExecutionPlan: (value: DesktopProjectExecutionPlan | null) => void;
@@ -86,7 +85,6 @@ type UseDesktopProjectSnapshotArgs = {
 
 export function useDesktopProjectSnapshot({
   planweaveHome,
-  graph,
   selectedCanvasId,
   selectedProjectRoot,
   setExecutionPlan,
@@ -166,8 +164,7 @@ export function useDesktopProjectSnapshot({
   }, [invalidateProjectRequests]);
   useLayoutEffect(() => {
     selectCanvas(selectedProjectRoot, selectedCanvasId);
-    currentCanvasRef.current.hasGraph = Boolean(graph);
-  }, [graph, selectedCanvasId, selectedProjectRoot, selectCanvas]);
+  }, [selectedCanvasId, selectedProjectRoot, selectCanvas]);
 
   const captureProjectSelection = useCallback((category?: "projects"): DesktopSelectionReceipt => {
     const generation = lifecycle.current.generation;
@@ -301,6 +298,7 @@ export function useDesktopProjectSnapshot({
 
   const applyDesktopGraph = useCallback(
     (value: DesktopGraphViewModel | null, readSequence: number) => {
+      currentCanvasRef.current.hasGraph = value !== null;
       setGraph(value, readSequence);
       setGraphDiagnostics([]);
       if (

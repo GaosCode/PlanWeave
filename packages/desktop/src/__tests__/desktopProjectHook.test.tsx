@@ -1,7 +1,12 @@
 /* @vitest-environment jsdom */
 
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { DesktopAgentDetection, ExecutionHost } from "@planweave-ai/runtime";
+import type {
+  DesktopAgentDetection,
+  DesktopProjectSnapshot,
+  DesktopProjectSummary,
+  ExecutionHost
+} from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
 import {
@@ -17,6 +22,181 @@ import { buildExecutorOptionViews } from "../renderer/executors/executorOptionVi
 import { createTranslator } from "../renderer/i18n";
 
 afterEach(cleanupRendererTestEnvironment);
+
+const selected = "canvas-second";
+const currentCanvas = project.taskCanvases[0]!;
+const twoCanvases: DesktopProjectSummary = {
+  ...project,
+  taskCanvases: [...project.taskCanvases, { ...currentCanvas, canvasId: selected }]
+};
+
+describe("refreshing the project catalog during a canvas selection", () => {
+  it.each([
+    "before the write",
+    "while the snapshot is pending",
+    "after the snapshot",
+    "with the graph already ready"
+  ] as const)("keeps the chosen canvas when the list returns %s", async (timing) => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const snapshot = deferred<DesktopProjectSnapshot>();
+    const catalog = deferred<DesktopProjectSummary[]>();
+    const list = vi.mocked(h.bridge.listProjects).mockReturnValueOnce(catalog.promise);
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    const snapshots = vi.mocked(h.bridge.getDesktopProjectSnapshot);
+    snapshots
+      .mockClear()
+      .mockImplementation((ref) =>
+        ref.canvasId === selected ? snapshot.promise : Promise.resolve(projectSnapshot())
+      );
+    vi.mocked(h.bridge.watchPackageFiles).mockClear();
+
+    let selection!: Promise<void>;
+    act(() => {
+      selection = h.result.current.local.openLocalProject(twoCanvases, selected);
+    });
+    let refresh!: Promise<boolean>;
+    const startRefresh = () => {
+      act(() => {
+        refresh = h.result.current.state.refreshProjects();
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+    };
+    const resolveList = async () => {
+      await act(async () => {
+        catalog.resolve([{ ...twoCanvases, name: "Refreshed project" }]);
+        expect(await refresh).toBe(true);
+      });
+      expect(h.result.current.state.selectedProject?.name).toBe("Refreshed project");
+      expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    };
+
+    if (timing !== "with the graph already ready") startRefresh();
+    if (timing === "before the write") await resolveList();
+    await act(async () => write.resolve(selected));
+    await waitFor(() => expect(snapshots).toHaveBeenCalled());
+    if (timing === "while the snapshot is pending") await resolveList();
+    await act(async () => {
+      snapshot.resolve(
+        projectSnapshot({ graph: { ...graph, projectTitle: `${project.rootPath}:${selected}` } })
+      );
+      await selection;
+    });
+    if (timing === "with the graph already ready") startRefresh();
+    if (timing === "after the snapshot" || timing === "with the graph already ready")
+      await resolveList();
+
+    expectScope(h, project, selected);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+    expect(snapshots).toHaveBeenCalledExactlyOnceWith({
+      projectRoot: project.rootPath,
+      canvasId: selected
+    });
+    expect(h.bridge.watchPackageFiles).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ canvasId: selected })
+    );
+  });
+
+  it("recovers an unloaded selection from the persisted canvas without another write", async () => {
+    const h = await canvasSelectionHarness();
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockRejectedValueOnce(new Error("unreadable"));
+    await act(async () => h.result.current.local.openLocalProject(twoCanvases, selected));
+    expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    expect(h.result.current.state.graph).toBeNull();
+    expect(h.result.current.state.projectLoading).toBe(false);
+
+    vi.mocked(h.bridge.listProjects).mockResolvedValueOnce([twoCanvases]);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValueOnce(selected);
+    await act(async () => expect(await h.result.current.state.refreshProjects()).toBe(true));
+
+    expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${selected}`);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: selected })
+    );
+  });
+
+  it("leaves an admitted explicit catalog selection loading through a later ordinary refresh", async () => {
+    const h = await canvasSelectionHarness();
+    const snapshot = deferred<DesktopProjectSnapshot>();
+    const renamed = { ...twoCanvases, name: "Updated in the later catalog" };
+    vi.mocked(h.bridge.listProjects)
+      .mockResolvedValueOnce([twoCanvases])
+      .mockResolvedValueOnce([renamed]);
+    const snapshots = vi.mocked(h.bridge.getDesktopProjectSnapshot);
+    snapshots.mockClear().mockReturnValueOnce(snapshot.promise);
+    let explicit!: Promise<boolean>;
+    act(() => {
+      explicit = h.result.current.state.refreshProjects({
+        selectProjectId: twoCanvases.projectId,
+        selectCanvasId: selected
+      });
+    });
+    await waitFor(() => expect(snapshots).toHaveBeenCalled());
+    await act(async () => expect(await h.result.current.state.refreshProjects()).toBe(true));
+    await act(async () => {
+      snapshot.resolve(
+        projectSnapshot({ graph: { ...graph, projectTitle: `${project.rootPath}:${selected}` } })
+      );
+      expect(await explicit).toBe(true);
+    });
+
+    expect(h.result.current.state.selectedProject?.name).toBe(renamed.name);
+    expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${selected}`);
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: selected })
+    );
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    expect(snapshots).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a removed target's write attempt and reads the persisted replacement", async () => {
+    const h = await canvasSelectionHarness();
+    const write = deferred<string>();
+    const replacement = "canvas-third";
+    const remaining = {
+      ...project,
+      taskCanvases: [...project.taskCanvases, { ...currentCanvas, canvasId: replacement }]
+    };
+    vi.mocked(h.bridge.listProjects).mockResolvedValueOnce([remaining]);
+    vi.mocked(h.bridge.selectTaskCanvas).mockReturnValueOnce(write.promise);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValueOnce(replacement);
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockClear();
+    let selection!: Promise<unknown>;
+    let refresh!: Promise<boolean>;
+    await act(async () => {
+      selection = h.result.current.session
+        .openProject(twoCanvases, selected)
+        .catch((error) => error);
+      refresh = h.result.current.state.refreshProjects();
+    });
+    expect(h.result.current.state.selectedCanvasId).toBe(selected);
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+
+    await act(async () => {
+      write.reject(new Error("canvas removed before selection was written"));
+      expect(await selection).toBeInstanceOf(Error);
+      expect(await refresh).toBe(true);
+    });
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.result.current.state.selectedCanvasId).toBe(replacement);
+    expect(h.result.current.state.selectedProject?.activeCanvasId).toBe(replacement);
+    expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${replacement}`);
+    expect(h.bridge.getDesktopProjectSnapshot).toHaveBeenCalledExactlyOnceWith({
+      projectRoot: project.rootPath,
+      canvasId: replacement
+    });
+    expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canvasId: replacement })
+    );
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+  });
+});
 
 describe("opening a project's map while its canvas choices are settling", () => {
   const finalCanvas = "canvas-second";

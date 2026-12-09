@@ -16,10 +16,15 @@ import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
-import { useDesktopProjectSnapshot } from "./useDesktopProjectSnapshot";
+import {
+  useDesktopProjectSnapshot,
+  type DesktopSelectionReceipt
+} from "./useDesktopProjectSnapshot";
 import { useDesktopRuntimeSubscriptions } from "./useDesktopRuntimeSubscriptions";
 
 export { resolveProjectCanvasId } from "./useDesktopProjectLoader";
+
+export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
 
 export type UseDesktopProjectArgs = {
   planweaveHome: string;
@@ -42,6 +47,22 @@ export function useDesktopProject({
 }: UseDesktopProjectArgs) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const [projectLoading, setProjectLoading] = useState(Boolean(bridge));
+  const selectionLoading = useRef<DesktopSelectionReceipt | null>(null);
+  const isSelectionLoading = useCallback(() => selectionLoading.current?.isCurrent() === true, []);
+  const pendingCanvasWrites = useRef(new Map<string, Set<PendingCanvasWrite>>());
+  const getPendingCanvasWrites = useCallback(
+    (workspaceRoot: string) => Array.from(pendingCanvasWrites.current.get(workspaceRoot) ?? []),
+    []
+  );
+  const trackCanvasWrite = useCallback((workspaceRoot: string, write: PendingCanvasWrite) => {
+    const writes = pendingCanvasWrites.current.get(workspaceRoot) ?? new Set<PendingCanvasWrite>();
+    writes.add(write);
+    pendingCanvasWrites.current.set(workspaceRoot, writes);
+    return () => {
+      writes.delete(write);
+      if (writes.size === 0) pendingCanvasWrites.current.delete(workspaceRoot);
+    };
+  }, []);
   const [projectRefreshing, setProjectRefreshing] = useState(false);
   const [selectedProject, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
   const [selectedCanvasId, setSelectedCanvasIdState] = useState<string | null>(null);
@@ -89,7 +110,6 @@ export function useDesktopProject({
     refreshDesktopGraphDiagnostics
   } = useDesktopProjectSnapshot({
     planweaveHome,
-    graph,
     selectedCanvasId,
     selectedProjectRoot: selectedProject?.rootPath ?? null,
     setExecutionPlan,
@@ -146,13 +166,16 @@ export function useDesktopProject({
       setSelectedProjectState(project);
       setSelectedCanvasIdState(canvasId);
       setExpandedProjectId(project.projectId);
+      selectionLoading.current = receipt;
       setProjectLoading(true);
       setProjectRefreshing(false);
       if (!preserveError) setError(null);
       return {
         ...receipt,
         finishLoading: () => {
-          if (receipt.isCurrent()) setProjectLoading(false);
+          if (!receipt.isCurrent()) return;
+          selectionLoading.current = null;
+          setProjectLoading(false);
         }
       };
     },
@@ -219,7 +242,9 @@ export function useDesktopProject({
     applyDesktopProjectSnapshot,
     clearProjectState,
     currentCanvasRef,
+    getPendingCanvasWrites,
     initialProjectPath,
+    isSelectionLoading,
     refreshDesktopGraphDiagnostics,
     selectedCanvasId,
     selectedProject,
@@ -305,6 +330,7 @@ export function useDesktopProject({
     graph,
     graphDiagnostics,
     graphReadSequence,
+    getPendingCanvasWrites,
     handleOpenProject,
     layout,
     loadProject,
@@ -339,6 +365,7 @@ export function useDesktopProject({
     setLayout,
     statistics,
     todoGroups,
+    trackCanvasWrite,
     updateProjectPrompt,
     updateProjectPromptPolicy
   };

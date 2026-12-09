@@ -116,7 +116,6 @@ export async function layoutOwnerHarness(shared: boolean) {
     (selection: LayoutSelection) => {
       const snapshot = useDesktopProjectSnapshot({
         planweaveHome: selection.home,
-        graph,
         selectedCanvasId: selection.canvasId,
         selectedProjectRoot: selection.projectRoot,
         setLayout,

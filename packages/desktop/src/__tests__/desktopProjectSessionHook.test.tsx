@@ -345,6 +345,7 @@ function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): Desk
     isRuntimeAutoRunCurrent,
     expandedProjectId: null,
     executionPlan: null,
+    getPendingCanvasWrites: () => [],
     graph: null,
     graphDiagnostics: [],
     handleOpenProject: vi.fn().mockResolvedValue(undefined),
@@ -374,6 +375,7 @@ function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): Desk
     setSelectedProject: vi.fn(),
     statistics: null,
     todoGroups: null,
+    trackCanvasWrite: () => vi.fn(),
     updateProjectPrompt: vi.fn().mockResolvedValue(true),
     updateProjectPromptPolicy: vi.fn().mockResolvedValue(undefined),
     ...overrides
