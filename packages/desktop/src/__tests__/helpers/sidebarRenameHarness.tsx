@@ -95,6 +95,7 @@ export function RenameSidebar({
     );
   }, [initialSelection, state.projects.length, targetProjectId, targetCanvasId]);
   const actions = useDesktopProjectActions({
+    captureErrorClear,
     clearReviewTaskSelection: ignore,
     createTaskCanvas: session.createTaskCanvas,
     createProjectFromTaskCanvas: session.createProjectFromTaskCanvas,

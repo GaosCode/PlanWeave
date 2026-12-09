@@ -25,6 +25,7 @@ type UseDesktopProjectActionsArgs = RenameActionsOptions & {
 };
 
 export function useDesktopProjectActions({
+  captureErrorClear,
   clearReviewTaskSelection,
   createTaskCanvas,
   createProjectFromTaskCanvas,
@@ -271,6 +272,7 @@ export function useDesktopProjectActions({
   );
 
   const { handleRenameProject, handleRenameTaskCanvas } = useDesktopRenameActions({
+    captureErrorClear,
     captureProjectSelection,
     refreshProjects,
     updateSettings,

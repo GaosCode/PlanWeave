@@ -723,6 +723,9 @@ export function useDesktopProjectLoader({
           request = captureProjectSelection("projects");
           await loadProject(project, canvasId, selection, {
             isOwnerCurrent: isCurrent,
+            reportError: (message) => {
+              if (isCurrent() && request.isCurrent()) setError(message);
+            },
             throwOnErrors: options.throwOnErrors
           });
           if (!isCurrent()) return false;
@@ -772,7 +775,8 @@ export function useDesktopProjectLoader({
         clearError?.();
         return true;
       } catch (caught) {
-        if (!isCurrent() || (!loadOwner && !navigation.isCurrent())) return false;
+        if (!isCurrent() || !request.isCurrent() || (!loadOwner && !navigation.isCurrent()))
+          return false;
         setError(errorMessage(caught));
         if (options.throwOnErrors) throw caught;
         return false;

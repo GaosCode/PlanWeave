@@ -498,7 +498,10 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     unsubscribe();
   });
 
-  it("keeps the newer refresh error when an older rename snapshot resolves", async () => {
+  it.each([
+    "resolve",
+    "reject"
+  ] as const)("keeps the newer refresh error when an older rename snapshot settles with %s", async (settlement) => {
     render(<RenameSidebar onError={onError} />);
     const output = screen.getByTestId("rename-project-state");
     await waitFor(() => expect(output).toHaveTextContent('"graph":"Demo project"'));
@@ -510,17 +513,28 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Project name" })).toHaveAttribute("readonly")
     );
+    expect(database[0]?.name).toBe("Renamed selected");
     vi.mocked(api.listProjects).mockRejectedValueOnce(new Error("Newer refresh failed"));
     await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent("Newer refresh failed")
     );
-    await act(async () =>
-      gate.resolve(projectSnapshot({ graph: { ...graph, projectTitle: "Obsolete graph" } }))
-    );
+    await act(async () => {
+      if (settlement === "resolve")
+        gate.resolve(projectSnapshot({ graph: { ...graph, projectTitle: "Renamed graph" } }));
+      else gate.reject(new Error("Older snapshot failed"));
+    });
     expect(screen.getByRole("alert")).toHaveTextContent("Newer refresh failed");
-    expect(output).toHaveTextContent('"graph":"Demo project"');
+    expect(output).toHaveTextContent(
+      settlement === "resolve" ? '"graph":"Renamed graph"' : '"graph":"Demo project"'
+    );
     expect(output).toHaveTextContent('"loading":false');
+    expect(screen.queryByRole("textbox", { name: "Project name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Renamed selected" })).toBeVisible();
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      initialProject.projectId,
+      "Renamed selected"
+    );
   });
 
   it("shows an admitted rename snapshot failure and ends loading", async () => {

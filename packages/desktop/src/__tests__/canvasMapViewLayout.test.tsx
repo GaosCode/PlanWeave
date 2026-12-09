@@ -454,6 +454,7 @@ function CanvasMapWithRenameAction({
       });
   }, [state.projects.length]);
   const actions = useDesktopProjectActions({
+    captureErrorClear,
     clearReviewTaskSelection: vi.fn(),
     createTaskCanvas: vi.fn(),
     createProjectFromTaskCanvas: vi.fn(),

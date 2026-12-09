@@ -708,6 +708,7 @@ export function ProjectWorkspaceProvider({
     handleRenameTaskCanvas,
     handleUnlinkSourceRoot
   } = useDesktopProjectActions({
+    captureErrorClear,
     clearReviewTaskSelection,
     createTaskCanvas: createTaskCanvasInSession,
     createProjectFromTaskCanvas: createLocalProjectFromTaskCanvas,

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type {
   ProjectRenameHandler,
   RenameRequest,
@@ -10,6 +11,7 @@ import type {
 } from "../renameResult";
 
 type RenameActionsOptions = {
+  captureErrorClear: CaptureDesktopErrorClear;
   captureProjectSelection: () => RenameRequest;
   refreshProjects: (options: {
     selectProjectId: string;
@@ -22,6 +24,7 @@ type RenameActionsOptions = {
 };
 
 export function useDesktopRenameActions({
+  captureErrorClear,
   captureProjectSelection,
   refreshProjects,
   updateSettings,
@@ -36,11 +39,12 @@ export function useDesktopRenameActions({
       persist: (api: NonNullable<typeof bridge>) => Promise<unknown>
     ): Promise<RenameResult> => {
       if (!request.isCurrent() || !name.trim()) return { status: "cancelled" };
+      const clearError = captureErrorClear();
       try {
         if (!bridge) throw new Error(t("bridgeUnavailable"));
         await persist(bridge);
         if (!request.isCurrent()) return { status: "cancelled" };
-        setError(null);
+        clearError();
         return { status: "saved" };
       } catch (caught) {
         if (!request.isCurrent()) return { status: "cancelled" };
@@ -49,7 +53,7 @@ export function useDesktopRenameActions({
         return { status: "failed", error };
       }
     },
-    [setError, t]
+    [captureErrorClear, setError, t]
   );
 
   const handleRenameProject: ProjectRenameHandler = useCallback(
