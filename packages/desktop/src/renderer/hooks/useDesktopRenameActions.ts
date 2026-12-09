@@ -17,6 +17,7 @@ type RenameActionsOptions = {
     afterProjectRename: true;
     selectProjectId: string;
     throwOnErrors: boolean;
+    updateError: (message: string | null) => void;
   }) => Promise<boolean>;
   updateSettings: (update: DesktopSettingsUpdate) => void;
   renameTaskCanvas: TaskCanvasRenameHandler;
@@ -37,20 +38,27 @@ export function useDesktopRenameActions({
     async (
       name: string,
       request: RenameRequest,
-      persist: (api: NonNullable<typeof bridge>) => Promise<unknown>
+      persist: (
+        api: NonNullable<typeof bridge>,
+        updateError: (message: string | null) => void
+      ) => Promise<unknown>
     ): Promise<RenameResult> => {
       if (!request.isCurrent() || !name.trim()) return { status: "cancelled" };
-      const clearError = captureErrorClear();
+      const publishIfCurrent = captureErrorClear();
+      const updateError = (message: string | null) => {
+        if (message === null) publishIfCurrent();
+        else publishIfCurrent(() => setError(message));
+      };
       try {
         if (!bridge) throw new Error(t("bridgeUnavailable"));
-        await persist(bridge);
+        await persist(bridge, updateError);
         if (!request.isCurrent()) return { status: "cancelled" };
-        clearError();
+        updateError(null);
         return { status: "saved" };
       } catch (caught) {
         if (!request.isCurrent()) return { status: "cancelled" };
         const error = caught instanceof Error ? caught.message : String(caught);
-        setError(error);
+        updateError(error);
         return { status: "failed", error };
       }
     },
@@ -62,7 +70,7 @@ export function useDesktopRenameActions({
       const selection = captureProjectSelection();
       let isSaveOwnerCurrent = selection.isCurrent;
       const saveRequest = { isCurrent: () => request.isCurrent() && isSaveOwnerCurrent() };
-      return save(name, saveRequest, async (api) => {
+      return save(name, saveRequest, async (api, updateError) => {
         const updated = await api.renameProject(project.projectId, name.trim());
         if (!request.isCurrent() || !selection.isCurrent()) return;
         if (updated.projectId !== project.projectId) {
@@ -81,7 +89,8 @@ export function useDesktopRenameActions({
         refreshAccepted = await refreshProjects({
           afterProjectRename: true,
           selectProjectId: updated.projectId,
-          throwOnErrors: true
+          throwOnErrors: true,
+          updateError
         });
       });
     },

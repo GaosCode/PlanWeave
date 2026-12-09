@@ -1,18 +1,24 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-export type CaptureDesktopErrorClear = () => () => void;
+export type CaptureDesktopErrorClear = () => (publish?: () => void) => void;
 
 export function useDesktopErrorState() {
   const [error, publishError] = useState<string | null>(null);
-  const revision = useRef(0);
+  const current = useRef<{ message: string | null; revision: number }>({
+    message: null,
+    revision: 0
+  });
   const setError = useCallback<Dispatch<SetStateAction<string | null>>>((value) => {
-    revision.current += 1;
-    publishError(value);
+    const message = typeof value === "function" ? value(current.current.message) : value;
+    current.current = { message, revision: current.current.revision + 1 };
+    publishError(message);
   }, []);
   const captureErrorClear = useCallback(() => {
-    const captured = revision.current;
-    return () => {
-      if (revision.current === captured) setError(null);
+    const captured = current.current.revision;
+    return (publish?: () => void) => {
+      if (current.current.revision !== captured) return;
+      if (publish) publish();
+      else if (current.current.message !== null) setError(null);
     };
   }, [setError]);
   return { error, setError, captureErrorClear };

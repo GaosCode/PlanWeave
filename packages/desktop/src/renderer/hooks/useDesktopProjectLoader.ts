@@ -677,13 +677,16 @@ export function useDesktopProjectLoader({
       selectCanvasId?: string;
       isCurrent?: () => boolean;
       throwOnErrors?: boolean;
+      updateError?: (message: string | null) => void;
     }) => {
       const options = refreshOptions ?? {};
       if (!bridge || (options.isCurrent && !options.isCurrent())) {
         return false;
       }
       const renameAtStart = refreshOptions === undefined ? renameLoadOwner.current : null;
-      const clearError = captureErrorClear?.();
+      const { updateError } = options;
+      const clearError = updateError ? () => updateError(null) : captureErrorClear?.();
+      const reportError = updateError ?? setError;
       const navigation = captureProjectNavigation();
       let request = captureProjectSelection("projects");
       let loadOwner: DesktopSelectionReceipt | null = null;
@@ -730,7 +733,7 @@ export function useDesktopProjectLoader({
             await loadProject(project, targetCanvasId, selection, {
               isOwnerCurrent: isCurrent,
               reportError: (message) => {
-                if (isCurrent() && request.isCurrent()) setError(message);
+                if (isCurrent() && request.isCurrent()) reportError(message);
               },
               throwOnErrors: options.throwOnErrors
             });
@@ -794,7 +797,7 @@ export function useDesktopProjectLoader({
       } catch (caught) {
         if (!isCurrent() || !request.isCurrent() || (!loadOwner && !navigation.isCurrent()))
           return false;
-        setError(errorMessage(caught));
+        reportError(errorMessage(caught));
         if (options.throwOnErrors) throw caught;
         return false;
       } finally {

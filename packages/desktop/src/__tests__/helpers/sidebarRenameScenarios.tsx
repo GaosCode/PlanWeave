@@ -557,6 +557,70 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     );
   });
 
+  it.each([
+    { completion: "pending write", refreshFails: true },
+    { completion: "persisted response", refreshFails: true },
+    { completion: "rejected response", refreshFails: true },
+    { completion: "rejected response", refreshFails: false }
+  ] as const)("settles a $completion after manual refresh (refresh fails: $refreshFails)", async ({
+    completion,
+    refreshFails
+  }) => {
+    const refreshError = "EACCES: permission denied, scandir '/tmp/sidebar-rename-test/projects'";
+    const renameError = "Cannot parse project.json";
+    const name = "Renamed selected";
+    const gate = deferred<void>();
+    vi.mocked(api.renameProject).mockImplementationOnce(async (...args) => {
+      if (completion === "persisted response") {
+        const updated = await persistProject(...args);
+        await gate.promise;
+        return updated;
+      }
+      await gate.promise;
+      return persistProject(...args);
+    });
+
+    render(<RenameSidebar onError={onError} />);
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent('"graph":"Demo project"'));
+    const input = await openRename("project");
+    await userEvent.clear(input);
+    await userEvent.type(input, `${name}{Enter}`);
+    expect(input).toHaveAttribute("readonly");
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(initialProject.projectId, name);
+    expect(database[0]?.name).toBe(
+      completion === "persisted response" ? name : initialProject.name
+    );
+
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    const reads = vi.mocked(api.listProjects).mock.calls.length;
+    if (refreshFails) vi.mocked(api.listProjects).mockRejectedValueOnce(new Error(refreshError));
+    await userEvent.click(refresh);
+    expect(api.listProjects).toHaveBeenCalledTimes(reads + 1);
+    await waitFor(() => expect(refresh).not.toBeDisabled());
+    if (refreshFails) expect(screen.getByRole("alert").textContent).toBe(refreshError);
+    else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => {
+      if (completion === "rejected response") gate.reject(new Error(renameError));
+      else gate.resolve();
+    });
+    if (completion === "rejected response") {
+      expect(input).toHaveValue(name);
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(input).not.toHaveAttribute("readonly");
+      expect(database[0]?.name).toBe(initialProject.name);
+    } else {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+      expect(database[0]?.name).toBe(name);
+    }
+    expect(screen.getByRole("alert").textContent).toBe(refreshFails ? refreshError : renameError);
+
+    await userEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(output).toHaveTextContent('"graph":"Demo project"');
+  });
+
   it("shows an admitted rename snapshot failure and ends loading", async () => {
     render(<RenameSidebar onError={onError} />);
     const output = screen.getByTestId("rename-project-state");
