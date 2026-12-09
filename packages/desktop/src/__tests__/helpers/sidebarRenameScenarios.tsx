@@ -80,6 +80,9 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
         root === secondProject.rootPath ? "# Current B prompt" : ""
       ),
       listProjects: vi.fn(async () => database),
+      getActiveTaskCanvasId: vi.fn(
+        async (root) => database.find((item) => item.rootPath === root)?.activeCanvasId ?? null
+      ),
       onPackageFileChanged: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -279,7 +282,6 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       view.rerender(<RenameSidebar onError={onError} targetProjectId="P-003" />);
       await waitFor(() => expect(output).toHaveTextContent('"graph":"Current third graph"'));
     } else if (transition === "refresh") {
-      vi.mocked(api.getActiveTaskCanvasId).mockResolvedValueOnce("canvas-main");
       vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce(
         projectSnapshot({
           graph: { ...graph, projectTitle: "Current refreshed graph" }
@@ -596,7 +598,6 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     expect(screen.getByRole("alert")).toHaveTextContent("Newer refresh failed");
     expect(output).toHaveTextContent('"graph":"Demo project"');
 
-    vi.mocked(api.getActiveTaskCanvasId).mockResolvedValueOnce("canvas-main");
     snapshots.mockResolvedValueOnce(
       projectSnapshot({ graph: { ...graph, projectTitle: "Fresh same-canvas graph" } })
     );

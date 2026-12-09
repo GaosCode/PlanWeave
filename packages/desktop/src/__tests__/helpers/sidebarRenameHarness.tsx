@@ -62,6 +62,7 @@ export function RenameSidebar({
     [onError, setError]
   );
   const state = useDesktopProject({
+    captureErrorClear,
     planweaveHome: home,
     autoSelectInitialProject: false,
     setError: publishError,
