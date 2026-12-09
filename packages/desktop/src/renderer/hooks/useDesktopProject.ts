@@ -27,6 +27,14 @@ export { resolveProjectCanvasId } from "./useDesktopProjectLoader";
 
 export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
 
+function matchesProjectIdentity(left: DesktopProjectSummary, right: DesktopProjectSummary) {
+  return (
+    left.projectId === right.projectId &&
+    left.rootPath === right.rootPath &&
+    left.workspaceRoot === right.workspaceRoot
+  );
+}
+
 export type UseDesktopProjectArgs = {
   captureErrorClear?: CaptureDesktopErrorClear;
   planweaveHome: string;
@@ -99,10 +107,7 @@ export function useDesktopProject({
       const session = catalogSession.current;
       const sequence = ++renameSequence.current;
       const catalogReadAtStart = catalogReadPublication.current;
-      const matchesProject = (item: DesktopProjectSummary) =>
-        item.projectId === project.projectId &&
-        item.workspaceRoot === project.workspaceRoot &&
-        item.rootPath === project.rootPath;
+      const matchesProject = (item: DesktopProjectSummary) => matchesProjectIdentity(item, project);
       const pending = pendingManagedRenames.current;
       if (project.kind === "managed" && session !== null) pending.add(matchesProject);
       const publish = async (updated: DesktopProjectSummary) => {
@@ -117,13 +122,15 @@ export function useDesktopProject({
           catalogSession.current === session && session.get(project.projectId) === receipt;
         const changedIdentity = updated.projectId !== project.projectId;
         const catalogReadAtReceipt = catalogReadPublication.current;
-        const reconcile = !changedIdentity && catalogReadAtReceipt !== catalogReadAtStart;
+        const reconcile = catalogReadAtReceipt !== catalogReadAtStart;
+        const matchesUpdated = (item: DesktopProjectSummary) =>
+          matchesProjectIdentity(item, updated);
         let confirmed = updated;
         if (reconcile) {
           const isConfirmationCurrent = () =>
             isRenameCurrent() && catalogReadPublication.current === catalogReadAtReceipt;
           try {
-            const current = (await api.listProjects()).find(matchesProject);
+            const current = (await api.listProjects()).find(matchesUpdated);
             if (!isConfirmationCurrent() || !current) return;
             confirmed = current;
           } catch (caught) {
@@ -136,8 +143,10 @@ export function useDesktopProject({
           matchesProject(item) &&
           (reconcile || item.name === project.name || item.name === published?.name);
         setProjects((items) => {
-          if (changedIdentity && items.some((item) => item.projectId === updated.projectId)) {
-            return items.filter((item) => !matchesOriginal(item));
+          if (changedIdentity && items.some(matchesUpdated)) {
+            return items
+              .filter((item) => !matchesOriginal(item))
+              .map((item) => (matchesUpdated(item) ? confirmed : item));
           }
           return items.map((item) => {
             if (!matchesOriginal(item)) return item;
@@ -155,13 +164,13 @@ export function useDesktopProject({
             pinnedProjectIds: Array.from(
               new Set(
                 current.pinnedProjectIds.map((id) =>
-                  id === project.projectId ? updated.projectId : id
+                  id === project.projectId ? confirmed.projectId : id
                 )
               )
             )
           }));
         }
-        return isRenameCurrent;
+        return { project: confirmed, isCurrent: isRenameCurrent };
       };
       return { publish, finish: () => pending.delete(matchesProject) };
     },
@@ -389,9 +398,8 @@ export function useDesktopProject({
         return (
           isRenameCurrent() &&
           currentCanvasRef.current.projectRoot === original.rootPath &&
-          current?.projectId === original.projectId &&
-          current.rootPath === original.rootPath &&
-          current.workspaceRoot === original.workspaceRoot
+          current !== null &&
+          matchesProjectIdentity(current, original)
         );
       };
       while (stillShowsOriginal()) {

@@ -80,20 +80,26 @@ export function useDesktopRenameActions({
         const rename = captureProjectRenamePublication(project);
         try {
           const updated = await api.renameProject(project.projectId, name.trim());
-          const isRenameCurrent = await rename.publish(updated);
-          if (!isRenameCurrent) return;
+          const publication = await rename.publish(updated);
+          if (!publication?.isCurrent()) return;
           let refreshAccepted = false;
           if (saveRequest.isCurrent()) {
             isSaveOwnerCurrent = () => refreshAccepted;
             refreshAccepted = await refreshProjects({
               afterProjectRename: true,
-              selectProjectId: updated.projectId,
+              selectProjectId: publication.project.projectId,
+              isCurrent: publication.isCurrent,
               throwOnErrors: true,
               updateError
             });
           }
           if (!refreshAccepted)
-            await recoverRenamedProjectSelection(project, updated, isRenameCurrent, updateError);
+            await recoverRenamedProjectSelection(
+              project,
+              publication.project,
+              publication.isCurrent,
+              updateError
+            );
         } finally {
           rename.finish();
         }

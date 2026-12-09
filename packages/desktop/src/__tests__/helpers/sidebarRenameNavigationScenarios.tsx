@@ -377,6 +377,145 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
+    "original",
+    "third",
+    "local"
+  ] as const)("keeps the authoritative managed identity when a rename receipt arrives after a catalog refresh to %s", async (destination) => {
+    const managed = { ...initialProject, kind: "managed" as const, sourceRoot: null };
+    const intermediate = {
+      ...managed,
+      name: "Managed intermediate",
+      projectId: "managed-intermediate",
+      rootPath: "/tmp/sidebar-rename-test/projects/managed-intermediate",
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-intermediate"
+    };
+    const finalProject =
+      destination === "original"
+        ? managed
+        : destination === "local"
+          ? intermediate
+          : {
+              ...managed,
+              name: "Managed final",
+              projectId: "managed-final",
+              rootPath: "/tmp/sidebar-rename-test/projects/managed-final",
+              workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-final"
+            };
+    const write = deferred<void>();
+    const receipt = deferred<void>();
+    const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
+    const updatedThird = { ...thirdProject, name: "Third project after refresh" };
+    const titles = new Map([
+      [managed.rootPath, "Original managed task"],
+      [intermediate.rootPath, "Intermediate managed task"],
+      [finalProject.rootPath, "Final managed task"],
+      [secondProject.rootPath, "B task"]
+    ]);
+    let currentManaged = managed;
+    let otherProject = thirdProject;
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => [currentManaged, secondProject, otherProject]),
+      renameProject: vi.fn(async () => {
+        if (destination === "local") await write.promise;
+        currentManaged = intermediate;
+        await receipt.promise;
+        return intermediate;
+      }),
+      getActiveTaskCanvasId: vi.fn(async (root) => {
+        const project = [currentManaged, secondProject, otherProject].find(
+          (item) => item.rootPath === root
+        );
+        if (!project) throw new Error(`No project at ${root}`);
+        return project.activeCanvasId;
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: {
+            ...graph,
+            tasks: [{ ...graph.tasks[0], title: titles.get(projectRoot) ?? "Unknown task" }]
+          }
+        })
+      ),
+      onPackageFileChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    });
+    bridgeState.api = api;
+    render(
+      <RenameSidebar
+        onError={vi.fn()}
+        initialSelection={managed}
+        initialPinnedProjectIds={[managed.projectId]}
+        syncFiles
+      />
+    );
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent(`"selected":"${managed.projectId}"`));
+    const input = await openRename("project");
+    await userEvent.clear(input);
+    await userEvent.type(input, `${intermediate.name}{Enter}`);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, intermediate.name);
+    expect(currentManaged).toEqual(destination === "local" ? managed : intermediate);
+
+    await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+    await waitFor(() => expect(output).toHaveTextContent('"task":"B task"'));
+    const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(bravoWatch).toMatchObject({ projectRoot: secondProject.rootPath });
+
+    if (destination !== "local") currentManaged = finalProject;
+    otherProject = updatedThird;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+    expect(await screen.findByRole("button", { name: updatedThird.name })).toBeVisible();
+    expect(screen.getByRole("button", { name: currentManaged.name })).toBeVisible();
+
+    await act(async () => write.resolve());
+    await act(async () => receipt.resolve());
+    expect(screen.getAllByRole("button", { name: finalProject.name })).toHaveLength(1);
+    if (destination !== "local")
+      expect(screen.queryByRole("button", { name: intermediate.name })).not.toBeInTheDocument();
+    if (destination !== "original")
+      expect(screen.queryByRole("button", { name: managed.name })).not.toBeInTheDocument();
+    const pinnedId = destination === "local" ? intermediate.projectId : managed.projectId;
+    expect(output).toHaveTextContent(`"pinned":${JSON.stringify([pinnedId])}`);
+    expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
+    expect(output).toHaveTextContent('"task":"B task"');
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(bravoWatch);
+    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(bravoWatch);
+
+    await userEvent.click(screen.getByRole("button", { name: finalProject.name }));
+    await waitFor(() => expect(output).toHaveTextContent('"task":"Final managed task"'));
+    expect(output).toHaveTextContent(`"selected":"${finalProject.projectId}"`);
+    expect(output).toHaveTextContent(`"canvas":"${finalProject.activeCanvasId}"`);
+    expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(finalProject.rootPath);
+    const finalWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(finalWatch).toMatchObject({
+      projectRoot: finalProject.rootPath,
+      workspaceRoot: finalProject.workspaceRoot,
+      canvasId: finalProject.activeCanvasId
+    });
+    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(bravoWatch);
+
+    if (!finalWatch) throw new Error("Expected a current package watcher");
+    titles.set(finalProject.rootPath, "Final task after one file change");
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          ...finalWatch,
+          paths: ["package/manifest.json"],
+          triggeredAt: "2026-12-09T00:00:00Z"
+        });
+      }
+    });
+    await waitFor(() =>
+      expect(output).toHaveTextContent('"task":"Final task after one file change"')
+    );
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([
     { order: "external restore before list publication", externalName: initialProject.name },
     { order: "external rename before list publication", externalName: "Another client name" },
     { order: "list publication before local write", externalName: null }
