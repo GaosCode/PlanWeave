@@ -28,15 +28,20 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
-    { navigation: "none", delivery: "rename first" },
-    { navigation: "failure", delivery: "rename first" },
-    { navigation: "failure", delivery: "navigation first" },
-    { navigation: "success", delivery: "rename first" },
-    { navigation: "success", delivery: "navigation first" },
-    { navigation: "superseded recovery", delivery: "navigation first" }
-  ] as const)("recovers a moved managed project with navigation $navigation and $delivery", async ({
+    { navigation: "none", delivery: "rename first", refresh: "none" },
+    { navigation: "failure", delivery: "rename first", refresh: "none" },
+    { navigation: "failure", delivery: "navigation first", refresh: "none" },
+    { navigation: "success", delivery: "rename first", refresh: "none" },
+    { navigation: "success", delivery: "navigation first", refresh: "none" },
+    { navigation: "superseded recovery", delivery: "navigation first", refresh: "none" },
+    { navigation: "failure", delivery: "navigation first", refresh: "before rename" },
+    { navigation: "failure", delivery: "navigation first", refresh: "after rename" },
+    { navigation: "success", delivery: "navigation first", refresh: "before rename" },
+    { navigation: "success", delivery: "rename first", refresh: "after rename" }
+  ] as const)("recovers a moved managed project with navigation $navigation, $delivery and refresh $refresh", async ({
     navigation,
-    delivery
+    delivery,
+    refresh
   }) => {
     const managed: DesktopProjectSummary = {
       ...initialProject,
@@ -65,11 +70,11 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     ]);
     const supersedesRecovery = navigation === "superseded recovery";
     const navigationFails = navigation === "failure" || supersedesRecovery;
-    let catalog = [managed, secondProject, thirdProject];
+    let catalog = [thirdProject, secondProject, managed];
     const api = createDesktopBridgeMock({
       listProjects: vi.fn(async () => catalog),
       renameProject: vi.fn(async () => {
-        catalog = [moved, secondProject, thirdProject];
+        catalog = [thirdProject, secondProject, moved];
         await renameResult.promise;
         return moved;
       }),
@@ -106,7 +111,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     await userEvent.clear(input);
     await userEvent.type(input, `${moved.name}{Enter}`);
     expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, moved.name);
-    expect(catalog).toEqual([moved, secondProject, thirdProject]);
+    expect(catalog).toEqual([thirdProject, secondProject, moved]);
+
+    const refreshButton = screen.getByRole("button", { name: "Refresh projects" });
 
     if (navigation !== "none") {
       await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
@@ -119,6 +126,17 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       }
       await act(async () => navigationResult.resolve());
       if (navigationFails) expect(screen.getByRole("alert").textContent).toBe(readError);
+    }
+    if (refresh === "before rename") {
+      await userEvent.click(refreshButton);
+      expect(await screen.findByRole("button", { name: moved.name })).toBeVisible();
+      await waitFor(() => expect(refreshButton).toBeEnabled());
+      const stillSelected = navigationFails ? managed : secondProject;
+      expect(output).toHaveTextContent(`"selected":"${stillSelected.projectId}"`);
+      expect(output).toHaveTextContent(`"task":"${titles.get(stillSelected.rootPath)}"`);
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectRoot: stillSelected.rootPath })
+      );
     }
     await act(async () => renameResult.resolve());
     if (supersedesRecovery) {
@@ -137,6 +155,11 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       expect(output).toHaveTextContent(`"selected":"${current.projectId}"`);
       expect(output).toHaveTextContent('"loading":false');
     });
+    if (refresh === "after rename") {
+      await userEvent.click(refreshButton);
+      await waitFor(() => expect(refreshButton).toBeEnabled());
+      expect(output).toHaveTextContent(`"selected":"${current.projectId}"`);
+    }
     expect(screen.getByRole("button", { name: moved.name })).toBeVisible();
     expect(screen.getByRole("button", { name: current.name })).toHaveAttribute(
       "data-variant",
@@ -152,6 +175,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     });
     expect(api.unwatchPackageFiles).toHaveBeenCalledWith(oldWatch);
     expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
+    if (!supersedesRecovery)
+      expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
+        expect.objectContaining({ projectRoot: thirdProject.rootPath })
+      );
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();
     if (!watch) throw new Error("Expected a current native registration");
 
@@ -166,8 +193,56 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       }
     });
     await waitFor(() => expect(output).toHaveTextContent('"task":"Task after one external edit"'));
-    if (navigation === "failure") expect(screen.getByRole("alert").textContent).toBe(readError);
+    if (navigation === "failure" && refresh !== "after rename")
+      expect(screen.getByRole("alert").textContent).toBe(readError);
     else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "no rename",
+    "rejected rename"
+  ] as const)("falls back after deleting the current managed project with %s", async (rename) => {
+    const managed = { ...initialProject, kind: "managed" as const, sourceRoot: null };
+    let catalog = [managed, secondProject];
+    const renameError = "The managed project could not be renamed";
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => catalog),
+      renameProject: vi.fn().mockRejectedValue(new Error(renameError)),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: {
+            ...graph,
+            tasks: [{ ...graph.tasks[0], title: `Task from ${projectRoot}` }]
+          }
+        })
+      )
+    });
+    bridgeState.api = api;
+    render(<RenameSidebar onError={vi.fn()} initialSelection={managed} />);
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent(`"task":"Task from ${managed.rootPath}"`));
+    const oldWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    if (rename === "rejected rename") {
+      const input = await openRename("project");
+      await userEvent.clear(input);
+      await userEvent.type(input, "Attempted rename{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent(renameError);
+    }
+
+    catalog = [secondProject, thirdProject];
+    await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+    await waitFor(() =>
+      expect(output).toHaveTextContent(`"task":"Task from ${secondProject.rootPath}"`)
+    );
+    expect(screen.getByRole("button", { name: secondProject.name })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    );
+    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(oldWatch);
+    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectRoot: secondProject.rootPath })
+    );
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();
   });
 

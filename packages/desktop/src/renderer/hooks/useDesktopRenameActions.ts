@@ -74,25 +74,29 @@ export function useDesktopRenameActions({
     async (project, name, request) => {
       const selection = captureProjectSelection();
       const navigation = captureProjectNavigation();
-      const publishRename = captureProjectRenamePublication(project);
       let isSaveOwnerCurrent = () => selection.isCurrent() && navigation.isCurrent();
       const saveRequest = { isCurrent: () => request.isCurrent() && isSaveOwnerCurrent() };
       return save(name, saveRequest, async (api, updateError) => {
-        const updated = await api.renameProject(project.projectId, name.trim());
-        const isRenameCurrent = await publishRename(updated);
-        if (!isRenameCurrent) return;
-        let refreshAccepted = false;
-        if (saveRequest.isCurrent()) {
-          isSaveOwnerCurrent = () => refreshAccepted;
-          refreshAccepted = await refreshProjects({
-            afterProjectRename: true,
-            selectProjectId: updated.projectId,
-            throwOnErrors: true,
-            updateError
-          });
+        const rename = captureProjectRenamePublication(project);
+        try {
+          const updated = await api.renameProject(project.projectId, name.trim());
+          const isRenameCurrent = await rename.publish(updated);
+          if (!isRenameCurrent) return;
+          let refreshAccepted = false;
+          if (saveRequest.isCurrent()) {
+            isSaveOwnerCurrent = () => refreshAccepted;
+            refreshAccepted = await refreshProjects({
+              afterProjectRename: true,
+              selectProjectId: updated.projectId,
+              throwOnErrors: true,
+              updateError
+            });
+          }
+          if (!refreshAccepted)
+            await recoverRenamedProjectSelection(project, updated, isRenameCurrent, updateError);
+        } finally {
+          rename.finish();
         }
-        if (!refreshAccepted)
-          await recoverRenamedProjectSelection(project, updated, isRenameCurrent, updateError);
       });
     },
     [

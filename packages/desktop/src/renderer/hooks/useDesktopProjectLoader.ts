@@ -69,6 +69,7 @@ type UseDesktopProjectLoaderArgs = {
   clearProjectState: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
   getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[];
+  hasPendingManagedRename: (project: DesktopProjectSummary) => boolean;
   initialProjectPath: string;
   isSelectionLoading: () => boolean;
   refreshDesktopGraphDiagnostics: (
@@ -133,6 +134,7 @@ export function useDesktopProjectLoader({
   clearProjectState,
   currentCanvasRef,
   getPendingCanvasWrites,
+  hasPendingManagedRename,
   initialProjectPath,
   isSelectionLoading,
   refreshDesktopGraphDiagnostics,
@@ -790,6 +792,15 @@ export function useDesktopProjectLoader({
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
         if (
+          refreshOptions === undefined &&
+          !currentProject &&
+          selectedProject?.rootPath === projectRoot &&
+          hasPendingManagedRename(selectedProject)
+        ) {
+          publishProjectCatalog(nextProjects);
+          return true;
+        }
+        if (
           describesSelection &&
           currentProject &&
           hasCurrentCanvas &&
@@ -855,11 +866,11 @@ export function useDesktopProjectLoader({
       clearProjectState,
       currentCanvasRef,
       getPendingCanvasWrites,
+      hasPendingManagedRename,
       isSelectionLoading,
       loadProject,
       readProjectCatalog,
-      selectedProject?.projectId,
-      selectedProject?.rootPath,
+      selectedProject,
       setError,
       setExpandedProjectId,
       setProjectRefreshing,

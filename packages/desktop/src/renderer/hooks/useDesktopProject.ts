@@ -50,6 +50,12 @@ export function useDesktopProject({
 }: UseDesktopProjectArgs) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
+  const pendingManagedRenames = useRef(new Set<(project: DesktopProjectSummary) => boolean>());
+  const hasPendingManagedRename = useCallback(
+    (project: DesktopProjectSummary) =>
+      Array.from(pendingManagedRenames.current).some((matchesProject) => matchesProject(project)),
+    []
+  );
   const catalogPublication = useRef(0);
   const catalogReadPublication = useRef(0);
   const publishProjectCatalog = useCallback((items: DesktopProjectSummary[]) => {
@@ -58,9 +64,11 @@ export function useDesktopProject({
   }, []);
   const renameSequence = useRef(0);
   useLayoutEffect(() => {
+    const pending = pendingManagedRenames.current;
     catalogSession.current = new Map();
     return () => {
       catalogSession.current = null;
+      pending.clear();
     };
   }, []);
   const [projectLoading, setProjectLoading] = useState(Boolean(bridge));
@@ -91,7 +99,13 @@ export function useDesktopProject({
       const session = catalogSession.current;
       const sequence = ++renameSequence.current;
       const catalogReadAtStart = catalogReadPublication.current;
-      return async (updated: DesktopProjectSummary) => {
+      const matchesProject = (item: DesktopProjectSummary) =>
+        item.projectId === project.projectId &&
+        item.workspaceRoot === project.workspaceRoot &&
+        item.rootPath === project.rootPath;
+      const pending = pendingManagedRenames.current;
+      if (project.kind === "managed" && session !== null) pending.add(matchesProject);
+      const publish = async (updated: DesktopProjectSummary) => {
         const api = bridge;
         if (!api || session === null || catalogSession.current !== session) return;
         const published = session.get(project.projectId);
@@ -101,10 +115,6 @@ export function useDesktopProject({
         catalogPublication.current += 1;
         const isRenameCurrent = () =>
           catalogSession.current === session && session.get(project.projectId) === receipt;
-        const matchesProject = (item: DesktopProjectSummary) =>
-          item.projectId === project.projectId &&
-          item.workspaceRoot === project.workspaceRoot &&
-          item.rootPath === project.rootPath;
         const changedIdentity = updated.projectId !== project.projectId;
         const catalogReadAtReceipt = catalogReadPublication.current;
         const reconcile = !changedIdentity && catalogReadAtReceipt !== catalogReadAtStart;
@@ -153,6 +163,7 @@ export function useDesktopProject({
         }
         return isRenameCurrent;
       };
+      return { publish, finish: () => pending.delete(matchesProject) };
     },
     [updateSettings]
   );
@@ -301,6 +312,7 @@ export function useDesktopProject({
     if (previousHome.current === planweaveHome) return;
     previousHome.current = planweaveHome;
     catalogSession.current = new Map();
+    pendingManagedRenames.current.clear();
     selectCanvas(null, null);
     setProjects([]);
     setSelectedProjectState(null);
@@ -341,6 +353,7 @@ export function useDesktopProject({
     clearProjectState,
     currentCanvasRef,
     getPendingCanvasWrites,
+    hasPendingManagedRename,
     initialProjectPath,
     isSelectionLoading,
     refreshDesktopGraphDiagnostics,
