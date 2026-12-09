@@ -28,6 +28,150 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
+    { navigation: "none", delivery: "rename first" },
+    { navigation: "failure", delivery: "rename first" },
+    { navigation: "failure", delivery: "navigation first" },
+    { navigation: "success", delivery: "rename first" },
+    { navigation: "success", delivery: "navigation first" },
+    { navigation: "superseded recovery", delivery: "navigation first" }
+  ] as const)("recovers a moved managed project with navigation $navigation and $delivery", async ({
+    navigation,
+    delivery
+  }) => {
+    const managed: DesktopProjectSummary = {
+      ...initialProject,
+      kind: "managed",
+      sourceRoot: null,
+      rootPath: "/tmp/sidebar-rename-test/projects/managed",
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/managed"
+    };
+    const moved = {
+      ...managed,
+      projectId: "managed-moved",
+      name: "Managed moved",
+      rootPath: "/tmp/sidebar-rename-test/projects/managed-moved",
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-moved"
+    };
+    const renameResult = deferred<void>();
+    const navigationResult = deferred<void>();
+    const recoveryResult = deferred<void>();
+    const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
+    const readError = "Cannot read B's active task canvas: invalid JSON";
+    const titles = new Map([
+      [managed.rootPath, "A before move"],
+      [moved.rootPath, "A after move"],
+      [secondProject.rootPath, "B task"],
+      [thirdProject.rootPath, "C task"]
+    ]);
+    const supersedesRecovery = navigation === "superseded recovery";
+    const navigationFails = navigation === "failure" || supersedesRecovery;
+    let catalog = [managed, secondProject, thirdProject];
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => catalog),
+      renameProject: vi.fn(async () => {
+        catalog = [moved, secondProject, thirdProject];
+        await renameResult.promise;
+        return moved;
+      }),
+      getActiveTaskCanvasId: vi.fn(async (root) => {
+        const project = catalog.find((project) => project.rootPath === root);
+        if (!project) throw new Error(`Project no longer exists at ${root}`);
+        if (root === secondProject.rootPath) {
+          await navigationResult.promise;
+          if (navigationFails) throw new Error(readError);
+        }
+        if (supersedesRecovery && root === moved.rootPath) await recoveryResult.promise;
+        return project.activeCanvasId;
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: {
+            ...graph,
+            tasks: [{ ...graph.tasks[0], title: titles.get(projectRoot) ?? "Unknown task" }]
+          }
+        })
+      ),
+      onPackageFileChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    });
+    bridgeState.api = api;
+    render(<RenameSidebar onError={vi.fn()} initialSelection={managed} syncFiles />);
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent('"task":"A before move"'));
+    const oldWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(oldWatch).toMatchObject({ projectRoot: managed.rootPath, canvasId: "canvas-main" });
+    const input = await openRename("project");
+    await userEvent.clear(input);
+    await userEvent.type(input, `${moved.name}{Enter}`);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, moved.name);
+    expect(catalog).toEqual([moved, secondProject, thirdProject]);
+
+    if (navigation !== "none") {
+      await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+      if (delivery === "rename first") {
+        await act(async () => renameResult.resolve());
+        expect(screen.getByRole("button", { name: moved.name })).toBeVisible();
+        expect(output).toHaveTextContent(`"selected":"${managed.projectId}"`);
+        expect(api.watchPackageFiles).toHaveBeenLastCalledWith(oldWatch);
+      }
+      await act(async () => navigationResult.resolve());
+      if (navigationFails) expect(screen.getByRole("alert").textContent).toBe(readError);
+    }
+    await act(async () => renameResult.resolve());
+    if (supersedesRecovery) {
+      expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(moved.rootPath);
+      await userEvent.click(screen.getByRole("button", { name: thirdProject.name }));
+      await waitFor(() => expect(output).toHaveTextContent('"task":"C task"'));
+      await act(async () => recoveryResult.resolve());
+    }
+
+    const current = supersedesRecovery
+      ? thirdProject
+      : navigation === "success"
+        ? secondProject
+        : moved;
+    await waitFor(() => {
+      expect(output).toHaveTextContent(`"selected":"${current.projectId}"`);
+      expect(output).toHaveTextContent('"loading":false');
+    });
+    expect(screen.getByRole("button", { name: moved.name })).toBeVisible();
+    expect(screen.getByRole("button", { name: current.name })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    );
+    expect(output).toHaveTextContent('"canvas":"canvas-main"');
+    expect(output).toHaveTextContent(`"task":"${titles.get(current.rootPath)}"`);
+    const watch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(watch).toMatchObject({
+      projectRoot: current.rootPath,
+      workspaceRoot: current.workspaceRoot,
+      canvasId: "canvas-main"
+    });
+    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(oldWatch);
+    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+    if (!watch) throw new Error("Expected a current native registration");
+
+    titles.set(current.rootPath, "Task after one external edit");
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          ...watch,
+          paths: ["package/manifest.json"],
+          triggeredAt: "2026-12-09T00:00:00Z"
+        });
+      }
+    });
+    await waitFor(() => expect(output).toHaveTextContent('"task":"Task after one external edit"'));
+    if (navigation === "failure") expect(screen.getByRole("alert").textContent).toBe(readError);
+    else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "rename before navigation",
     "navigation before rename",
     "navigation before rename directory",

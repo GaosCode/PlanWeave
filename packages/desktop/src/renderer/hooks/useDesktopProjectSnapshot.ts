@@ -124,20 +124,42 @@ export function useDesktopProjectSnapshot({
     diagnostics: 0,
     projects: 0
   });
+  const pendingProjectOpen = useRef<{ settled: Promise<void>; finish: () => void } | null>(null);
+  const getPendingProjectOpen = useCallback(() => pendingProjectOpen.current?.settled, []);
   const captureProjectNavigation = useCallback((): DesktopSelectionReceipt => {
     const navigation = lifecycle.current.navigation;
     return {
       isCurrent: () => lifecycle.current.mounted && lifecycle.current.navigation === navigation
     };
   }, []);
-  const beginProjectNavigation = useCallback(() => {
+  const invalidateProjectNavigation = useCallback(() => {
     lifecycle.current.navigation += 1;
-    return captureProjectNavigation();
-  }, [captureProjectNavigation]);
-  const invalidateProjectRequests = useCallback((preserveNavigation = false) => {
-    lifecycle.current.generation += 1;
-    if (!preserveNavigation) lifecycle.current.navigation += 1;
+    pendingProjectOpen.current?.finish();
   }, []);
+  const beginProjectNavigation = useCallback(() => {
+    invalidateProjectNavigation();
+    return captureProjectNavigation();
+  }, [captureProjectNavigation, invalidateProjectNavigation]);
+  const beginProjectOpen = useCallback(() => {
+    const navigation = beginProjectNavigation();
+    let resolve!: () => void;
+    const settled = new Promise<void>((complete) => {
+      resolve = complete;
+    });
+    const finish = () => {
+      if (pendingProjectOpen.current?.settled === settled) pendingProjectOpen.current = null;
+      resolve();
+    };
+    pendingProjectOpen.current = { settled, finish };
+    return { ...navigation, finish };
+  }, [beginProjectNavigation]);
+  const invalidateProjectRequests = useCallback(
+    (preserveNavigation = false) => {
+      lifecycle.current.generation += 1;
+      if (!preserveNavigation) invalidateProjectNavigation();
+    },
+    [invalidateProjectNavigation]
+  );
   useLayoutEffect(() => {
     if (lifecycle.current.home === planweaveHome) return;
     lifecycle.current.home = planweaveHome;
@@ -411,7 +433,9 @@ export function useDesktopProjectSnapshot({
 
   return {
     beginProjectNavigation,
+    beginProjectOpen,
     captureProjectNavigation,
+    getPendingProjectOpen,
     beginSelectionIntent,
     captureProjectSelection,
     beginProjectRequest,

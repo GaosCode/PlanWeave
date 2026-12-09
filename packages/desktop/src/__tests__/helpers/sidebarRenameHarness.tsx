@@ -8,6 +8,7 @@ import { useDesktopProject } from "../../renderer/hooks/useDesktopProject";
 import { useDesktopProjectSession } from "../../renderer/hooks/useDesktopProjectSession";
 import { useDesktopProjectActions } from "../../renderer/hooks/useDesktopProjectActions";
 import { useLocalProjectActions } from "../../renderer/hooks/useLocalProjectActions";
+import { usePackageFileSync } from "../../renderer/hooks/usePackageFileSync";
 import { ProjectSidebar } from "../../renderer/sidebar/ProjectSidebar";
 import { createTranslator } from "../../renderer/i18n";
 import type { AppView } from "../../renderer/types";
@@ -43,7 +44,32 @@ type RenameSidebarProps = {
   onError: (error: string | null) => void;
   initialSelection?: DesktopProjectSummary;
   home?: string;
+  syncFiles?: boolean;
 };
+
+function SidebarFileSync({
+  home,
+  state,
+  session,
+  setError
+}: {
+  home: string;
+  state: ReturnType<typeof useDesktopProject>;
+  session: ReturnType<typeof useDesktopProjectSession>;
+  setError: (message: string | null) => void;
+}) {
+  usePackageFileSync({
+    planweaveHome: home,
+    reloadCurrentCanvas: session.reloadCurrentCanvas,
+    refreshProjectDerivedState: state.refreshProjectDerivedState,
+    selectedCanvasId: state.selectedCanvasId,
+    selectedProject: state.selectedProject,
+    setError,
+    setFileSyncDiagnostics: ignore,
+    setLastFileChange: ignore
+  });
+  return null;
+}
 
 export function RenameSidebar({
   targetProjectId = project.projectId,
@@ -53,7 +79,8 @@ export function RenameSidebar({
   sidebarVisible = true,
   onError,
   initialSelection = initialProject,
-  home = "/tmp/sidebar-rename-test"
+  home = "/tmp/sidebar-rename-test",
+  syncFiles = false
 }: RenameSidebarProps) {
   const { error, setError, captureErrorClear } = useDesktopErrorState();
   const publishError = useCallback(
@@ -123,6 +150,9 @@ export function RenameSidebar({
   });
   return (
     <>
+      {syncFiles ? (
+        <SidebarFileSync home={home} state={state} session={session} setError={publishError} />
+      ) : null}
       {error ? <div role="alert">{error}</div> : null}
       <button
         type="button"
@@ -137,6 +167,7 @@ export function RenameSidebar({
           selected: state.selectedProject?.projectId,
           canvas: state.selectedCanvasId,
           graph: state.graph?.projectTitle ?? null,
+          task: state.graph?.tasks[0]?.title ?? null,
           layout: state.layout?.projectId ?? null,
           layoutUpdatedAt: state.layout?.updatedAt ?? null,
           prompt: state.projectPromptMarkdown,

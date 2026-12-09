@@ -17,6 +17,7 @@ type RenameActionsOptions = {
     | "captureProjectNavigation"
     | "captureProjectRenamePublication"
     | "captureProjectSelection"
+    | "recoverRenamedProjectSelection"
     | "refreshProjects"
   >;
   renameTaskCanvas: TaskCanvasRenameHandler;
@@ -35,6 +36,7 @@ export function useDesktopRenameActions({
     captureProjectNavigation,
     captureProjectRenamePublication,
     captureProjectSelection,
+    recoverRenamedProjectSelection,
     refreshProjects
   } = projectState;
   const save = useCallback(
@@ -77,22 +79,27 @@ export function useDesktopRenameActions({
       const saveRequest = { isCurrent: () => request.isCurrent() && isSaveOwnerCurrent() };
       return save(name, saveRequest, async (api, updateError) => {
         const updated = await api.renameProject(project.projectId, name.trim());
-        publishRename(updated);
-        if (!saveRequest.isCurrent()) return;
+        const isRenameCurrent = publishRename(updated);
+        if (!isRenameCurrent) return;
         let refreshAccepted = false;
-        isSaveOwnerCurrent = () => refreshAccepted;
-        refreshAccepted = await refreshProjects({
-          afterProjectRename: true,
-          selectProjectId: updated.projectId,
-          throwOnErrors: true,
-          updateError
-        });
+        if (saveRequest.isCurrent()) {
+          isSaveOwnerCurrent = () => refreshAccepted;
+          refreshAccepted = await refreshProjects({
+            afterProjectRename: true,
+            selectProjectId: updated.projectId,
+            throwOnErrors: true,
+            updateError
+          });
+        }
+        if (!refreshAccepted)
+          await recoverRenamedProjectSelection(project, updated, isRenameCurrent, updateError);
       });
     },
     [
       captureProjectNavigation,
       captureProjectRenamePublication,
       captureProjectSelection,
+      recoverRenamedProjectSelection,
       refreshProjects,
       save
     ]

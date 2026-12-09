@@ -77,6 +77,10 @@ export function useDesktopProject({
   }, []);
   const [projectRefreshing, setProjectRefreshing] = useState(false);
   const [selectedProject, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
+  const selectedProjectRef = useRef(selectedProject);
+  useLayoutEffect(() => {
+    selectedProjectRef.current = selectedProject;
+  }, [selectedProject]);
   const captureProjectRenamePublication = useCallback(
     (project: DesktopProjectSummary) => {
       const session = catalogSession.current;
@@ -117,6 +121,9 @@ export function useDesktopProject({
             )
           }));
         }
+        return () =>
+          catalogSession.current === session &&
+          session.get(project.projectId)?.sequence === sequence;
       };
     },
     [updateSettings]
@@ -154,7 +161,9 @@ export function useDesktopProject({
     beginProjectRequest,
     beginSnapshotRequest,
     beginProjectNavigation,
+    beginProjectOpen,
     captureProjectNavigation,
+    getPendingProjectOpen,
     beginSelectionIntent,
     captureProjectSelection,
     selectCanvas,
@@ -324,6 +333,61 @@ export function useDesktopProject({
     updateSettings
   });
 
+  const recoverRenamedProjectSelection = useCallback(
+    async (
+      original: DesktopProjectSummary,
+      updated: DesktopProjectSummary,
+      isRenameCurrent: () => boolean,
+      reportError: (message: string) => void
+    ) => {
+      const api = bridge;
+      if (!api || original.kind !== "managed" || original.rootPath === updated.rootPath) return;
+      const stillShowsOriginal = () => {
+        const current = selectedProjectRef.current;
+        return (
+          isRenameCurrent() &&
+          currentCanvasRef.current.projectRoot === original.rootPath &&
+          current?.projectId === original.projectId &&
+          current.rootPath === original.rootPath &&
+          current.workspaceRoot === original.workspaceRoot
+        );
+      };
+      while (stillShowsOriginal()) {
+        const pending = getPendingProjectOpen();
+        if (pending) {
+          await pending;
+          continue;
+        }
+        const navigation = captureProjectNavigation();
+        const selection = captureProjectSelection();
+        const readIsCurrent = () => navigation.isCurrent() && selection.isCurrent();
+        let canvasId: string | null;
+        try {
+          canvasId = await api.getActiveTaskCanvasId(updated.rootPath);
+        } catch (caught) {
+          if (!readIsCurrent()) continue;
+          if (stillShowsOriginal())
+            reportError(caught instanceof Error ? caught.message : String(caught));
+          return;
+        }
+        if (!readIsCurrent()) continue;
+        if (!stillShowsOriginal()) return;
+        const project = { ...updated, activeCanvasId: canvasId };
+        const activation = beginProjectSelection(project, canvasId, true, true);
+        await loadProject(project, canvasId, activation, { reportError });
+        return;
+      }
+    },
+    [
+      beginProjectSelection,
+      captureProjectNavigation,
+      captureProjectSelection,
+      currentCanvasRef,
+      getPendingProjectOpen,
+      loadProject
+    ]
+  );
+
   const runtimeAutoRunOwner = useRef<() => boolean>(() => false);
   const isRuntimeAutoRunCurrent = useCallback(() => runtimeAutoRunOwner.current(), []);
 
@@ -380,6 +444,7 @@ export function useDesktopProject({
   return {
     acceptEmptyProject,
     beginProjectNavigation,
+    beginProjectOpen,
     captureProjectNavigation,
     captureProjectRenamePublication,
     beginProjectSelection,
@@ -409,6 +474,7 @@ export function useDesktopProject({
         : projectPromptMarkdown,
     projectPromptPolicy,
     projectRefreshing,
+    recoverRenamedProjectSelection,
     refreshProjects,
     refreshProjectSummary,
     refreshGraph,

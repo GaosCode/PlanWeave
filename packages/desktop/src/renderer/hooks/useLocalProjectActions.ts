@@ -29,7 +29,8 @@ export function useLocalProjectActions({
   openProjectInSession: OpenProject;
   setError: (message: string | null) => void;
 }) {
-  const { beginProjectNavigation, captureProjectSelection, handleOpenProject } = desktopProject;
+  const { beginProjectNavigation, beginProjectOpen, captureProjectSelection, handleOpenProject } =
+    desktopProject;
   const pendingReads = useRef(new Set<PendingCanvasRead>());
   const onHistoryCommit = useCallback(
     (workspaceRoot: string) => {
@@ -54,7 +55,7 @@ export function useLocalProjectActions({
   });
   const openLocalProject = useCallback(
     async (project: DesktopProjectSummary, canvasId?: string | null, options?: OpenOptions) => {
-      const projectIntent = beginProjectNavigation();
+      const projectIntent = beginProjectOpen();
       const viewIsCurrent = captureViewNavigation();
       const hasExternalOwner = () => options?.isOwnerCurrent?.() !== false;
       const ownsNavigation = () => projectIntent.isCurrent() && hasExternalOwner();
@@ -97,6 +98,7 @@ export function useLocalProjectActions({
             preserveNavigation: true,
             recordCanvasSelection: canvasId === undefined ? false : options?.recordCanvasSelection
           });
+          projectIntent.finish();
           let selection = captureProjectSelection();
           try {
             await loading;
@@ -158,10 +160,11 @@ export function useLocalProjectActions({
         }
       } finally {
         if (read) pendingReads.current.delete(read);
+        projectIntent.finish();
       }
     },
     [
-      beginProjectNavigation,
+      beginProjectOpen,
       captureProjectSelection,
       captureViewNavigation,
       clearRemoteWorkspace,
