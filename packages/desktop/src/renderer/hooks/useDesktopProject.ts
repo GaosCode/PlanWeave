@@ -51,6 +51,11 @@ export function useDesktopProject({
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
   const catalogPublication = useRef(0);
+  const catalogReadPublication = useRef(0);
+  const publishProjectCatalog = useCallback((items: DesktopProjectSummary[]) => {
+    catalogReadPublication.current += 1;
+    setProjects(items);
+  }, []);
   const renameSequence = useRef(0);
   useLayoutEffect(() => {
     catalogSession.current = new Map();
@@ -85,30 +90,55 @@ export function useDesktopProject({
     (project: DesktopProjectSummary) => {
       const session = catalogSession.current;
       const sequence = ++renameSequence.current;
-      return (updated: DesktopProjectSummary) => {
-        if (session === null || catalogSession.current !== session) return;
+      const catalogReadAtStart = catalogReadPublication.current;
+      return async (updated: DesktopProjectSummary) => {
+        const api = bridge;
+        if (!api || session === null || catalogSession.current !== session) return;
         const published = session.get(project.projectId);
         if (published && published.sequence > sequence) return;
-        session.set(project.projectId, { sequence, name: updated.name });
+        const receipt = { sequence, name: updated.name };
+        session.set(project.projectId, receipt);
         catalogPublication.current += 1;
-        const matchesOriginal = (item: DesktopProjectSummary) =>
+        const isRenameCurrent = () =>
+          catalogSession.current === session && session.get(project.projectId) === receipt;
+        const matchesProject = (item: DesktopProjectSummary) =>
           item.projectId === project.projectId &&
           item.workspaceRoot === project.workspaceRoot &&
-          item.rootPath === project.rootPath &&
-          (item.name === project.name || item.name === published?.name);
+          item.rootPath === project.rootPath;
         const changedIdentity = updated.projectId !== project.projectId;
+        const catalogReadAtReceipt = catalogReadPublication.current;
+        const reconcile = !changedIdentity && catalogReadAtReceipt !== catalogReadAtStart;
+        let confirmed = updated;
+        if (reconcile) {
+          const isConfirmationCurrent = () =>
+            isRenameCurrent() && catalogReadPublication.current === catalogReadAtReceipt;
+          try {
+            const current = (await api.listProjects()).find(matchesProject);
+            if (!isConfirmationCurrent() || !current) return;
+            confirmed = current;
+          } catch (caught) {
+            if (isConfirmationCurrent()) throw caught;
+            return;
+          }
+          receipt.name = confirmed.name;
+        }
+        const matchesOriginal = (item: DesktopProjectSummary) =>
+          matchesProject(item) &&
+          (reconcile || item.name === project.name || item.name === published?.name);
         setProjects((items) => {
           if (changedIdentity && items.some((item) => item.projectId === updated.projectId)) {
             return items.filter((item) => !matchesOriginal(item));
           }
           return items.map((item) => {
             if (!matchesOriginal(item)) return item;
-            return project.kind === "managed" ? updated : { ...item, name: updated.name };
+            return project.kind === "managed" ? confirmed : { ...item, name: confirmed.name };
           });
         });
         if (!changedIdentity) {
           setSelectedProjectState((current) =>
-            current && matchesOriginal(current) ? { ...current, name: updated.name } : current
+            current && matchesOriginal(current) && current.name !== confirmed.name
+              ? { ...current, name: confirmed.name }
+              : current
           );
         } else {
           updateSettings((current) => ({
@@ -121,9 +151,7 @@ export function useDesktopProject({
             )
           }));
         }
-        return () =>
-          catalogSession.current === session &&
-          session.get(project.projectId)?.sequence === sequence;
+        return isRenameCurrent;
       };
     },
     [updateSettings]
@@ -299,6 +327,7 @@ export function useDesktopProject({
   } = useDesktopProjectLoader({
     planweaveHome,
     catalogPublication,
+    publishProjectCatalog,
     promptPublication,
     beginProjectSelection,
     beginSelectionIntent,

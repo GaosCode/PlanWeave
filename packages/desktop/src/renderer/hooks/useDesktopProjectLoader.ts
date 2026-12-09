@@ -39,6 +39,7 @@ const retryProjectCatalog = Symbol("retryProjectCatalog");
 
 type UseDesktopProjectLoaderArgs = {
   catalogPublication: MutableRefObject<number>;
+  publishProjectCatalog: (items: DesktopProjectSummary[]) => void;
   promptPublication: MutableRefObject<number>;
   planweaveHome: string;
   beginProjectSelection: (
@@ -117,6 +118,7 @@ function errorMessage(caught: unknown): string {
 
 export function useDesktopProjectLoader({
   catalogPublication,
+  publishProjectCatalog,
   promptPublication,
   planweaveHome,
   beginProjectSelection,
@@ -445,7 +447,7 @@ export function useDesktopProjectLoader({
       bridge,
       () => !cancelled && request.isCurrent(),
       (items) => {
-        setProjects(items);
+        publishProjectCatalog(items);
         if (autoSelectInitialProjectRef.current === false) {
           setProjectLoading(false);
           return;
@@ -479,7 +481,7 @@ export function useDesktopProjectLoader({
     readProjectCatalog,
     setError,
     setProjectLoading,
-    setProjects,
+    publishProjectCatalog,
     settingsHydrated
   ]);
 
@@ -678,7 +680,7 @@ export function useDesktopProjectLoader({
       const request = captureProjectSelection("projects");
       return (
         (await readProjectCatalog(bridge, request.isCurrent, (nextProjects) => {
-          setProjects(nextProjects);
+          publishProjectCatalog(nextProjects);
           const project = nextProjects.find((item) => item.rootPath === projectRoot) ?? null;
           if (project && currentCanvasRef.current.projectRoot === projectRoot) {
             setSelectedProject(project);
@@ -692,7 +694,7 @@ export function useDesktopProjectLoader({
       captureProjectSelection,
       currentCanvasRef,
       readProjectCatalog,
-      setProjects,
+      publishProjectCatalog,
       setSelectedCanvasId,
       setSelectedProject
     ]
@@ -742,14 +744,14 @@ export function useDesktopProjectLoader({
           projectRoot === null ||
           (currentProject?.rootPath === projectRoot && (canvasId === null || hasCurrentCanvas));
         const reloadsRenamedProject = renameAtStart?.isCurrent() === true;
-        if (describesSelection) setProjects(nextProjects);
+        if (describesSelection) publishProjectCatalog(nextProjects);
 
         const loadRefreshedProject = async (
           project: DesktopProjectSummary,
           canvasId?: string | null
         ) => {
           if (!mayAdoptSelection()) return false;
-          if (!describesSelection) setProjects(nextProjects);
+          if (!describesSelection) publishProjectCatalog(nextProjects);
           const targetCanvasId = resolveProjectCanvasId(project, canvasId);
           const selection = beginProjectSelection(project, targetCanvasId, true);
           loadOwner = selection;
@@ -825,7 +827,7 @@ export function useDesktopProjectLoader({
         if (nextProject) {
           return await loadRefreshedProject(nextProject);
         }
-        if (!describesSelection) setProjects(nextProjects);
+        if (!describesSelection) publishProjectCatalog(nextProjects);
         setSelectedProject(null);
         setSelectedCanvasId(null);
         setExpandedProjectId(null);
@@ -861,7 +863,7 @@ export function useDesktopProjectLoader({
       setError,
       setExpandedProjectId,
       setProjectRefreshing,
-      setProjects,
+      publishProjectCatalog,
       setSelectedCanvasId,
       setSelectedProject
     ]
@@ -900,7 +902,7 @@ export function useDesktopProjectLoader({
       await bridge.removeProject(project.projectId);
       if (!request.isCurrent()) return;
       await readProjectCatalog(bridge, request.isCurrent, async (nextProjects) => {
-        setProjects(nextProjects);
+        publishProjectCatalog(nextProjects);
         if (selectedProject?.projectId !== project.projectId) return;
         const nextProject = nextProjects[0];
         if (nextProject) {
@@ -920,7 +922,7 @@ export function useDesktopProjectLoader({
       readProjectCatalog,
       selectedProject?.projectId,
       setExpandedProjectId,
-      setProjects,
+      publishProjectCatalog,
       setSelectedCanvasId,
       setSelectedProject
     ]

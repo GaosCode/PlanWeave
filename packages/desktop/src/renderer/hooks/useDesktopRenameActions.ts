@@ -79,7 +79,7 @@ export function useDesktopRenameActions({
       const saveRequest = { isCurrent: () => request.isCurrent() && isSaveOwnerCurrent() };
       return save(name, saveRequest, async (api, updateError) => {
         const updated = await api.renameProject(project.projectId, name.trim());
-        const isRenameCurrent = publishRename(updated);
+        const isRenameCurrent = await publishRename(updated);
         if (!isRenameCurrent) return;
         let refreshAccepted = false;
         if (saveRequest.isCurrent()) {

@@ -302,6 +302,80 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
+    { order: "external restore before list publication", externalName: initialProject.name },
+    { order: "external rename before list publication", externalName: "Another client name" },
+    { order: "list publication before local write", externalName: null }
+  ] as const)("shows the persisted A name with $order and a late local receipt", async ({
+    externalName
+  }) => {
+    const write = deferred<void>();
+    const receipt = deferred<void>();
+    const localName = "First locally saved name";
+    const refreshedThird = { ...thirdProject, name: "Refreshed unrelated project" };
+    let alpha = initialProject;
+    let third = thirdProject;
+    const renameProject = vi.fn(async (_projectId: string, name: string) => {
+      if (externalName === null) await write.promise;
+      const persisted = { ...initialProject, name };
+      alpha = persisted;
+      await receipt.promise;
+      return persisted;
+    });
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => [alpha, secondProject, third]),
+      renameProject,
+      getActiveTaskCanvasId: vi.fn(async () => secondProject.activeCanvasId),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: {
+            ...graph,
+            projectTitle:
+              projectRoot === secondProject.rootPath ? "Current B graph" : "Demo project"
+          }
+        })
+      )
+    });
+    bridgeState.api = api;
+    render(<RenameSidebar onError={vi.fn()} />);
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent('"graph":"Demo project"'));
+    const input = await openRename("project");
+    await userEvent.clear(input);
+    await userEvent.type(input, `${localName}{Enter}`);
+    expect(renameProject).toHaveBeenCalledExactlyOnceWith(initialProject.projectId, localName);
+    expect(alpha.name).toBe(externalName === null ? initialProject.name : localName);
+
+    await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+    await waitFor(() => expect(output).toHaveTextContent('"graph":"Current B graph"'));
+    const reference = vi.mocked(api.watchPackageFiles).mock.calls.at(-1)?.[0];
+    expect(reference).toMatchObject({
+      projectRoot: secondProject.rootPath,
+      canvasId: "canvas-main"
+    });
+
+    if (externalName !== null) alpha = { ...initialProject, name: externalName };
+    third = refreshedThird;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+    expect(await screen.findByRole("button", { name: refreshedThird.name })).toBeVisible();
+    expect(screen.getByRole("button", { name: alpha.name })).toBeVisible();
+    expect(screen.queryByRole("button", { name: localName })).not.toBeInTheDocument();
+
+    await act(async () => write.resolve());
+    await act(async () => receipt.resolve());
+    expect(alpha.name).toBe(externalName ?? localName);
+    expect(screen.getByRole("button", { name: alpha.name })).toBeVisible();
+    if (externalName !== null)
+      expect(screen.queryByRole("button", { name: localName })).not.toBeInTheDocument();
+    expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
+    expect(output).toHaveTextContent('"canvas":"canvas-main"');
+    expect(output).toHaveTextContent('"graph":"Current B graph"');
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(reference);
+    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(reference);
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "commit order",
     "reverse delivery"
   ] as const)("shows A's latest committed name with B pending and rename receipts in %s", async (order) => {
