@@ -38,6 +38,172 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
+    "reverse",
+    "ordered",
+    "first receipt arrives while successor is pending",
+    "user unpins the original",
+    "user unpins the intermediate",
+    "a different project reuses the intermediate",
+    "the rename call itself moved a replacement intermediate",
+    "a different project reuses the terminal",
+    "a different project reuses the terminal after an ordered first receipt",
+    "a different project reuses the terminal while the original and intermediate are pinned",
+    "the terminal was already pinned"
+  ] as const)("reconciles a committed managed rename chain when %s", async (scenario) => {
+    const initial = managed;
+    const intermediate = moved;
+    const terminal = {
+      ...intermediate,
+      projectId: "pin-rename-final",
+      name: "Managed pin terminal",
+      rootPath: "/tmp/sidebar-rename-test/projects/pin-rename-final",
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/pin-rename-final"
+    };
+    const newCreation = "2026-05-23T00:00:01.000Z";
+    const orderedReusedFinal =
+      scenario === "a different project reuses the terminal after an ordered first receipt";
+    const ordered =
+      scenario === "ordered" || scenario === "user unpins the intermediate" || orderedReusedFinal;
+    const unpins =
+      scenario === "user unpins the original" || scenario === "user unpins the intermediate";
+    const reusedMid = scenario === "a different project reuses the intermediate";
+    const reusedFinal = scenario === "a different project reuses the terminal";
+    const pinnedIntermediate =
+      scenario ===
+      "a different project reuses the terminal while the original and intermediate are pinned";
+    const replacedAtRename = scenario === "the rename call itself moved a replacement intermediate";
+    const staysUnpinned =
+      unpins ||
+      reusedMid ||
+      reusedFinal ||
+      orderedReusedFinal ||
+      pinnedIntermediate ||
+      replacedAtRename;
+    const firstReceipt = deferred<void>();
+    const secondReceipt = deferred<void>();
+    let catalog = [thirdProject, secondProject, initial];
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => catalog),
+      renameProject: vi.fn(async (projectId) => {
+        const first = projectId === initial.projectId;
+        const source = catalog.find((item) => item.projectId === projectId);
+        if (!source) throw new Error(`Cannot rename ${projectId}`);
+        const target = first
+          ? intermediate
+          : { ...terminal, createdAt: replacedAtRename ? newCreation : source.createdAt };
+        catalog = catalog.map((item) => (item === source ? target : item));
+        await (first ? firstReceipt : secondReceipt).promise;
+        return target;
+      }),
+      getActiveTaskCanvasId: vi.fn(async (root) => {
+        const project = catalog.find((item) => item.rootPath === root);
+        if (!project) throw new Error(`Cannot read ${root}`);
+        return project.activeCanvasId;
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: {
+            ...graph,
+            tasks: [{ ...graph.tasks[0], title: `Task at ${projectRoot}` }]
+          }
+        })
+      )
+    });
+    bridgeState.api = api;
+    const initialPins = [thirdProject.projectId, initial.projectId, secondProject.projectId];
+    if (scenario === "the terminal was already pinned") initialPins.push(terminal.projectId);
+    render(
+      <RenameSidebar
+        onError={vi.fn()}
+        initialSelection={initial}
+        initialPinnedProjectIds={initialPins}
+      />
+    );
+    const output = screen.getByTestId("rename-project-state");
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    const openBravo = async () => {
+      await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+      await waitFor(() => expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`));
+    };
+    const refreshUntilListed = async (name: string) => {
+      await userEvent.click(refresh);
+      expect(await screen.findByRole("button", { name })).toBeVisible();
+      await waitFor(() => expect(refresh).toBeEnabled());
+    };
+    const unpin = async (name: string) => {
+      fireEvent.contextMenu(screen.getByRole("button", { name }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Unpin project" }));
+    };
+
+    await waitFor(() => expect(output).toHaveTextContent(`Task at ${initial.rootPath}`));
+    const firstEditor = await openRename("project");
+    await userEvent.clear(firstEditor);
+    await userEvent.type(firstEditor, `${intermediate.name}{Enter}`);
+    await openBravo();
+    if (ordered) {
+      await act(async () => firstReceipt.resolve());
+      expect(output).toHaveTextContent(
+        `"pinned":${JSON.stringify([thirdProject.projectId, intermediate.projectId, secondProject.projectId])}`
+      );
+    }
+    if (scenario === "user unpins the original") await unpin(initial.name);
+    if (reusedMid)
+      catalog = [thirdProject, secondProject, { ...intermediate, createdAt: newCreation }];
+    await refreshUntilListed(intermediate.name);
+    if (scenario === "user unpins the intermediate") await unpin(intermediate.name);
+    if (pinnedIntermediate) {
+      fireEvent.contextMenu(screen.getByRole("button", { name: intermediate.name }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Pin project" }));
+    }
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: intermediate.name }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Rename project" }));
+    const nextEditor = screen.getByRole("textbox", { name: "Project name" });
+    await userEvent.clear(nextEditor);
+    await userEvent.type(nextEditor, `${terminal.name}{Enter}`);
+    expect(api.renameProject).toHaveBeenLastCalledWith(intermediate.projectId, terminal.name);
+    await openBravo();
+    const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    if (scenario === "first receipt arrives while successor is pending") {
+      await act(async () => firstReceipt.resolve());
+      expect(output).toHaveTextContent(`"pinned":${JSON.stringify(initialPins)}`);
+    }
+    if (orderedReusedFinal || pinnedIntermediate)
+      catalog = [thirdProject, secondProject, { ...terminal, createdAt: newCreation }];
+    await act(async () => secondReceipt.resolve());
+    if (reusedFinal) {
+      catalog = [thirdProject, secondProject, { ...terminal, createdAt: newCreation }];
+      await refreshUntilListed(terminal.name);
+    }
+    if (!ordered && scenario !== "first receipt arrives while successor is pending")
+      await act(async () => firstReceipt.resolve());
+
+    const expected = staysUnpinned
+      ? [...initialPins, ...(pinnedIntermediate ? [intermediate.projectId] : [])].flatMap((id) => {
+          if (id !== initial.projectId) return [id];
+          if (unpins) return [];
+          return [orderedReusedFinal ? intermediate.projectId : id];
+        })
+      : [thirdProject.projectId, terminal.projectId, secondProject.projectId];
+    expect(output).toHaveTextContent(`"pinned":${JSON.stringify(expected)}`);
+    const latestThird = { ...thirdProject, name: "Unrelated project from final catalog" };
+    catalog = catalog.map((item) => (item === thirdProject ? latestThird : item));
+    await refreshUntilListed(latestThird.name);
+    expect(output).toHaveTextContent(`"pinned":${JSON.stringify(expected)}`);
+    expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
+    expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`);
+    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(bravoWatch);
+    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(bravoWatch);
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+    fireEvent.contextMenu(screen.getByRole("button", { name: terminal.name }));
+    expect(
+      await screen.findByRole("menuitem", {
+        name: staysUnpinned ? "Pin project" : "Unpin project"
+      })
+    ).toBeVisible();
+  });
+
+  it.each([
     "B stays",
     "A stays",
     "user unpins",
@@ -199,6 +365,7 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     const independent = scenario === "independent moves";
     const thirdManaged: DesktopProjectSummary = {
       ...thirdProject,
+      createdAt: "2026-05-23T00:00:02.000Z",
       kind: "managed",
       sourceRoot: null
     };
@@ -287,9 +454,10 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       await failConfirmation(firstReceipt);
       await failConfirmation(secondReceipt);
     } else {
-      await act(async () => secondReceipt.resolve());
-      expect(screen.getByRole("button", { name: otherTarget.name })).toBeVisible();
       catalog = [refreshedThird, secondProject, moved];
+      await act(async () => secondReceipt.resolve());
+      expect(screen.getByRole("button", { name: moved.name })).toBeVisible();
+      expect(screen.queryByRole("button", { name: otherTarget.name })).toBeNull();
     }
     const expected = independent
       ? [moved.projectId, otherTarget.projectId, secondProject.projectId]

@@ -30,6 +30,7 @@ import type { RuntimeGateway } from "../tools.js";
 export const project: DesktopProjectSummary = {
   projectId: "project-1",
   name: "Project One",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "external",
   rootPath: "/sensitive/source",
   sourceRoot: "/sensitive/source",

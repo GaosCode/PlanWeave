@@ -15,6 +15,7 @@ export type DesktopTaskCanvasSummary = {
 export type DesktopProjectSummary = {
   projectId: string;
   name: string;
+  createdAt: string;
   kind: "external" | "managed";
   rootPath: string;
   sourceRoot: string | null;

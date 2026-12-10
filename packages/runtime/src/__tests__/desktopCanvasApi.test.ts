@@ -415,6 +415,10 @@ describe("desktop task canvas API", () => {
     });
     expect(created.rootPath.startsWith(join(home, "projects"))).toBe(true);
     expect(basename(created.rootPath)).toMatch(/^test-plan-copy-[a-f0-9]{8}$/);
+    const copiedMetadata = await readJsonFile<{ createdAt: string }>(
+      join(created.workspaceRoot, "project.json")
+    );
+    expect(created.createdAt).toBe(copiedMetadata.createdAt);
     expect(created.taskCanvases).toEqual([
       expect.objectContaining({
         canvasId: "default",

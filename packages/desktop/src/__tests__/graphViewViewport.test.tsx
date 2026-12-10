@@ -56,6 +56,7 @@ const project: DesktopProjectSummary = {
   projectId: "P-001",
   kind: "managed",
   name: "Demo",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/demo",
   sourceRoot: "/tmp/demo",
   workspaceRoot: "/tmp/demo",

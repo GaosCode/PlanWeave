@@ -11,6 +11,7 @@ import { createDesktopBridgeMock } from "./desktopBridgeMock";
 const project = {
   projectId: "P",
   name: "Project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/search",
   workspaceRoot: "/tmp/search",
   activeCanvasId: "main",

@@ -115,6 +115,7 @@ const preflightResult: ExecutorPreflightResult = {
 const project: DesktopProjectSummary = {
   projectId: "P-001",
   name: "Project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/project",
   workspaceRoot: "/tmp/.planweave/project",
   activeCanvasId: "canvas-main",

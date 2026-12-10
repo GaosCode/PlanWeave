@@ -19,6 +19,7 @@ vi.mock("../renderer/bridge", () => ({ bridge: bridgeMock }));
 const project: DesktopProjectSummary = {
   projectId: "project-a",
   name: "Project A",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "external",
   rootPath: "/tmp/project-a",
   sourceRoot: "/tmp/project-a",

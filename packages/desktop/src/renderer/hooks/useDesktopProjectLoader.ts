@@ -821,7 +821,8 @@ export function useDesktopProjectLoader({
           const { target } = options.managedRenameRecovery;
           if (
             requestedProject?.rootPath === target.rootPath &&
-            requestedProject.workspaceRoot === target.workspaceRoot
+            requestedProject.workspaceRoot === target.workspaceRoot &&
+            requestedProject.createdAt === target.createdAt
           )
             return await readRefreshedProject(requestedProject);
           if (!describesSelection) publishProjectCatalog(nextProjects);

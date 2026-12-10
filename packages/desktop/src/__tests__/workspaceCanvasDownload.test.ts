@@ -55,6 +55,7 @@ describe("downloadWorkspaceCanvasFork", () => {
       project: {
         projectId: "fork-project",
         name: "Downloaded fork",
+        createdAt: "2026-05-23T00:00:00.000Z",
         kind: "managed",
         rootPath: "/tmp/fork-project",
         sourceRoot: null,

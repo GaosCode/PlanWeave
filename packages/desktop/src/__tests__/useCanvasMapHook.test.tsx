@@ -17,6 +17,7 @@ const project: DesktopProjectSummary = {
   activeCanvasId: "default",
   kind: "managed",
   name: "Demo",
+  createdAt: "2026-05-23T00:00:00.000Z",
   projectId: "demo",
   rootPath: "/tmp/demo",
   sourceRoot: null,

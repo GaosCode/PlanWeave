@@ -17,6 +17,7 @@ import { deferred } from "./helpers/desktopProjectFixtures";
 const project: DesktopProjectSummary = {
   projectId: "P-001",
   name: "Demo project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/demo",
   workspaceRoot: "/tmp/demo",
   activeCanvasId: "canvas-main",

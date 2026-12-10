@@ -82,6 +82,7 @@ async function projectSummary(
   return {
     projectId: project.id,
     name: project.name,
+    createdAt: project.createdAt,
     kind,
     rootPath: project.rootPath,
     sourceRoot:

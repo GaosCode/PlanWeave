@@ -74,6 +74,7 @@ const project: DesktopProjectSummary = {
   activeCanvasId: "default",
   kind: "managed",
   name: "Ecco the Dolphin opencode",
+  createdAt: "2026-05-23T00:00:00.000Z",
   projectId: "ecco-the-dolphin-opencode",
   rootPath: longProjectRoot,
   sourceRoot: longSourceRoot,

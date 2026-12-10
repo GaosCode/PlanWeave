@@ -118,6 +118,7 @@ function managedProjectSummary(
   return {
     projectId: project.id,
     name: project.name,
+    createdAt: project.createdAt,
     kind: "managed",
     rootPath: workspace.workspaceRoot,
     sourceRoot: null,

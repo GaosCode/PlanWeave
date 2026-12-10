@@ -13,6 +13,7 @@ import {
 const project: DesktopProjectSummary = {
   projectId: "project-local",
   name: "Project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "external",
   rootPath: "/workspace/project",
   sourceRoot: "/workspace/project",

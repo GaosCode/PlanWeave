@@ -108,6 +108,7 @@ const settings: DesktopUiSettings = {
 const projectA: DesktopProjectSummary = {
   projectId: "project-a",
   name: "Project A",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/project-a",
   workspaceRoot: "/tmp/.planweave/project-a",
   activeCanvasId: "default",
@@ -117,6 +118,7 @@ const projectA: DesktopProjectSummary = {
 const projectB: DesktopProjectSummary = {
   projectId: "project-b",
   name: "Project B",
+  createdAt: "2026-05-23T00:00:00.000Z",
   rootPath: "/tmp/project-b",
   workspaceRoot: "/tmp/.planweave/project-b",
   activeCanvasId: "default",

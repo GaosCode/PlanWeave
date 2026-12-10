@@ -186,6 +186,10 @@ describe("desktop project API", () => {
     const sourceRoot = await mkdtemp(join(tmpdir(), "planweave-source-"));
     const resolvedSourceRoot = await realpath(sourceRoot);
     const project = await initManagedProject("Managed Rename Source");
+    const originalMetadata = await readJsonFile<ProjectMetadata>(
+      join(project.workspaceRoot, "project.json")
+    );
+    expect(project.createdAt).toBe(originalMetadata.createdAt);
     await linkProjectSourceRoot(project.projectId, sourceRoot);
     await setSourceDefaultProject(sourceRoot, project.projectId);
     await writeJsonFile(join(project.workspaceRoot, "desktop", "layout.json"), {
@@ -209,6 +213,7 @@ describe("desktop project API", () => {
     expect(renamed).toMatchObject({
       projectId: nextProjectId,
       name: nextName,
+      createdAt: originalMetadata.createdAt,
       kind: "managed",
       rootPath: nextWorkspaceRoot,
       sourceRoot: resolvedSourceRoot,
@@ -223,13 +228,18 @@ describe("desktop project API", () => {
     await expect(openProject({ projectId: nextProjectId })).resolves.toMatchObject({
       projectId: nextProjectId,
       name: nextName,
+      createdAt: originalMetadata.createdAt,
       rootPath: nextWorkspaceRoot,
       sourceRoot: resolvedSourceRoot,
       workspaceRoot: nextWorkspaceRoot,
       taskCanvases: [expect.objectContaining({ canvasId: "default", name: nextName })]
     });
     await expect(listProjects()).resolves.toContainEqual(
-      expect.objectContaining({ projectId: nextProjectId, name: nextName })
+      expect.objectContaining({
+        projectId: nextProjectId,
+        name: nextName,
+        createdAt: originalMetadata.createdAt
+      })
     );
 
     await expect(
@@ -237,6 +247,7 @@ describe("desktop project API", () => {
     ).resolves.toMatchObject({
       id: nextProjectId,
       name: nextName,
+      createdAt: originalMetadata.createdAt,
       kind: "managed",
       rootPath: nextWorkspaceRoot,
       sourceRoot: resolvedSourceRoot

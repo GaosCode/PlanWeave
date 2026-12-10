@@ -52,6 +52,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "local-project-1",
       name: "tiny-notes-agent-board",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/tiny-notes-agent-board",
       workspaceRoot: "/tmp/tiny-notes-agent-board",
       activeCanvasId: "default",
@@ -277,6 +278,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-001",
       name: "frontend-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/frontend-example",
       workspaceRoot: "/tmp/frontend-example",
       activeCanvasId: "default",
@@ -422,6 +424,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-COUNT",
       name: "count-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/count-example",
       workspaceRoot: "/tmp/count-example",
       activeCanvasId: "canvas-main",
@@ -535,6 +538,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-REFRESH",
       name: "refresh-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/refresh-example",
       workspaceRoot: "/tmp/refresh-example",
       activeCanvasId: "default",
@@ -597,6 +601,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-FILE-MANAGER",
       name: "windows-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/windows-example",
       workspaceRoot: "/tmp/windows-example/.planweave",
       kind: "managed",
@@ -673,6 +678,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-OPEN",
       name: "open-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       rootPath: "/tmp/open-example",
       workspaceRoot: "/tmp/open-example",
       activeCanvasId: "canvas-main",
@@ -754,6 +760,7 @@ describe("desktop renderer component interactions", () => {
     const project: DesktopProjectSummary = {
       projectId: "P-TASK-OPEN",
       name: "task-open-example",
+      createdAt: "2026-05-23T00:00:00.000Z",
       kind: "managed",
       rootPath: "/tmp/task-open-example",
       sourceRoot: "/tmp/source",

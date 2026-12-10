@@ -36,6 +36,7 @@ import {
 const project: DesktopProjectSummary = {
   projectId: "project-1",
   name: "Project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "external",
   rootPath: "/test/project",
   sourceRoot: "/test/project",

@@ -40,6 +40,7 @@ const warningCanvas = {
 const warningProject: DesktopProjectSummary = {
   projectId: "P-WARNING",
   name: "Warning project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "managed",
   rootPath: "/tmp/warning-project",
   sourceRoot: null,

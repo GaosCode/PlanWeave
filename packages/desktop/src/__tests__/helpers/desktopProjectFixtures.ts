@@ -22,6 +22,7 @@ export const successfulFileSync: DesktopPackageFileSyncResult = {
 export const project: DesktopProjectSummary = {
   projectId: "P-001",
   name: "Demo project",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "external",
   sourceRoot: "/tmp/demo",
   rootPath: "/tmp/demo",

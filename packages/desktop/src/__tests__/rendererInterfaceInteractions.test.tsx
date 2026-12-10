@@ -78,6 +78,7 @@ const settings: DesktopUiSettings = {
 const project: DesktopProjectSummary = {
   projectId: "P-001",
   name: "Demo",
+  createdAt: "2026-05-23T00:00:00.000Z",
   kind: "managed",
   rootPath: "/tmp/demo",
   sourceRoot: null,
