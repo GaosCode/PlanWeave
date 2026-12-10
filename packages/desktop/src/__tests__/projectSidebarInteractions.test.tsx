@@ -15,6 +15,7 @@ import { WorkspaceCanvasCatalog } from "../renderer/sidebar/WorkspaceCanvasCatal
 import { sidebarRenameScenarios, type RenameBridgeState } from "./helpers/sidebarRenameScenarios";
 import { sidebarRenameNavigationScenarios } from "./helpers/sidebarRenameNavigationScenarios";
 import { sidebarManagedRenameCanvasScenarios } from "./helpers/sidebarManagedRenameCanvasScenarios";
+import { sidebarManagedRenamePinScenarios } from "./helpers/sidebarManagedRenamePinScenarios";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
 const renameBridge = vi.hoisted<RenameBridgeState>(() => ({ api: null }));
@@ -857,3 +858,5 @@ describe("sidebar rename persistence", () => sidebarRenameScenarios(renameBridge
 describe("sidebar rename navigation", () => sidebarRenameNavigationScenarios(renameBridge));
 describe("sidebar managed rename canvas recovery", () =>
   sidebarManagedRenameCanvasScenarios(renameBridge));
+describe("sidebar managed rename pin recovery", () =>
+  sidebarManagedRenamePinScenarios(renameBridge));

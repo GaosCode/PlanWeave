@@ -95,6 +95,13 @@ export function RenameSidebar({
       mergeDesktopSettings(current, typeof update === "function" ? update(current) : update)
     );
   }, []);
+  const togglePinnedProject = (projectId: string) => {
+    updateSettings(({ pinnedProjectIds }) => ({
+      pinnedProjectIds: pinnedProjectIds.includes(projectId)
+        ? pinnedProjectIds.filter((id) => id !== projectId)
+        : [...pinnedProjectIds, projectId]
+    }));
+  };
   const publishError = useCallback(
     (message: string | null) => {
       setError(message);
@@ -203,7 +210,7 @@ export function RenameSidebar({
           loadProject={openLocalProject}
           notificationItems={[]}
           onToggleSidebar={ignore}
-          onTogglePinnedProject={ignore}
+          onTogglePinnedProject={togglePinnedProject}
           pinnedProjectIds={new Set(settings.pinnedProjectIds)}
           projectRefreshing={state.projectRefreshing}
           projects={state.projects}
