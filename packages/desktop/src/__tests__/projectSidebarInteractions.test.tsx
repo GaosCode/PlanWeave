@@ -14,6 +14,7 @@ import type { WorkspaceCanvasProjection } from "../shared/workspaceCanvasProject
 import { WorkspaceCanvasCatalog } from "../renderer/sidebar/WorkspaceCanvasCatalog";
 import { sidebarRenameScenarios, type RenameBridgeState } from "./helpers/sidebarRenameScenarios";
 import { sidebarRenameNavigationScenarios } from "./helpers/sidebarRenameNavigationScenarios";
+import { sidebarManagedRenameCanvasScenarios } from "./helpers/sidebarManagedRenameCanvasScenarios";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
 const renameBridge = vi.hoisted<RenameBridgeState>(() => ({ api: null }));
@@ -854,3 +855,5 @@ describe("desktop renderer component interactions", () => {
 
 describe("sidebar rename persistence", () => sidebarRenameScenarios(renameBridge));
 describe("sidebar rename navigation", () => sidebarRenameNavigationScenarios(renameBridge));
+describe("sidebar managed rename canvas recovery", () =>
+  sidebarManagedRenameCanvasScenarios(renameBridge));

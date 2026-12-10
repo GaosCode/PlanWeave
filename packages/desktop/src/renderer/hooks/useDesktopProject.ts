@@ -18,9 +18,9 @@ import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
 import {
-  matchesProjectIdentity,
   recoverManagedProjectSelection,
-  resolveManagedRenameRecovery
+  useDesktopProjectRenamePublication,
+  type ManagedRenameSelectionRecovery
 } from "./useDesktopRenameActions";
 import {
   useDesktopProjectSnapshot,
@@ -31,12 +31,6 @@ import { useDesktopRuntimeSubscriptions } from "./useDesktopRuntimeSubscriptions
 export { resolveProjectCanvasId } from "./useDesktopProjectLoader";
 
 export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
-
-type PendingManagedRenameRecovery = {
-  original: DesktopProjectSummary;
-  target: DesktopProjectSummary;
-  isCurrent: () => boolean;
-};
 
 export type UseDesktopProjectArgs = {
   captureErrorClear?: CaptureDesktopErrorClear;
@@ -60,25 +54,6 @@ export function useDesktopProject({
   updateSettings
 }: UseDesktopProjectArgs) {
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
-  const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
-  const pendingManagedRenames = useRef(new Set<(project: DesktopProjectSummary) => boolean>());
-  const pendingManagedRenameRecovery = useRef<PendingManagedRenameRecovery | null>(null);
-  const catalogPublication = useRef(0);
-  const catalogReadPublication = useRef(0);
-  const publishProjectCatalog = useCallback((items: DesktopProjectSummary[]) => {
-    catalogReadPublication.current += 1;
-    setProjects(items);
-  }, []);
-  const renameSequence = useRef(0);
-  useLayoutEffect(() => {
-    const pending = pendingManagedRenames.current;
-    catalogSession.current = new Map();
-    return () => {
-      catalogSession.current = null;
-      pending.clear();
-      pendingManagedRenameRecovery.current = null;
-    };
-  }, []);
   const [projectLoading, setProjectLoading] = useState(Boolean(bridge));
   const selectionLoading = useRef<DesktopSelectionReceipt | null>(null);
   const isSelectionLoading = useCallback(() => selectionLoading.current?.isCurrent() === true, []);
@@ -169,137 +144,20 @@ export function useDesktopProject({
     const current = selectedProjectRef.current;
     return current?.rootPath === currentCanvasRef.current.projectRoot ? current : null;
   }, [currentCanvasRef]);
-  const migratePinnedProject = useCallback(
-    (originalId: string, targetId: string) => {
-      updateSettings((current) => ({
-        pinnedProjectIds: Array.from(
-          new Set(current.pinnedProjectIds.map((id) => (id === originalId ? targetId : id)))
-        )
-      }));
-    },
-    [updateSettings]
-  );
-  const getRenameRecovery = useCallback(
-    (project: DesktopProjectSummary, catalog: DesktopProjectSummary[]) => {
-      if (Array.from(pendingManagedRenames.current).some((matches) => matches(project)))
-        return { project: null };
-      const recovery = pendingManagedRenameRecovery.current;
-      if (!recovery?.isCurrent() || !matchesProjectIdentity(project, recovery.original))
-        return null;
-      return resolveManagedRenameRecovery(
-        catalog,
-        recovery.original,
-        recovery.target,
-        recovery.isCurrent,
-        migratePinnedProject
-      );
-    },
-    [migratePinnedProject]
-  );
-  const captureProjectRenamePublication = useCallback(
-    (project: DesktopProjectSummary) => {
-      const session = catalogSession.current;
-      const sequence = ++renameSequence.current;
-      const catalogReadAtStart = catalogReadPublication.current;
-      const matchesProject = (item: DesktopProjectSummary) => matchesProjectIdentity(item, project);
-      const pending = pendingManagedRenames.current;
-      if (project.kind === "managed" && session !== null) pending.add(matchesProject);
-      const publish = async (updated: DesktopProjectSummary) => {
-        const api = bridge;
-        if (!api || session === null || catalogSession.current !== session) return;
-        const published = session.get(project.projectId);
-        if (published && published.sequence > sequence) return;
-        const receipt = { sequence, name: updated.name };
-        session.set(project.projectId, receipt);
-        catalogPublication.current += 1;
-        const isRenameCurrent = () =>
-          catalogSession.current === session && session.get(project.projectId) === receipt;
-        const changedIdentity = updated.projectId !== project.projectId;
-        const reconcile = catalogReadPublication.current !== catalogReadAtStart;
-        const matchesUpdated = (item: DesktopProjectSummary) =>
-          matchesProjectIdentity(item, updated);
-        let confirmed = updated;
-        if (reconcile) {
-          while (isRenameCurrent()) {
-            const catalogReadAtConfirmation = catalogReadPublication.current;
-            const catalogVersionAtConfirmation = catalogPublication.current;
-            const isConfirmationCurrent = () =>
-              isRenameCurrent() && catalogReadPublication.current === catalogReadAtConfirmation;
-            try {
-              const catalog = await api.listProjects();
-              if (isConfirmationCurrent()) {
-                const current = catalog.find(matchesUpdated);
-                if (!current) {
-                  if (!changedIdentity || project.kind !== "managed") return;
-                  if (catalogPublication.current !== catalogVersionAtConfirmation) continue;
-                  const version = ++catalogPublication.current;
-                  publishProjectCatalog(catalog);
-                  const readVersion = catalogReadPublication.current;
-                  return {
-                    targetMissing: true as const,
-                    project: catalog.find(matchesProject) ?? null,
-                    isCurrent: () =>
-                      isRenameCurrent() &&
-                      catalogPublication.current === version &&
-                      catalogReadPublication.current === readVersion
-                  };
-                }
-                confirmed = current;
-                break;
-              }
-            } catch (caught) {
-              if (isConfirmationCurrent()) {
-                const current = getSelectedProject();
-                if (
-                  changedIdentity &&
-                  project.kind === "managed" &&
-                  current &&
-                  matchesProject(current)
-                ) {
-                  const selection = captureProjectSelection();
-                  pendingManagedRenameRecovery.current = {
-                    original: project,
-                    target: updated,
-                    isCurrent: () => isRenameCurrent() && selection.isCurrent()
-                  };
-                }
-                throw caught;
-              }
-            }
-            if (!changedIdentity) return;
-          }
-          if (!isRenameCurrent()) return;
-          receipt.name = confirmed.name;
-        }
-        const matchesOriginal = (item: DesktopProjectSummary) =>
-          matchesProject(item) &&
-          (reconcile || item.name === project.name || item.name === published?.name);
-        setProjects((items) => {
-          if (changedIdentity && items.some(matchesUpdated)) {
-            return items
-              .filter((item) => !matchesOriginal(item))
-              .map((item) => (matchesUpdated(item) ? confirmed : item));
-          }
-          return items.map((item) => {
-            if (!matchesOriginal(item)) return item;
-            return project.kind === "managed" ? confirmed : { ...item, name: confirmed.name };
-          });
-        });
-        if (!changedIdentity) {
-          setSelectedProjectState((current) =>
-            current && matchesOriginal(current) && current.name !== confirmed.name
-              ? { ...current, name: confirmed.name }
-              : current
-          );
-        } else {
-          migratePinnedProject(project.projectId, confirmed.projectId);
-        }
-        return { targetMissing: false as const, project: confirmed, isCurrent: isRenameCurrent };
-      };
-      return { publish, finish: () => pending.delete(matchesProject) };
-    },
-    [captureProjectSelection, getSelectedProject, migratePinnedProject, publishProjectCatalog]
-  );
+  const {
+    catalogPublication,
+    catalogReadPublication,
+    publishProjectCatalog,
+    getRenameRecovery,
+    captureProjectRenamePublication,
+    resetRenamePublication
+  } = useDesktopProjectRenamePublication({
+    setProjects,
+    setSelectedProjectState,
+    getSelectedProject,
+    captureProjectSelection,
+    updateSettings
+  });
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
       if (currentCanvasRef.current.projectRoot !== (value?.rootPath ?? null)) clearProjectState();
@@ -392,13 +250,11 @@ export function useDesktopProject({
   useLayoutEffect(() => {
     if (previousHome.current === planweaveHome) return;
     previousHome.current = planweaveHome;
-    catalogSession.current = new Map();
-    pendingManagedRenames.current.clear();
-    pendingManagedRenameRecovery.current = null;
+    resetRenamePublication();
     setProjects([]);
     clearProjectSelection();
     setProjectLoading(Boolean(bridge));
-  }, [clearProjectSelection, planweaveHome]);
+  }, [clearProjectSelection, planweaveHome, resetRenamePublication]);
 
   const {
     promptReadPending,
@@ -456,14 +312,13 @@ export function useDesktopProject({
   const recoverRenamedProjectSelection = useCallback(
     (
       original: DesktopProjectSummary,
-      updated: DesktopProjectSummary | null,
-      isRenameCurrent: () => boolean,
+      recovery: ManagedRenameSelectionRecovery,
       reportError: (message: string) => void
     ) =>
       recoverManagedProjectSelection({
         original,
-        updated,
-        isRenameCurrent,
+        recovery,
+        catalogReadPublication,
         getSelectedProject,
         getPendingProjectOpen,
         captureProjectNavigation,
@@ -480,6 +335,7 @@ export function useDesktopProject({
       beginProjectSelection,
       captureProjectNavigation,
       captureProjectSelection,
+      catalogReadPublication,
       clearProjectSelection,
       clearProjectState,
       getPendingProjectOpen,

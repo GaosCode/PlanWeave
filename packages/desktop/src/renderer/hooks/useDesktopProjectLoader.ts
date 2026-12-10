@@ -710,6 +710,7 @@ export function useDesktopProjectLoader({
   const refreshProjects = useCallback(
     async (refreshOptions?: {
       afterProjectRename?: boolean;
+      managedRenameRecovery?: { target: DesktopProjectSummary; defer: () => void };
       selectProjectId?: string;
       selectCanvasId?: string;
       isCurrent?: () => boolean;
@@ -790,9 +791,44 @@ export function useDesktopProjectLoader({
           clearError?.();
           return true;
         };
+        const readRefreshedProject = async (
+          project: DesktopProjectSummary,
+          accept?: () => boolean,
+          onReadError?: () => void
+        ): Promise<boolean | typeof retryProjectCatalog> => {
+          if (!mayAdoptSelection()) return false;
+          const writes = getPendingCanvasWrites(project.workspaceRoot);
+          if (writes.length > 0) {
+            await Promise.allSettled(writes.map((write) => write.result));
+            if (!isCatalogCurrent()) return retryProjectCatalog;
+            if (!mayAdoptSelection()) return false;
+          }
+          let activeCanvasId: string | null;
+          try {
+            activeCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+          } catch (caught) {
+            if (!isCatalogCurrent()) return retryProjectCatalog;
+            if (!mayAdoptSelection()) return false;
+            onReadError?.();
+            throw caught;
+          }
+          if (!isCatalogCurrent()) return retryProjectCatalog;
+          if (!mayAdoptSelection() || accept?.() === false) return false;
+          return loadRefreshedProject({ ...project, activeCanvasId }, activeCanvasId);
+        };
         const requestedProject = options.selectProjectId
           ? (nextProjects.find((item) => item.projectId === options.selectProjectId) ?? null)
           : null;
+        if (options.managedRenameRecovery) {
+          const { target, defer } = options.managedRenameRecovery;
+          if (
+            requestedProject?.rootPath === target.rootPath &&
+            requestedProject.workspaceRoot === target.workspaceRoot
+          )
+            return await readRefreshedProject(requestedProject, undefined, defer);
+          if (!describesSelection) publishProjectCatalog(nextProjects);
+          return false;
+        }
         if (requestedProject) {
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
@@ -830,24 +866,7 @@ export function useDesktopProjectLoader({
         }
         if (!mayAdoptSelection()) return false;
         const projectToRead = recovery?.project ?? currentProject;
-        if (projectToRead) {
-          const writes = getPendingCanvasWrites(projectToRead.workspaceRoot);
-          if (writes.length > 0) {
-            await Promise.allSettled(writes.map((write) => write.result));
-            if (!isCatalogCurrent()) return retryProjectCatalog;
-            if (!mayAdoptSelection()) return false;
-          }
-          let activeCanvasId: string | null;
-          try {
-            activeCanvasId = await api.getActiveTaskCanvasId(projectToRead.rootPath);
-          } catch (caught) {
-            if (!isCatalogCurrent()) return retryProjectCatalog;
-            throw caught;
-          }
-          if (!isCatalogCurrent()) return retryProjectCatalog;
-          if (recovery?.accept && (!mayAdoptSelection() || !recovery.accept())) return false;
-          return await loadRefreshedProject({ ...projectToRead, activeCanvasId }, activeCanvasId);
-        }
+        if (projectToRead) return await readRefreshedProject(projectToRead, recovery?.accept);
         const nextProject = nextProjects[0];
         if (nextProject) {
           return await loadRefreshedProject(nextProject);
