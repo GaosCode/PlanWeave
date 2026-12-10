@@ -49,6 +49,16 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       refresh: "during rejected confirmation"
     },
     {
+      navigation: "failure",
+      delivery: "navigation first",
+      refresh: "after rejected confirmation"
+    },
+    {
+      navigation: "success",
+      delivery: "navigation first",
+      refresh: "after rejected confirmation"
+    },
+    {
       navigation: "success",
       delivery: "navigation first",
       refresh: "during successful confirmation"
@@ -87,6 +97,8 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const navigationFails = navigation === "failure" || supersedesRecovery;
     const refreshDuringConfirmation =
       refresh === "during successful confirmation" || refresh === "during rejected confirmation";
+    const refreshAfterConfirmationFailure = refresh === "after rejected confirmation";
+    const confirmCatalog = refreshDuringConfirmation || refreshAfterConfirmationFailure;
     let catalog = [thirdProject, secondProject, managed];
     const api = createDesktopBridgeMock({
       listProjects: vi.fn(async () => catalog),
@@ -144,7 +156,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       await act(async () => navigationResult.resolve());
       if (navigationFails) expect(screen.getByRole("alert").textContent).toBe(readError);
     }
-    if (refresh === "before rename" || refreshDuringConfirmation) {
+    if (refresh === "before rename" || confirmCatalog) {
       await userEvent.click(refreshButton);
       expect(await screen.findByRole("button", { name: moved.name })).toBeVisible();
       await waitFor(() => expect(refreshButton).toBeEnabled());
@@ -158,25 +170,36 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const watchBeforeConfirmation = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
     const confirmationStarted = deferred<void>();
     const releaseConfirmation = deferred<void>();
-    if (refreshDuringConfirmation) {
+    if (confirmCatalog) {
       vi.mocked(api.listProjects).mockImplementationOnce(async () => {
         const read = catalog;
         confirmationStarted.resolve();
         await releaseConfirmation.promise;
-        if (refresh === "during rejected confirmation") throw new Error("Stale catalog failure");
+        if (refresh === "during rejected confirmation" || refreshAfterConfirmationFailure)
+          throw new Error("EACCES: permission denied reading projects");
         return read;
       });
     }
     await act(async () => renameResult.resolve());
-    if (refreshDuringConfirmation) {
+    if (confirmCatalog) {
       await confirmationStarted.promise;
       const newerThird = { ...thirdProject, name: "Third project after second refresh" };
       catalog = [newerThird, secondProject, moved];
+      if (refreshAfterConfirmationFailure) {
+        await act(async () => releaseConfirmation.resolve());
+        expect(output).toHaveTextContent(
+          `"selected":"${navigationFails ? managed.projectId : secondProject.projectId}"`
+        );
+        expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeConfirmation);
+        if (navigationFails) expect(screen.getByRole("alert").textContent).toBe(readError);
+      }
       await userEvent.click(refreshButton);
       expect(await screen.findByRole("button", { name: newerThird.name })).toBeVisible();
       await waitFor(() => expect(refreshButton).toBeEnabled());
-      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeConfirmation);
-      await act(async () => releaseConfirmation.resolve());
+      if (refreshDuringConfirmation) {
+        expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeConfirmation);
+        await act(async () => releaseConfirmation.resolve());
+      }
       expect(screen.getByRole("button", { name: newerThird.name })).toBeVisible();
     }
     if (supersedesRecovery) {
@@ -215,7 +238,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     });
     expect(api.unwatchPackageFiles).toHaveBeenCalledWith(oldWatch);
     expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
-    if (refreshDuringConfirmation && navigation === "success") {
+    if (confirmCatalog && navigation === "success") {
       expect(watch).toEqual(watchBeforeConfirmation);
       expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
         expect.objectContaining({ projectRoot: moved.rootPath })
@@ -239,7 +262,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       }
     });
     await waitFor(() => expect(output).toHaveTextContent('"task":"Task after one external edit"'));
-    if (navigation === "failure" && refresh !== "after rename")
+    if (navigation === "failure" && refresh !== "after rename" && !refreshAfterConfirmationFailure)
       expect(screen.getByRole("alert").textContent).toBe(readError);
     else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();

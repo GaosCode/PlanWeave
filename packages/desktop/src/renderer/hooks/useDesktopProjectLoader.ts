@@ -68,7 +68,16 @@ type UseDesktopProjectLoaderArgs = {
   >["applyDesktopProjectSnapshot"];
   clearProjectState: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
+  getManagedRenameRecovery: (
+    project: DesktopProjectSummary,
+    catalog: DesktopProjectSummary[]
+  ) => {
+    project: DesktopProjectSummary | undefined;
+    isCurrent: () => boolean;
+    migratePinnedProject: () => void;
+  } | null;
   getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[];
+  getPendingProjectOpen: () => Promise<void> | undefined;
   hasPendingManagedRename: (project: DesktopProjectSummary) => boolean;
   initialProjectPath: string;
   isSelectionLoading: () => boolean;
@@ -133,7 +142,9 @@ export function useDesktopProjectLoader({
   applyDesktopProjectSnapshot,
   clearProjectState,
   currentCanvasRef,
+  getManagedRenameRecovery,
   getPendingCanvasWrites,
+  getPendingProjectOpen,
   hasPendingManagedRename,
   initialProjectPath,
   isSelectionLoading,
@@ -791,12 +802,23 @@ export function useDesktopProjectLoader({
         if (requestedProject) {
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
-        if (
+        const missingCurrentProjectOnRefresh =
           refreshOptions === undefined &&
           !currentProject &&
-          selectedProject?.rootPath === projectRoot &&
+          selectedProject?.rootPath === projectRoot;
+        if (
+          missingCurrentProjectOnRefresh &&
+          selectedProject &&
           hasPendingManagedRename(selectedProject)
         ) {
+          publishProjectCatalog(nextProjects);
+          return true;
+        }
+        const recovery =
+          missingCurrentProjectOnRefresh && selectedProject
+            ? getManagedRenameRecovery(selectedProject, nextProjects)
+            : null;
+        if (recovery && !recovery.project) {
           publishProjectCatalog(nextProjects);
           return true;
         }
@@ -817,8 +839,15 @@ export function useDesktopProjectLoader({
           return true;
         }
         if (!mayAdoptSelection()) return false;
-        if (currentProject) {
-          const writes = getPendingCanvasWrites(currentProject.workspaceRoot);
+        const projectToRead = currentProject ?? recovery?.project;
+        if (projectToRead) {
+          const pendingOpen = recovery ? getPendingProjectOpen() : undefined;
+          if (pendingOpen) {
+            await pendingOpen;
+            if (!isCatalogCurrent()) return retryProjectCatalog;
+            if (!mayAdoptSelection() || !recovery?.isCurrent()) return false;
+          }
+          const writes = getPendingCanvasWrites(projectToRead.workspaceRoot);
           if (writes.length > 0) {
             await Promise.allSettled(writes.map((write) => write.result));
             if (!isCatalogCurrent()) return retryProjectCatalog;
@@ -826,13 +855,17 @@ export function useDesktopProjectLoader({
           }
           let activeCanvasId: string | null;
           try {
-            activeCanvasId = await api.getActiveTaskCanvasId(currentProject.rootPath);
+            activeCanvasId = await api.getActiveTaskCanvasId(projectToRead.rootPath);
           } catch (caught) {
             if (!isCatalogCurrent()) return retryProjectCatalog;
             throw caught;
           }
           if (!isCatalogCurrent()) return retryProjectCatalog;
-          return await loadRefreshedProject({ ...currentProject, activeCanvasId }, activeCanvasId);
+          if (recovery) {
+            if (!mayAdoptSelection() || !recovery.isCurrent()) return false;
+            recovery.migratePinnedProject();
+          }
+          return await loadRefreshedProject({ ...projectToRead, activeCanvasId }, activeCanvasId);
         }
         const nextProject = nextProjects[0];
         if (nextProject) {
@@ -865,7 +898,9 @@ export function useDesktopProjectLoader({
       captureProjectSelection,
       clearProjectState,
       currentCanvasRef,
+      getManagedRenameRecovery,
       getPendingCanvasWrites,
+      getPendingProjectOpen,
       hasPendingManagedRename,
       isSelectionLoading,
       loadProject,
