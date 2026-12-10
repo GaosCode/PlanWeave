@@ -327,7 +327,10 @@ export function useDesktopProject({
         load: (project, canvasId) => {
           if (project.rootPath === original.rootPath) clearProjectState();
           const activation = beginProjectSelection(project, canvasId, true, true);
-          return loadProject(project, canvasId, activation, { reportError });
+          return loadProject(project, canvasId, activation, {
+            afterProjectRename: true,
+            reportError
+          });
         },
         reportError
       }),

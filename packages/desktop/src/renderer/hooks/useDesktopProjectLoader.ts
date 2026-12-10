@@ -223,11 +223,13 @@ export function useDesktopProjectLoader({
       requestedCanvasId?: string | null,
       existingSelection?: DesktopSelectionReceipt & { finishLoading: () => void },
       {
+        afterProjectRename,
         isOwnerCurrent,
         throwOnErrors,
         reportError = setError,
         preparedSnapshot
       }: {
+        afterProjectRename?: boolean;
         isOwnerCurrent?: () => boolean;
         throwOnErrors?: boolean;
         reportError?: (message: string) => void;
@@ -243,6 +245,7 @@ export function useDesktopProjectLoader({
         selection.finishLoading();
         return;
       }
+      if (afterProjectRename) renameLoadOwner.current = selection;
       const canvasRef = desktopCanvasReference(project, canvasId);
       const loadRequest = beginProjectRequest(canvasRef, "load");
       const isCurrent = () => loadRequest.isCurrent() && isOwnerCurrent?.() !== false;
@@ -395,6 +398,11 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
+        if (
+          renameLoadOwner.current === selection &&
+          (!selection.isCurrent() || canvasId === null || (watch?.registered && watch.isCurrent()))
+        )
+          renameLoadOwner.current = null;
         finishPromptRead();
         if (loadRequest.isCurrent()) selection.finishLoading();
       }
@@ -756,7 +764,8 @@ export function useDesktopProjectLoader({
 
         const loadRefreshedProject = async (
           project: DesktopProjectSummary,
-          canvasId?: string | null
+          canvasId?: string | null,
+          recoversManagedRename = false
         ) => {
           if (!mayAdoptSelection()) return false;
           if (!describesSelection) publishProjectCatalog(nextProjects);
@@ -764,37 +773,24 @@ export function useDesktopProjectLoader({
           const selection = beginProjectSelection(project, targetCanvasId, true);
           loadOwner = selection;
           request = captureProjectSelection("projects");
-          if (
-            (options.afterProjectRename && project.projectId === options.selectProjectId) ||
-            (reloadsRenamedProject && project.rootPath === projectRoot)
-          )
-            renameLoadOwner.current = selection;
-          try {
-            await loadProject(project, targetCanvasId, selection, {
-              isOwnerCurrent: isCurrent,
-              reportError: (message) => {
-                if (isCurrent() && request.isCurrent()) reportError(message);
-              },
-              throwOnErrors: options.throwOnErrors
-            });
-          } finally {
-            const watch = packageWatch.current;
-            if (
-              renameLoadOwner.current === selection &&
-              (!selection.isCurrent() ||
-                targetCanvasId === null ||
-                (watch?.registered && watch.isCurrent()))
-            )
-              renameLoadOwner.current = null;
-          }
+          await loadProject(project, targetCanvasId, selection, {
+            afterProjectRename:
+              recoversManagedRename ||
+              (options.afterProjectRename && project.projectId === options.selectProjectId) ||
+              (reloadsRenamedProject && project.rootPath === projectRoot),
+            isOwnerCurrent: isCurrent,
+            reportError: (message) => {
+              if (isCurrent() && request.isCurrent()) reportError(message);
+            },
+            throwOnErrors: options.throwOnErrors
+          });
           if (!isCurrent()) return false;
           clearError?.();
           return true;
         };
         const readRefreshedProject = async (
           project: DesktopProjectSummary,
-          accept?: () => boolean,
-          onReadError?: () => void
+          accept?: () => boolean
         ): Promise<boolean | typeof retryProjectCatalog> => {
           if (!mayAdoptSelection()) return false;
           const writes = getPendingCanvasWrites(project.workspaceRoot);
@@ -808,24 +804,26 @@ export function useDesktopProjectLoader({
             activeCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
           } catch (caught) {
             if (!isCatalogCurrent()) return retryProjectCatalog;
-            if (!mayAdoptSelection()) return false;
-            onReadError?.();
             throw caught;
           }
           if (!isCatalogCurrent()) return retryProjectCatalog;
           if (!mayAdoptSelection() || accept?.() === false) return false;
-          return loadRefreshedProject({ ...project, activeCanvasId }, activeCanvasId);
+          return loadRefreshedProject(
+            { ...project, activeCanvasId },
+            activeCanvasId,
+            Boolean(accept)
+          );
         };
         const requestedProject = options.selectProjectId
           ? (nextProjects.find((item) => item.projectId === options.selectProjectId) ?? null)
           : null;
         if (options.managedRenameRecovery) {
-          const { target, defer } = options.managedRenameRecovery;
+          const { target } = options.managedRenameRecovery;
           if (
             requestedProject?.rootPath === target.rootPath &&
             requestedProject.workspaceRoot === target.workspaceRoot
           )
-            return await readRefreshedProject(requestedProject, undefined, defer);
+            return await readRefreshedProject(requestedProject);
           if (!describesSelection) publishProjectCatalog(nextProjects);
           return false;
         }
@@ -836,7 +834,8 @@ export function useDesktopProjectLoader({
           refreshOptions === undefined && selectedProject?.rootPath === projectRoot
             ? getRenameRecovery(selectedProject, nextProjects)
             : null;
-        const pendingOpen = recovery?.accept ? getPendingProjectOpen() : undefined;
+        const pendingOpen =
+          recovery?.accept || reloadsRenamedProject ? getPendingProjectOpen() : undefined;
         if (pendingOpen) {
           await pendingOpen;
           if (!isCatalogCurrent()) return retryProjectCatalog;
@@ -881,6 +880,7 @@ export function useDesktopProjectLoader({
       } catch (caught) {
         if (!isCurrent() || !request.isCurrent() || (!loadOwner && !navigation.isCurrent()))
           return false;
+        if (!loadOwner) options.managedRenameRecovery?.defer();
         reportError(errorMessage(caught));
         if (options.throwOnErrors) throw caught;
         return false;

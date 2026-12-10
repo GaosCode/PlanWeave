@@ -15,6 +15,7 @@ import { WorkspaceCanvasCatalog } from "../renderer/sidebar/WorkspaceCanvasCatal
 import { sidebarRenameScenarios, type RenameBridgeState } from "./helpers/sidebarRenameScenarios";
 import { sidebarRenameNavigationScenarios } from "./helpers/sidebarRenameNavigationScenarios";
 import { sidebarManagedRenameCanvasScenarios } from "./helpers/sidebarManagedRenameCanvasScenarios";
+import { sidebarManagedRenameRefreshScenarios } from "./helpers/sidebarManagedRenameRefreshScenarios";
 import { sidebarManagedRenamePinScenarios } from "./helpers/sidebarManagedRenamePinScenarios";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
@@ -858,5 +859,7 @@ describe("sidebar rename persistence", () => sidebarRenameScenarios(renameBridge
 describe("sidebar rename navigation", () => sidebarRenameNavigationScenarios(renameBridge));
 describe("sidebar managed rename canvas recovery", () =>
   sidebarManagedRenameCanvasScenarios(renameBridge));
+describe("sidebar managed rename refresh recovery", () =>
+  sidebarManagedRenameRefreshScenarios(renameBridge));
 describe("sidebar managed rename pin recovery", () =>
   sidebarManagedRenamePinScenarios(renameBridge));
