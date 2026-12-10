@@ -68,17 +68,12 @@ type UseDesktopProjectLoaderArgs = {
   >["applyDesktopProjectSnapshot"];
   clearProjectState: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
-  getManagedRenameRecovery: (
+  getRenameRecovery: (
     project: DesktopProjectSummary,
     catalog: DesktopProjectSummary[]
-  ) => {
-    project: DesktopProjectSummary | undefined;
-    isCurrent: () => boolean;
-    migratePinnedProject: () => void;
-  } | null;
+  ) => { project: null } | { project: DesktopProjectSummary; accept: () => boolean } | null;
   getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[];
   getPendingProjectOpen: () => Promise<void> | undefined;
-  hasPendingManagedRename: (project: DesktopProjectSummary) => boolean;
   initialProjectPath: string;
   isSelectionLoading: () => boolean;
   refreshDesktopGraphDiagnostics: (
@@ -142,10 +137,9 @@ export function useDesktopProjectLoader({
   applyDesktopProjectSnapshot,
   clearProjectState,
   currentCanvasRef,
-  getManagedRenameRecovery,
   getPendingCanvasWrites,
   getPendingProjectOpen,
-  hasPendingManagedRename,
+  getRenameRecovery,
   initialProjectPath,
   isSelectionLoading,
   refreshDesktopGraphDiagnostics,
@@ -802,21 +796,11 @@ export function useDesktopProjectLoader({
         if (requestedProject) {
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
-        const missingCurrentProjectOnRefresh =
+        const recovery =
           refreshOptions === undefined &&
           !currentProject &&
-          selectedProject?.rootPath === projectRoot;
-        if (
-          missingCurrentProjectOnRefresh &&
-          selectedProject &&
-          hasPendingManagedRename(selectedProject)
-        ) {
-          publishProjectCatalog(nextProjects);
-          return true;
-        }
-        const recovery =
-          missingCurrentProjectOnRefresh && selectedProject
-            ? getManagedRenameRecovery(selectedProject, nextProjects)
+          selectedProject?.rootPath === projectRoot
+            ? getRenameRecovery(selectedProject, nextProjects)
             : null;
         if (recovery && !recovery.project) {
           publishProjectCatalog(nextProjects);
@@ -845,7 +829,7 @@ export function useDesktopProjectLoader({
           if (pendingOpen) {
             await pendingOpen;
             if (!isCatalogCurrent()) return retryProjectCatalog;
-            if (!mayAdoptSelection() || !recovery?.isCurrent()) return false;
+            if (!mayAdoptSelection()) return false;
           }
           const writes = getPendingCanvasWrites(projectToRead.workspaceRoot);
           if (writes.length > 0) {
@@ -861,10 +845,7 @@ export function useDesktopProjectLoader({
             throw caught;
           }
           if (!isCatalogCurrent()) return retryProjectCatalog;
-          if (recovery) {
-            if (!mayAdoptSelection() || !recovery.isCurrent()) return false;
-            recovery.migratePinnedProject();
-          }
+          if (recovery && (!mayAdoptSelection() || !recovery.accept())) return false;
           return await loadRefreshedProject({ ...projectToRead, activeCanvasId }, activeCanvasId);
         }
         const nextProject = nextProjects[0];
@@ -898,10 +879,9 @@ export function useDesktopProjectLoader({
       captureProjectSelection,
       clearProjectState,
       currentCanvasRef,
-      getManagedRenameRecovery,
       getPendingCanvasWrites,
       getPendingProjectOpen,
-      hasPendingManagedRename,
+      getRenameRecovery,
       isSelectionLoading,
       loadProject,
       readProjectCatalog,

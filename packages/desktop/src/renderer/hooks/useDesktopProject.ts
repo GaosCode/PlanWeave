@@ -17,6 +17,7 @@ import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
+import { matchesProjectIdentity, recoverManagedProjectSelection } from "./useDesktopRenameActions";
 import {
   useDesktopProjectSnapshot,
   type DesktopSelectionReceipt
@@ -32,14 +33,6 @@ type PendingManagedRenameRecovery = {
   target: DesktopProjectSummary;
   isCurrent: () => boolean;
 };
-
-function matchesProjectIdentity(left: DesktopProjectSummary, right: DesktopProjectSummary) {
-  return (
-    left.projectId === right.projectId &&
-    left.rootPath === right.rootPath &&
-    left.workspaceRoot === right.workspaceRoot
-  );
-}
 
 export type UseDesktopProjectArgs = {
   captureErrorClear?: CaptureDesktopErrorClear;
@@ -66,11 +59,6 @@ export function useDesktopProject({
   const catalogSession = useRef<Map<string, { sequence: number; name: string }> | null>(null);
   const pendingManagedRenames = useRef(new Set<(project: DesktopProjectSummary) => boolean>());
   const pendingManagedRenameRecovery = useRef<PendingManagedRenameRecovery | null>(null);
-  const hasPendingManagedRename = useCallback(
-    (project: DesktopProjectSummary) =>
-      Array.from(pendingManagedRenames.current).some((matchesProject) => matchesProject(project)),
-    []
-  );
   const catalogPublication = useRef(0);
   const catalogReadPublication = useRef(0);
   const publishProjectCatalog = useCallback((items: DesktopProjectSummary[]) => {
@@ -173,6 +161,10 @@ export function useDesktopProject({
     setTodoGroups
   });
 
+  const getSelectedProject = useCallback(() => {
+    const current = selectedProjectRef.current;
+    return current?.rootPath === currentCanvasRef.current.projectRoot ? current : null;
+  }, [currentCanvasRef]);
   const migratePinnedProject = useCallback(
     (originalId: string, targetId: string) => {
       updateSettings((current) => ({
@@ -183,17 +175,22 @@ export function useDesktopProject({
     },
     [updateSettings]
   );
-  const getManagedRenameRecovery = useCallback(
+  const getRenameRecovery = useCallback(
     (project: DesktopProjectSummary, catalog: DesktopProjectSummary[]) => {
+      if (Array.from(pendingManagedRenames.current).some((matches) => matches(project)))
+        return { project: null };
       const recovery = pendingManagedRenameRecovery.current;
       if (!recovery?.isCurrent() || !matchesProjectIdentity(project, recovery.original))
         return null;
       const target = catalog.find((item) => matchesProjectIdentity(item, recovery.target));
+      if (!target) return { project: null };
       return {
         project: target,
-        isCurrent: recovery.isCurrent,
-        migratePinnedProject: () =>
-          migratePinnedProject(project.projectId, recovery.target.projectId)
+        accept: () => {
+          if (!recovery.isCurrent()) return false;
+          migratePinnedProject(project.projectId, target.projectId);
+          return true;
+        }
       };
     },
     [migratePinnedProject]
@@ -235,12 +232,11 @@ export function useDesktopProject({
               }
             } catch (caught) {
               if (isConfirmationCurrent()) {
-                const current = selectedProjectRef.current;
+                const current = getSelectedProject();
                 if (
                   changedIdentity &&
                   project.kind === "managed" &&
-                  current !== null &&
-                  currentCanvasRef.current.projectRoot === current.rootPath &&
+                  current &&
                   matchesProject(current)
                 ) {
                   const selection = captureProjectSelection();
@@ -285,7 +281,7 @@ export function useDesktopProject({
       };
       return { publish, finish: () => pending.delete(matchesProject) };
     },
-    [captureProjectSelection, currentCanvasRef, migratePinnedProject]
+    [captureProjectSelection, getSelectedProject, migratePinnedProject]
   );
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
@@ -410,10 +406,9 @@ export function useDesktopProject({
     applyDesktopProjectSnapshot,
     clearProjectState,
     currentCanvasRef,
-    getManagedRenameRecovery,
+    getRenameRecovery,
     getPendingCanvasWrites,
     getPendingProjectOpen,
-    hasPendingManagedRename,
     initialProjectPath,
     isSelectionLoading,
     refreshDesktopGraphDiagnostics,
@@ -436,55 +431,32 @@ export function useDesktopProject({
   });
 
   const recoverRenamedProjectSelection = useCallback(
-    async (
+    (
       original: DesktopProjectSummary,
       updated: DesktopProjectSummary,
       isRenameCurrent: () => boolean,
       reportError: (message: string) => void
-    ) => {
-      const api = bridge;
-      if (!api || original.kind !== "managed" || original.rootPath === updated.rootPath) return;
-      const stillShowsOriginal = () => {
-        const current = selectedProjectRef.current;
-        return (
-          isRenameCurrent() &&
-          currentCanvasRef.current.projectRoot === original.rootPath &&
-          current !== null &&
-          matchesProjectIdentity(current, original)
-        );
-      };
-      while (stillShowsOriginal()) {
-        const pending = getPendingProjectOpen();
-        if (pending) {
-          await pending;
-          continue;
-        }
-        const navigation = captureProjectNavigation();
-        const selection = captureProjectSelection();
-        const readIsCurrent = () => navigation.isCurrent() && selection.isCurrent();
-        let canvasId: string | null;
-        try {
-          canvasId = await api.getActiveTaskCanvasId(updated.rootPath);
-        } catch (caught) {
-          if (!readIsCurrent()) continue;
-          if (stillShowsOriginal())
-            reportError(caught instanceof Error ? caught.message : String(caught));
-          return;
-        }
-        if (!readIsCurrent()) continue;
-        if (!stillShowsOriginal()) return;
-        const project = { ...updated, activeCanvasId: canvasId };
-        const activation = beginProjectSelection(project, canvasId, true, true);
-        await loadProject(project, canvasId, activation, { reportError });
-        return;
-      }
-    },
+    ) =>
+      recoverManagedProjectSelection({
+        original,
+        updated,
+        isRenameCurrent,
+        getSelectedProject,
+        getPendingProjectOpen,
+        captureProjectNavigation,
+        captureProjectSelection,
+        load: (project, canvasId) => {
+          const activation = beginProjectSelection(project, canvasId, true, true);
+          return loadProject(project, canvasId, activation, { reportError });
+        },
+        reportError
+      }),
     [
       beginProjectSelection,
       captureProjectNavigation,
       captureProjectSelection,
-      currentCanvasRef,
       getPendingProjectOpen,
+      getSelectedProject,
       loadProject
     ]
   );

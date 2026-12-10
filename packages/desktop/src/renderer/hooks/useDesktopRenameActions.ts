@@ -1,14 +1,76 @@
 import { useCallback } from "react";
+import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type { useDesktopProject } from "./useDesktopProject";
+import type { DesktopSelectionReceipt } from "./useDesktopProjectSnapshot";
 import type {
   ProjectRenameHandler,
   RenameRequest,
   RenameResult,
   TaskCanvasRenameHandler
 } from "../renameResult";
+
+export function matchesProjectIdentity(left: DesktopProjectSummary, right: DesktopProjectSummary) {
+  return (
+    left.projectId === right.projectId &&
+    left.rootPath === right.rootPath &&
+    left.workspaceRoot === right.workspaceRoot
+  );
+}
+
+export async function recoverManagedProjectSelection({
+  original,
+  updated,
+  isRenameCurrent,
+  getSelectedProject,
+  getPendingProjectOpen,
+  captureProjectNavigation,
+  captureProjectSelection,
+  load,
+  reportError
+}: {
+  original: DesktopProjectSummary;
+  updated: DesktopProjectSummary;
+  isRenameCurrent: () => boolean;
+  getSelectedProject: () => DesktopProjectSummary | null;
+  getPendingProjectOpen: () => Promise<void> | undefined;
+  captureProjectNavigation: () => DesktopSelectionReceipt;
+  captureProjectSelection: () => DesktopSelectionReceipt;
+  load: (project: DesktopProjectSummary, canvasId: string | null) => Promise<void>;
+  reportError: (message: string) => void;
+}) {
+  const api = bridge;
+  if (!api || original.kind !== "managed" || original.rootPath === updated.rootPath) return;
+  const stillShowsOriginal = () => {
+    const current = getSelectedProject();
+    return isRenameCurrent() && current !== null && matchesProjectIdentity(current, original);
+  };
+  while (stillShowsOriginal()) {
+    const pending = getPendingProjectOpen();
+    if (pending) {
+      await pending;
+      continue;
+    }
+    const navigation = captureProjectNavigation();
+    const selection = captureProjectSelection();
+    const readIsCurrent = () => navigation.isCurrent() && selection.isCurrent();
+    let canvasId: string | null;
+    try {
+      canvasId = await api.getActiveTaskCanvasId(updated.rootPath);
+    } catch (caught) {
+      if (!readIsCurrent()) continue;
+      if (stillShowsOriginal())
+        reportError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
+    if (!readIsCurrent()) continue;
+    if (!stillShowsOriginal()) return;
+    await load({ ...updated, activeCanvasId: canvasId }, canvasId);
+    return;
+  }
+}
 
 type RenameActionsOptions = {
   captureErrorClear: CaptureDesktopErrorClear;
