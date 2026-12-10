@@ -17,7 +17,11 @@ import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
-import { matchesProjectIdentity, recoverManagedProjectSelection } from "./useDesktopRenameActions";
+import {
+  matchesProjectIdentity,
+  recoverManagedProjectSelection,
+  resolveManagedRenameRecovery
+} from "./useDesktopRenameActions";
 import {
   useDesktopProjectSnapshot,
   type DesktopSelectionReceipt
@@ -182,16 +186,13 @@ export function useDesktopProject({
       const recovery = pendingManagedRenameRecovery.current;
       if (!recovery?.isCurrent() || !matchesProjectIdentity(project, recovery.original))
         return null;
-      const target = catalog.find((item) => matchesProjectIdentity(item, recovery.target));
-      if (!target) return { project: null };
-      return {
-        project: target,
-        accept: () => {
-          if (!recovery.isCurrent()) return false;
-          migratePinnedProject(project.projectId, target.projectId);
-          return true;
-        }
-      };
+      return resolveManagedRenameRecovery(
+        catalog,
+        recovery.original,
+        recovery.target,
+        recovery.isCurrent,
+        migratePinnedProject
+      );
     },
     [migratePinnedProject]
   );
@@ -221,12 +222,28 @@ export function useDesktopProject({
         if (reconcile) {
           while (isRenameCurrent()) {
             const catalogReadAtConfirmation = catalogReadPublication.current;
+            const catalogVersionAtConfirmation = catalogPublication.current;
             const isConfirmationCurrent = () =>
               isRenameCurrent() && catalogReadPublication.current === catalogReadAtConfirmation;
             try {
-              const current = (await api.listProjects()).find(matchesUpdated);
+              const catalog = await api.listProjects();
               if (isConfirmationCurrent()) {
-                if (!current) return;
+                const current = catalog.find(matchesUpdated);
+                if (!current) {
+                  if (!changedIdentity || project.kind !== "managed") return;
+                  if (catalogPublication.current !== catalogVersionAtConfirmation) continue;
+                  const version = ++catalogPublication.current;
+                  publishProjectCatalog(catalog);
+                  const readVersion = catalogReadPublication.current;
+                  return {
+                    targetMissing: true as const,
+                    project: catalog.find(matchesProject) ?? null,
+                    isCurrent: () =>
+                      isRenameCurrent() &&
+                      catalogPublication.current === version &&
+                      catalogReadPublication.current === readVersion
+                  };
+                }
                 confirmed = current;
                 break;
               }
@@ -277,11 +294,11 @@ export function useDesktopProject({
         } else {
           migratePinnedProject(project.projectId, confirmed.projectId);
         }
-        return { project: confirmed, isCurrent: isRenameCurrent };
+        return { targetMissing: false as const, project: confirmed, isCurrent: isRenameCurrent };
       };
       return { publish, finish: () => pending.delete(matchesProject) };
     },
-    [captureProjectSelection, getSelectedProject, migratePinnedProject]
+    [captureProjectSelection, getSelectedProject, migratePinnedProject, publishProjectCatalog]
   );
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
@@ -301,6 +318,17 @@ export function useDesktopProject({
     },
     [clearProjectState, currentCanvasRef, selectCanvas]
   );
+
+  const clearProjectSelection = useCallback(() => {
+    selectCanvas(null, null);
+    clearProjectState();
+    setSelectedProjectState(null);
+    setSelectedCanvasIdState(null);
+    setExpandedProjectId(null);
+    selectionLoading.current = null;
+    setProjectLoading(false);
+    setProjectRefreshing(false);
+  }, [clearProjectState, selectCanvas]);
 
   const beginProjectSelection = useCallback(
     (
@@ -367,15 +395,10 @@ export function useDesktopProject({
     catalogSession.current = new Map();
     pendingManagedRenames.current.clear();
     pendingManagedRenameRecovery.current = null;
-    selectCanvas(null, null);
     setProjects([]);
-    setSelectedProjectState(null);
-    setSelectedCanvasIdState(null);
-    setExpandedProjectId(null);
-    clearProjectState();
+    clearProjectSelection();
     setProjectLoading(Boolean(bridge));
-    setProjectRefreshing(false);
-  }, [clearProjectState, planweaveHome, selectCanvas]);
+  }, [clearProjectSelection, planweaveHome]);
 
   const {
     promptReadPending,
@@ -404,7 +427,7 @@ export function useDesktopProject({
     beginSnapshotRequest,
     autoSelectInitialProject,
     applyDesktopProjectSnapshot,
-    clearProjectState,
+    clearProjectSelection,
     currentCanvasRef,
     getRenameRecovery,
     getPendingCanvasWrites,
@@ -433,7 +456,7 @@ export function useDesktopProject({
   const recoverRenamedProjectSelection = useCallback(
     (
       original: DesktopProjectSummary,
-      updated: DesktopProjectSummary,
+      updated: DesktopProjectSummary | null,
       isRenameCurrent: () => boolean,
       reportError: (message: string) => void
     ) =>
@@ -445,7 +468,9 @@ export function useDesktopProject({
         getPendingProjectOpen,
         captureProjectNavigation,
         captureProjectSelection,
+        clearSelection: clearProjectSelection,
         load: (project, canvasId) => {
+          if (project.rootPath === original.rootPath) clearProjectState();
           const activation = beginProjectSelection(project, canvasId, true, true);
           return loadProject(project, canvasId, activation, { reportError });
         },
@@ -455,6 +480,8 @@ export function useDesktopProject({
       beginProjectSelection,
       captureProjectNavigation,
       captureProjectSelection,
+      clearProjectSelection,
+      clearProjectState,
       getPendingProjectOpen,
       getSelectedProject,
       loadProject

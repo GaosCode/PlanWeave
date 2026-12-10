@@ -446,10 +446,16 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
   });
 
   it.each([
-    "original",
-    "third",
-    "local"
-  ] as const)("keeps the authoritative managed identity when a rename receipt arrives after a catalog refresh to %s", async (destination) => {
+    { destination: "original", navigation: "success" },
+    { destination: "third", navigation: "success" },
+    { destination: "original", navigation: "failure" },
+    { destination: "third", navigation: "failure" },
+    { destination: "original", navigation: "failure after another refresh" },
+    { destination: "local", navigation: "success" }
+  ] as const)("keeps the authoritative managed identity when a rename receipt arrives after a catalog refresh to $destination and B navigation $navigation", async ({
+    destination,
+    navigation
+  }) => {
     const managed = { ...initialProject, kind: "managed" as const, sourceRoot: null };
     const intermediate = {
       ...managed,
@@ -472,18 +478,20 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
             };
     const write = deferred<void>();
     const receipt = deferred<void>();
+    const navigationResult = deferred<void>();
+    const waitsForNewerCatalog = navigation === "failure after another refresh";
     const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
     const updatedThird = { ...thirdProject, name: "Third project after refresh" };
+    const readError = "Cannot read B's active task canvas: invalid JSON";
     const titles = new Map([
       [managed.rootPath, "Original managed task"],
       [intermediate.rootPath, "Intermediate managed task"],
-      [finalProject.rootPath, "Final managed task"],
       [secondProject.rootPath, "B task"]
     ]);
     let currentManaged = managed;
     let otherProject = thirdProject;
     const api = createDesktopBridgeMock({
-      listProjects: vi.fn(async () => [currentManaged, secondProject, otherProject]),
+      listProjects: vi.fn(async () => [otherProject, currentManaged, secondProject]),
       renameProject: vi.fn(async () => {
         if (destination === "local") await write.promise;
         currentManaged = intermediate;
@@ -491,6 +499,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
         return intermediate;
       }),
       getActiveTaskCanvasId: vi.fn(async (root) => {
+        if (root === secondProject.rootPath && navigation !== "success") {
+          if (waitsForNewerCatalog) await navigationResult.promise;
+          throw new Error(readError);
+        }
         const project = [currentManaged, secondProject, otherProject].find(
           (item) => item.rootPath === root
         );
@@ -520,7 +532,11 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       />
     );
     const output = screen.getByTestId("rename-project-state");
-    await waitFor(() => expect(output).toHaveTextContent(`"selected":"${managed.projectId}"`));
+    await waitFor(() => expect(output).toHaveTextContent('"task":"Original managed task"'));
+    expect(output).toHaveTextContent(`"selected":"${managed.projectId}"`);
+    const originalWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    const originalRuntimeWatch = vi.mocked(api.watchRuntimeState).mock.lastCall?.[0];
+    expect(originalWatch).toMatchObject({ projectRoot: managed.rootPath });
     const input = await openRename("project");
     await userEvent.clear(input);
     await userEvent.type(input, `${intermediate.name}{Enter}`);
@@ -528,60 +544,118 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     expect(currentManaged).toEqual(destination === "local" ? managed : intermediate);
 
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
-    await waitFor(() => expect(output).toHaveTextContent('"task":"B task"'));
-    const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
-    expect(bravoWatch).toMatchObject({ projectRoot: secondProject.rootPath });
+    if (navigation === "success") {
+      await waitFor(() => expect(output).toHaveTextContent('"task":"B task"'));
+    } else if (!waitsForNewerCatalog) {
+      expect(await screen.findByRole("alert")).toHaveTextContent(readError);
+      expect(output).toHaveTextContent('"task":"Original managed task"');
+    }
+    const watchBeforeRefresh = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(watchBeforeRefresh).toMatchObject({
+      projectRoot: navigation === "success" ? secondProject.rootPath : managed.rootPath
+    });
 
-    if (destination !== "local") currentManaged = finalProject;
+    if (waitsForNewerCatalog) {
+      currentManaged = {
+        ...intermediate,
+        name: "Managed before the original name was restored",
+        projectId: "managed-followup",
+        rootPath: "/tmp/sidebar-rename-test/projects/managed-followup",
+        workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-followup"
+      };
+    } else if (destination !== "local") {
+      currentManaged = finalProject;
+    }
+    titles.set(finalProject.rootPath, "Final managed task");
     otherProject = updatedThird;
     await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
     expect(await screen.findByRole("button", { name: updatedThird.name })).toBeVisible();
-    expect(screen.getByRole("button", { name: currentManaged.name })).toBeVisible();
+    if (currentManaged !== managed || navigation === "success")
+      expect(screen.getByRole("button", { name: currentManaged.name })).toBeVisible();
 
     await act(async () => write.resolve());
+    const readsBeforeConfirmation = vi.mocked(api.listProjects).mock.calls.length;
     await act(async () => receipt.resolve());
-    expect(screen.getAllByRole("button", { name: finalProject.name })).toHaveLength(1);
+    if (waitsForNewerCatalog) {
+      expect(api.listProjects).toHaveBeenCalledTimes(readsBeforeConfirmation + 1);
+      expect(output).toHaveTextContent('"task":"Original managed task"');
+      expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(originalWatch);
+      currentManaged = finalProject;
+      otherProject = { ...updatedThird, name: "Third project after the newer refresh" };
+      await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+      expect(await screen.findByRole("button", { name: otherProject.name })).toBeVisible();
+      await act(async () => navigationResult.resolve());
+      expect(await screen.findByRole("alert")).toHaveTextContent(readError);
+    }
+    if (waitsForNewerCatalog)
+      expect(screen.getByRole("textbox", { name: "Project name" })).toHaveValue(finalProject.name);
+    else expect(screen.getAllByRole("button", { name: finalProject.name })).toHaveLength(1);
     if (destination !== "local")
       expect(screen.queryByRole("button", { name: intermediate.name })).not.toBeInTheDocument();
     if (destination !== "original")
       expect(screen.queryByRole("button", { name: managed.name })).not.toBeInTheDocument();
     const pinnedId = destination === "local" ? intermediate.projectId : managed.projectId;
     expect(output).toHaveTextContent(`"pinned":${JSON.stringify([pinnedId])}`);
-    expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
-    expect(output).toHaveTextContent('"task":"B task"');
-    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
-    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(bravoWatch);
-    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(bravoWatch);
+    expect(
+      vi
+        .mocked(api.getActiveTaskCanvasId)
+        .mock.calls.filter(([root]) => root === secondProject.rootPath)
+    ).toEqual([[secondProject.rootPath]]);
+    const publishFileEdit = async (selected: DesktopProjectSummary, title: string) => {
+      const watch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+      expect(watch).toMatchObject({
+        projectRoot: selected.rootPath,
+        workspaceRoot: selected.workspaceRoot,
+        canvasId: selected.activeCanvasId
+      });
+      expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watch);
+      if (!watch) throw new Error("Expected a current package watcher");
+      titles.set(selected.rootPath, title);
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            ...watch,
+            paths: ["package/manifest.json"],
+            triggeredAt: "2026-12-09T00:00:00Z"
+          });
+        }
+      });
+      await waitFor(() => expect(output).toHaveTextContent(`"task":"${title}"`));
+    };
+    if (navigation === "success") {
+      expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
+      expect(output).toHaveTextContent('"task":"B task"');
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeRefresh);
+      await publishFileEdit(secondProject, "B task after one file change");
+    } else if (destination === "third") {
+      expect(output).not.toHaveTextContent('"selected":');
+      expect(output).toHaveTextContent('"canvas":null');
+      expect(output).toHaveTextContent('"graph":null');
+      expect(output).toHaveTextContent('"task":null');
+      expect(output).toHaveTextContent('"loading":false');
+      expect(screen.getByRole("alert")).toHaveTextContent(readError);
+      expect(screen.getByRole("button", { name: finalProject.name })).not.toHaveAttribute(
+        "data-variant",
+        "secondary"
+      );
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(originalWatch);
+      expect(api.unwatchRuntimeState).toHaveBeenCalledWith(originalRuntimeWatch);
+    }
 
-    await userEvent.click(screen.getByRole("button", { name: finalProject.name }));
+    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(originalWatch);
+    expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
+      expect.objectContaining({ projectRoot: otherProject.rootPath })
+    );
+    if (navigation === "success" || destination === "third")
+      await userEvent.click(screen.getByRole("button", { name: finalProject.name }));
     await waitFor(() => expect(output).toHaveTextContent('"task":"Final managed task"'));
     expect(output).toHaveTextContent(`"selected":"${finalProject.projectId}"`);
     expect(output).toHaveTextContent(`"canvas":"${finalProject.activeCanvasId}"`);
     expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(finalProject.rootPath);
-    const finalWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
-    expect(finalWatch).toMatchObject({
-      projectRoot: finalProject.rootPath,
-      workspaceRoot: finalProject.workspaceRoot,
-      canvasId: finalProject.activeCanvasId
-    });
-    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(bravoWatch);
-
-    if (!finalWatch) throw new Error("Expected a current package watcher");
-    titles.set(finalProject.rootPath, "Final task after one file change");
-    act(() => {
-      for (const listener of listeners) {
-        listener({
-          ...finalWatch,
-          paths: ["package/manifest.json"],
-          triggeredAt: "2026-12-09T00:00:00Z"
-        });
-      }
-    });
-    await waitFor(() =>
-      expect(output).toHaveTextContent('"task":"Final task after one file change"')
-    );
+    await publishFileEdit(finalProject, "Final task after one file change");
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    if (waitsForNewerCatalog) expect(screen.getByRole("alert")).toHaveTextContent(readError);
+    else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it.each([

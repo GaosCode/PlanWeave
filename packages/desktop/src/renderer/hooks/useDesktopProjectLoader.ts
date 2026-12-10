@@ -66,12 +66,12 @@ type UseDesktopProjectLoaderArgs = {
   applyDesktopProjectSnapshot: ReturnType<
     typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
   >["applyDesktopProjectSnapshot"];
-  clearProjectState: () => void;
+  clearProjectSelection: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
   getRenameRecovery: (
     project: DesktopProjectSummary,
     catalog: DesktopProjectSummary[]
-  ) => { project: null } | { project: DesktopProjectSummary; accept: () => boolean } | null;
+  ) => { project: DesktopProjectSummary | null; accept?: () => boolean } | null;
   getPendingCanvasWrites: (workspaceRoot: string) => readonly PendingCanvasWrite[];
   getPendingProjectOpen: () => Promise<void> | undefined;
   initialProjectPath: string;
@@ -135,7 +135,7 @@ export function useDesktopProjectLoader({
   beginSnapshotRequest,
   autoSelectInitialProject,
   applyDesktopProjectSnapshot,
-  clearProjectState,
+  clearProjectSelection,
   currentCanvasRef,
   getPendingCanvasWrites,
   getPendingProjectOpen,
@@ -797,13 +797,18 @@ export function useDesktopProjectLoader({
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
         const recovery =
-          refreshOptions === undefined &&
-          !currentProject &&
-          selectedProject?.rootPath === projectRoot
+          refreshOptions === undefined && selectedProject?.rootPath === projectRoot
             ? getRenameRecovery(selectedProject, nextProjects)
             : null;
-        if (recovery && !recovery.project) {
-          publishProjectCatalog(nextProjects);
+        const pendingOpen = recovery?.accept ? getPendingProjectOpen() : undefined;
+        if (pendingOpen) {
+          await pendingOpen;
+          if (!isCatalogCurrent()) return retryProjectCatalog;
+          if (!isCurrent()) return false;
+        }
+        if (recovery && !recovery.project && (!currentProject || recovery.accept)) {
+          if (!describesSelection) publishProjectCatalog(nextProjects);
+          if (mayAdoptSelection() && recovery.accept?.()) clearProjectSelection();
           return true;
         }
         if (
@@ -811,6 +816,7 @@ export function useDesktopProjectLoader({
           currentProject &&
           hasCurrentCanvas &&
           !reloadsRenamedProject &&
+          !recovery?.accept &&
           (hasGraph || isSelectionLoading())
         ) {
           setSelectedProject(currentProject);
@@ -823,14 +829,8 @@ export function useDesktopProjectLoader({
           return true;
         }
         if (!mayAdoptSelection()) return false;
-        const projectToRead = currentProject ?? recovery?.project;
+        const projectToRead = recovery?.project ?? currentProject;
         if (projectToRead) {
-          const pendingOpen = recovery ? getPendingProjectOpen() : undefined;
-          if (pendingOpen) {
-            await pendingOpen;
-            if (!isCatalogCurrent()) return retryProjectCatalog;
-            if (!mayAdoptSelection()) return false;
-          }
           const writes = getPendingCanvasWrites(projectToRead.workspaceRoot);
           if (writes.length > 0) {
             await Promise.allSettled(writes.map((write) => write.result));
@@ -845,7 +845,7 @@ export function useDesktopProjectLoader({
             throw caught;
           }
           if (!isCatalogCurrent()) return retryProjectCatalog;
-          if (recovery && (!mayAdoptSelection() || !recovery.accept())) return false;
+          if (recovery?.accept && (!mayAdoptSelection() || !recovery.accept())) return false;
           return await loadRefreshedProject({ ...projectToRead, activeCanvasId }, activeCanvasId);
         }
         const nextProject = nextProjects[0];
@@ -853,10 +853,7 @@ export function useDesktopProjectLoader({
           return await loadRefreshedProject(nextProject);
         }
         if (!describesSelection) publishProjectCatalog(nextProjects);
-        setSelectedProject(null);
-        setSelectedCanvasId(null);
-        setExpandedProjectId(null);
-        clearProjectState();
+        clearProjectSelection();
         clearError?.();
         return true;
       };
@@ -877,7 +874,7 @@ export function useDesktopProjectLoader({
       captureErrorClear,
       captureProjectNavigation,
       captureProjectSelection,
-      clearProjectState,
+      clearProjectSelection,
       currentCanvasRef,
       getPendingCanvasWrites,
       getPendingProjectOpen,
@@ -890,7 +887,6 @@ export function useDesktopProjectLoader({
       setExpandedProjectId,
       setProjectRefreshing,
       publishProjectCatalog,
-      setSelectedCanvasId,
       setSelectedProject
     ]
   );
@@ -935,22 +931,16 @@ export function useDesktopProjectLoader({
           await loadProject(nextProject);
           return;
         }
-        setSelectedProject(null);
-        setSelectedCanvasId(null);
-        setExpandedProjectId(null);
-        clearProjectState();
+        clearProjectSelection();
       });
     },
     [
       captureProjectSelection,
-      clearProjectState,
+      clearProjectSelection,
       loadProject,
       readProjectCatalog,
       selectedProject?.projectId,
-      setExpandedProjectId,
-      publishProjectCatalog,
-      setSelectedCanvasId,
-      setSelectedProject
+      publishProjectCatalog
     ]
   );
 

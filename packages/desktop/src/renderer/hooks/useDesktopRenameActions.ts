@@ -20,6 +20,25 @@ export function matchesProjectIdentity(left: DesktopProjectSummary, right: Deskt
   );
 }
 
+export function resolveManagedRenameRecovery(
+  catalog: DesktopProjectSummary[],
+  original: DesktopProjectSummary,
+  target: DesktopProjectSummary,
+  isCurrent: () => boolean,
+  migratePinnedProject: (originalId: string, targetId: string) => void
+) {
+  const confirmedTarget = catalog.find((item) => matchesProjectIdentity(item, target));
+  return {
+    project:
+      confirmedTarget ?? catalog.find((item) => matchesProjectIdentity(item, original)) ?? null,
+    accept: () => {
+      if (!isCurrent()) return false;
+      if (confirmedTarget) migratePinnedProject(original.projectId, confirmedTarget.projectId);
+      return true;
+    }
+  };
+}
+
 export async function recoverManagedProjectSelection({
   original,
   updated,
@@ -28,21 +47,23 @@ export async function recoverManagedProjectSelection({
   getPendingProjectOpen,
   captureProjectNavigation,
   captureProjectSelection,
+  clearSelection,
   load,
   reportError
 }: {
   original: DesktopProjectSummary;
-  updated: DesktopProjectSummary;
+  updated: DesktopProjectSummary | null;
   isRenameCurrent: () => boolean;
   getSelectedProject: () => DesktopProjectSummary | null;
   getPendingProjectOpen: () => Promise<void> | undefined;
   captureProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: () => DesktopSelectionReceipt;
+  clearSelection: () => void;
   load: (project: DesktopProjectSummary, canvasId: string | null) => Promise<void>;
   reportError: (message: string) => void;
 }) {
   const api = bridge;
-  if (!api || original.kind !== "managed" || original.rootPath === updated.rootPath) return;
+  if (!api || original.kind !== "managed") return;
   const stillShowsOriginal = () => {
     const current = getSelectedProject();
     return isRenameCurrent() && current !== null && matchesProjectIdentity(current, original);
@@ -52,6 +73,10 @@ export async function recoverManagedProjectSelection({
     if (pending) {
       await pending;
       continue;
+    }
+    if (!updated) {
+      clearSelection();
+      return;
     }
     const navigation = captureProjectNavigation();
     const selection = captureProjectSelection();
@@ -142,7 +167,18 @@ export function useDesktopRenameActions({
         const rename = captureProjectRenamePublication(project);
         try {
           const updated = await api.renameProject(project.projectId, name.trim());
-          const publication = await rename.publish(updated);
+          let publication = await rename.publish(updated);
+          while (publication?.targetMissing) {
+            const missing = publication;
+            await recoverRenamedProjectSelection(
+              project,
+              missing.project,
+              () => selection.isCurrent() && missing.isCurrent(),
+              updateError
+            );
+            if (missing.isCurrent() || !selection.isCurrent()) return;
+            publication = await rename.publish(updated);
+          }
           if (!publication?.isCurrent()) return;
           let refreshAccepted = false;
           if (saveRequest.isCurrent()) {
@@ -155,7 +191,7 @@ export function useDesktopRenameActions({
               updateError
             });
           }
-          if (!refreshAccepted)
+          if (!refreshAccepted && publication.project.rootPath !== project.rootPath)
             await recoverRenamedProjectSelection(
               project,
               publication.project,
