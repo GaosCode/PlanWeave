@@ -202,6 +202,7 @@ export function ProjectWorkspaceProvider({
     selectedProject,
     setLayout,
     statistics,
+    setProjectPinned,
     todoGroups,
     updateProjectPrompt,
     updateProjectPromptPolicy
@@ -258,19 +259,6 @@ export function ProjectWorkspaceProvider({
   const orderedProjects = useMemo(
     () => orderProjectsByPinnedIds(projects, settings.pinnedProjectIds),
     [projects, settings.pinnedProjectIds]
-  );
-  const handleTogglePinnedProject = useCallback(
-    (projectId: string) => {
-      updateSettings((current) => {
-        const currentPinnedProjectIds = new Set(current.pinnedProjectIds);
-        return {
-          pinnedProjectIds: currentPinnedProjectIds.has(projectId)
-            ? current.pinnedProjectIds.filter((pinnedProjectId) => pinnedProjectId !== projectId)
-            : [...current.pinnedProjectIds, projectId]
-        };
-      });
-    },
-    [updateSettings]
   );
 
   const {
@@ -1167,7 +1155,7 @@ export function ProjectWorkspaceProvider({
       handleTaskPanelSelect,
       loadProject: openLocalProject,
       notificationItems: notificationController.notificationItems,
-      onTogglePinnedProject: handleTogglePinnedProject,
+      onTogglePinnedProject: setProjectPinned,
       pinnedProjectIds,
       projectRefreshing,
       projects: orderedProjects,
@@ -1204,7 +1192,7 @@ export function ProjectWorkspaceProvider({
       handleRevealTaskCanvas,
       handleRevealTaskNode,
       handleTaskPanelSelect,
-      handleTogglePinnedProject,
+      setProjectPinned,
       handleUnlinkSourceRoot,
       notificationController.notificationItems,
       openLocalProject,

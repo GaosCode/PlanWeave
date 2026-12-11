@@ -150,7 +150,8 @@ export function useDesktopProject({
     publishProjectCatalog,
     getRenameRecovery,
     captureProjectRenamePublication,
-    resetRenamePublication
+    resetRenamePublication,
+    setProjectPinned
   } = useDesktopProjectRenamePublication({
     setProjects,
     setSelectedProjectState,
@@ -406,6 +407,7 @@ export function useDesktopProject({
     beginProjectOpen,
     captureProjectNavigation,
     captureProjectRenamePublication,
+    setProjectPinned,
     beginProjectSelection,
     captureProjectSelection,
     beginProjectRequest,

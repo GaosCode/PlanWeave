@@ -17,10 +17,16 @@ import type {
 function matchesProjectIdentity(left: DesktopProjectSummary, right: DesktopProjectSummary) {
   return (
     left.projectId === right.projectId &&
+    left.kind === right.kind &&
     left.rootPath === right.rootPath &&
     left.workspaceRoot === right.workspaceRoot &&
     left.createdAt === right.createdAt
   );
+}
+
+function projectIdentityKey(project: DesktopProjectSummary): string {
+  const { projectId, kind, rootPath, workspaceRoot, createdAt } = project;
+  return JSON.stringify([projectId, kind, rootPath, workspaceRoot, createdAt]);
 }
 
 type PublishedProjectCatalog = { projects: DesktopProjectSummary[] };
@@ -28,34 +34,41 @@ type PublishedProjectCatalog = { projects: DesktopProjectSummary[] };
 type ProjectRenameRequest = {
   original: DesktopProjectSummary;
   sequence: number;
+  priorPinSourceSequence?: number;
 };
 type ProjectRenameReceipt = ProjectRenameRequest & {
   name: string;
   pinTarget: DesktopProjectSummary | null;
   pinMigrationPending: boolean;
 };
+type ProjectPinAction = { project: DesktopProjectSummary; sequence: number; pinned: boolean };
 
 function takeConfirmedPinTarget(
   session: Map<string, ProjectRenameReceipt>,
   pending: Set<ProjectRenameRequest>,
   receipt: ProjectRenameReceipt,
-  catalog?: DesktopProjectSummary[]
+  catalog: DesktopProjectSummary[],
+  pinActions: Map<string, ProjectPinAction>
 ) {
   let target = receipt.pinTarget;
   if (!receipt.pinMigrationPending || !target || isDesktopHomeTransitionPending()) return;
   let sequence = receipt.sequence;
+  let latestPinAction: ProjectPinAction | undefined;
   while (true) {
-    const successor = session.get(target.projectId);
+    const action = pinActions.get(target.projectId);
     if (
-      !successor?.pinTarget ||
-      successor.sequence <= sequence ||
-      !matchesProjectIdentity(successor.original, target)
+      action &&
+      action.sequence > sequence &&
+      (!latestPinAction || action.sequence > latestPinAction.sequence) &&
+      matchesProjectIdentity(action.project, target)
     )
-      break;
+      latestPinAction = action;
+    const successor = session.get(projectIdentityKey(target));
+    if (!successor?.pinTarget || successor.sequence <= sequence) break;
     target = successor.pinTarget;
     sequence = successor.sequence;
   }
-  const lastTargetReceipt = session.get(target.projectId);
+  const lastTargetReceipt = session.get(projectIdentityKey(target));
   for (const request of pending) {
     if (
       request.sequence > sequence &&
@@ -64,41 +77,57 @@ function takeConfirmedPinTarget(
     )
       return;
   }
-  if (sequence !== receipt.sequence && !catalog) return;
   receipt.pinMigrationPending = false;
   if (
-    catalog &&
-    (catalog.some((item) => item.projectId === receipt.original.projectId) ||
-      !catalog.some((item) => matchesProjectIdentity(item, target)))
+    catalog.some((item) => matchesProjectIdentity(item, receipt.original)) ||
+    !catalog.some((item) => matchesProjectIdentity(item, target))
   )
     return;
-  return target.projectId;
+  return { projectId: target.projectId, pinned: latestPinAction?.pinned !== false };
 }
 
-function migratePinnedProjects(
-  updateSettings: (update: DesktopSettingsUpdate) => void,
-  migrations: Map<string, string>
-) {
-  if (migrations.size === 0) return;
-  updateSettings(({ pinnedProjectIds }) =>
-    pinnedProjectIds.some((id) => migrations.has(id))
-      ? { pinnedProjectIds: [...new Set(pinnedProjectIds.map((id) => migrations.get(id) ?? id))] }
-      : {}
-  );
+function ownsPin(receipt: ProjectRenameReceipt, action: ProjectPinAction | undefined): boolean {
+  if (!action) return receipt.priorPinSourceSequence === undefined;
+  const matchesAction = matchesProjectIdentity(action.project, receipt.original);
+  const prior = receipt.priorPinSourceSequence;
+  if (prior !== undefined) return matchesAction && action.sequence > prior;
+  return action.sequence <= receipt.sequence || matchesAction;
 }
 
 function reconcilePinnedProjects(
   session: Map<string, ProjectRenameReceipt>,
   pending: Set<ProjectRenameRequest>,
   catalog: DesktopProjectSummary[],
+  pinActions: Map<string, ProjectPinAction>,
+  isCurrent: () => boolean,
   updateSettings: (update: DesktopSettingsUpdate) => void
 ) {
-  const migrations = new Map<string, string>();
-  for (const [originalId, receipt] of session) {
-    const targetId = takeConfirmedPinTarget(session, pending, receipt, catalog);
-    if (targetId) migrations.set(originalId, targetId);
+  const migrations = new Map<
+    string,
+    Array<{ receipt: ProjectRenameReceipt; target: { projectId: string; pinned: boolean } }>
+  >();
+  for (const receipt of session.values()) {
+    const target = takeConfirmedPinTarget(session, pending, receipt, catalog, pinActions);
+    if (!target) continue;
+    const { projectId } = receipt.original;
+    const candidates = migrations.get(projectId) ?? [];
+    candidates.push({ receipt, target });
+    migrations.set(projectId, candidates);
   }
-  migratePinnedProjects(updateSettings, migrations);
+  if (migrations.size === 0) return;
+  updateSettings(({ pinnedProjectIds }) => {
+    if (!isCurrent() || isDesktopHomeTransitionPending()) return {};
+    const nextPinnedProjectIds = pinnedProjectIds.flatMap((id) => {
+      const action = pinActions.get(id);
+      const migration = migrations.get(id)?.find(({ receipt }) => ownsPin(receipt, action));
+      if (!migration) return [id];
+      return migration.target.pinned ? [migration.target.projectId] : [];
+    });
+    return nextPinnedProjectIds.length !== pinnedProjectIds.length ||
+      nextPinnedProjectIds.some((id, index) => id !== pinnedProjectIds[index])
+      ? { pinnedProjectIds: [...new Set(nextPinnedProjectIds)] }
+      : {};
+  });
 }
 
 type PendingManagedRenameRecovery = {
@@ -132,23 +161,62 @@ export function useDesktopProjectRenamePublication({
   const pendingManagedRenameRecovery = useRef<PendingManagedRenameRecovery | null>(null);
   const catalogPublication = useRef(0);
   const catalogReadPublication = useRef<PublishedProjectCatalog>({ projects: [] });
+  const explicitPinActions = useRef(new Map<string, ProjectPinAction>());
+  const actionSequence = useRef(0);
+  const setProjectPinned = useCallback(
+    (project: DesktopProjectSummary, pinned: boolean) => {
+      const session = catalogSession.current;
+      if (!session || isDesktopHomeTransitionPending()) return;
+      const { projectId } = project;
+      explicitPinActions.current.set(projectId, {
+        project,
+        sequence: ++actionSequence.current,
+        pinned
+      });
+      updateSettings(({ pinnedProjectIds }) => {
+        if (catalogSession.current !== session || isDesktopHomeTransitionPending()) return {};
+        if (pinnedProjectIds.includes(projectId) === pinned) return {};
+        return {
+          pinnedProjectIds: pinned
+            ? [...pinnedProjectIds, projectId]
+            : pinnedProjectIds.filter((id) => id !== projectId)
+        };
+      });
+    },
+    [updateSettings]
+  );
+  const reconcileConfirmedPins = useCallback(
+    (catalog: PublishedProjectCatalog, projects = catalog.projects) => {
+      const session = catalogSession.current;
+      if (!session) return;
+      reconcilePinnedProjects(
+        session,
+        pendingManagedRenames.current,
+        projects,
+        explicitPinActions.current,
+        () => catalogSession.current === session && catalogReadPublication.current === catalog,
+        updateSettings
+      );
+    },
+    [updateSettings]
+  );
   const publishProjectCatalog = useCallback(
     (items: DesktopProjectSummary[]) => {
-      catalogReadPublication.current = { projects: items };
+      const catalog = { projects: items };
+      catalogReadPublication.current = catalog;
       setProjects(items);
-      const session = catalogSession.current;
-      if (session)
-        reconcilePinnedProjects(session, pendingManagedRenames.current, items, updateSettings);
+      reconcileConfirmedPins(catalog);
     },
-    [setProjects, updateSettings]
+    [reconcileConfirmedPins, setProjects]
   );
-  const renameSequence = useRef(0);
   useLayoutEffect(() => {
     const pending = pendingManagedRenames.current;
+    const pinActions = explicitPinActions.current;
     catalogSession.current = new Map();
     return () => {
       catalogSession.current = null;
       pending.clear();
+      pinActions.clear();
       pendingManagedRenameRecovery.current = null;
     };
   }, []);
@@ -181,16 +249,29 @@ export function useDesktopProjectRenamePublication({
   const captureProjectRenamePublication = useCallback(
     (project: DesktopProjectSummary) => {
       const session = catalogSession.current;
-      const sequence = ++renameSequence.current;
+      const sequence = ++actionSequence.current;
+      const identity = projectIdentityKey(project);
       const catalogReadAtStart = catalogReadPublication.current;
       const matchesProject = (item: DesktopProjectSummary) => matchesProjectIdentity(item, project);
       const pending = pendingManagedRenames.current;
-      const request = { original: project, sequence };
+      let priorPinSourceSequence: number | undefined;
+      if (project.kind === "managed" && session) {
+        const unconfirmed = Array.from(session.values()).filter((item) => item.pinMigrationPending);
+        for (const earlier of [...pending, ...unconfirmed]) {
+          if (earlier.original.projectId !== project.projectId || matchesProject(earlier.original))
+            continue;
+          priorPinSourceSequence = Math.min(
+            priorPinSourceSequence ?? earlier.sequence,
+            earlier.sequence
+          );
+        }
+      }
+      const request = { original: project, sequence, priorPinSourceSequence };
       if (project.kind === "managed" && session !== null) pending.add(request);
-      const publish = async (updated: DesktopProjectSummary) => {
+      const publish = async (updated: DesktopProjectSummary, confirmManagedMove: boolean) => {
         const api = bridge;
         if (!api || session === null || catalogSession.current !== session) return;
-        const published = session.get(project.projectId);
+        const published = session.get(identity);
         if (published && published.sequence > sequence) return;
         const changedIdentity = updated.projectId !== project.projectId;
         const managedMove = changedIdentity && project.kind === "managed";
@@ -203,12 +284,14 @@ export function useDesktopProjectRenamePublication({
           pinMigrationPending:
             published?.sequence === sequence ? published.pinMigrationPending : managedMove
         };
-        session.set(project.projectId, receipt);
+        session.set(identity, receipt);
         catalogPublication.current += 1;
         const isRenameCurrent = () =>
-          catalogSession.current === session && session.get(project.projectId) === receipt;
+          catalogSession.current === session && session.get(identity) === receipt;
+        const catalogAtReceipt = catalogReadPublication.current;
         const reconcile =
-          catalogReadPublication.current !== catalogReadAtStart ||
+          catalogAtReceipt !== catalogReadAtStart ||
+          (managedMove && confirmManagedMove) ||
           (managedMove &&
             (Array.from(session.values()).some(
               (earlier) =>
@@ -300,17 +383,15 @@ export function useDesktopProjectRenamePublication({
               : current
           );
         } else if (confirmedCatalog) {
-          reconcilePinnedProjects(session, pending, confirmedCatalog, updateSettings);
-        } else {
-          const targetId = takeConfirmedPinTarget(session, pending, receipt);
-          if (targetId)
-            migratePinnedProjects(updateSettings, new Map([[project.projectId, targetId]]));
+          reconcileConfirmedPins(catalogReadPublication.current, confirmedCatalog);
         }
         return {
           targetMissing: false as const,
           project: confirmed,
           catalog: catalogReadPublication.current,
           deferSelectionRecovery,
+          needsCatalogConfirmation: () =>
+            managedMove && !reconcile && catalogReadPublication.current === catalogAtReceipt,
           isCurrent: isRenameCurrent
         };
       };
@@ -320,14 +401,15 @@ export function useDesktopProjectRenamePublication({
       captureProjectSelection,
       getSelectedProject,
       publishProjectCatalog,
+      reconcileConfirmedPins,
       setProjects,
-      setSelectedProjectState,
-      updateSettings
+      setSelectedProjectState
     ]
   );
   const resetRenamePublication = useCallback(() => {
     catalogSession.current = new Map();
     pendingManagedRenames.current.clear();
+    explicitPinActions.current.clear();
     pendingManagedRenameRecovery.current = null;
     catalogReadPublication.current = { projects: [] };
   }, []);
@@ -337,7 +419,8 @@ export function useDesktopProjectRenamePublication({
     publishProjectCatalog,
     getRenameRecovery,
     captureProjectRenamePublication,
-    resetRenamePublication
+    resetRenamePublication,
+    setProjectPinned
   };
 }
 
@@ -492,39 +575,47 @@ export function useDesktopRenameActions({
             rootPath,
             workspaceRoot
           });
-          let publication = await rename.publish(updated);
-          while (publication?.targetMissing) {
-            const missing = publication;
-            await recoverRenamedProjectSelection(
-              project,
-              {
-                ...missing,
-                isCurrent: () => selection.isCurrent() && missing.isCurrent()
-              },
-              updateError
-            );
-            if (missing.isCurrent() || !selection.isCurrent()) return;
-            publication = await rename.publish(updated);
-          }
-          if (!publication?.isCurrent()) return;
-          let refreshAccepted = false;
-          const relocated =
-            project.kind === "managed" && publication.project.rootPath !== project.rootPath;
-          if (saveRequest.isCurrent()) {
-            isSaveOwnerCurrent = () => refreshAccepted;
-            refreshAccepted = await refreshProjects({
-              afterProjectRename: true,
-              managedRenameRecovery: relocated
-                ? { target: publication.project, defer: publication.deferSelectionRecovery }
-                : undefined,
-              selectProjectId: publication.project.projectId,
-              isCurrent: publication.isCurrent,
-              throwOnErrors: true,
-              updateError
-            });
-          }
-          if (!refreshAccepted && relocated)
+          let confirmManagedMove = !saveRequest.isCurrent();
+          while (true) {
+            const publication = await rename.publish(updated, confirmManagedMove);
+            if (!publication) return;
+            if (publication.targetMissing) {
+              await recoverRenamedProjectSelection(
+                project,
+                {
+                  ...publication,
+                  isCurrent: () => selection.isCurrent() && publication.isCurrent()
+                },
+                updateError
+              );
+              if (publication.isCurrent() || !selection.isCurrent()) return;
+              continue;
+            }
+            if (!publication.isCurrent()) return;
+            let refreshAccepted = false;
+            const relocated =
+              project.kind === "managed" && publication.project.rootPath !== project.rootPath;
+            if (saveRequest.isCurrent()) {
+              isSaveOwnerCurrent = () => refreshAccepted;
+              refreshAccepted = await refreshProjects({
+                afterProjectRename: true,
+                managedRenameRecovery: relocated
+                  ? { target: publication.project, defer: publication.deferSelectionRecovery }
+                  : undefined,
+                selectProjectId: publication.project.projectId,
+                isCurrent: publication.isCurrent,
+                throwOnErrors: true,
+                updateError
+              });
+            }
+            if (refreshAccepted || !relocated) return;
+            if (publication.needsCatalogConfirmation()) {
+              confirmManagedMove = true;
+              continue;
+            }
             await recoverRenamedProjectSelection(project, publication, updateError);
+            return;
+          }
         } finally {
           rename.finish();
         }

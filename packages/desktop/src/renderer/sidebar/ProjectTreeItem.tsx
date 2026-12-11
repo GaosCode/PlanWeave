@@ -67,7 +67,7 @@ type ProjectTreeItemProps = {
   ) => void;
   onProjectSelect: (project: DesktopProjectSummary) => void;
   onProjectToggle: (project: DesktopProjectSummary, isSelectedProject: boolean) => void;
-  onTogglePinnedProject: (projectId: string) => void;
+  onTogglePinnedProject: (project: DesktopProjectSummary, pinned: boolean) => void;
   project: DesktopProjectSummary;
   renameTarget: DesktopProjectSummary | null;
   selectedCanvasId: string | null;
@@ -209,7 +209,7 @@ export function ProjectTreeItem({
             </ContextMenuTrigger>
             <ContextMenuContent className="w-56">
               <ContextMenuLabel>{project.name}</ContextMenuLabel>
-              <ContextMenuItem onSelect={() => onTogglePinnedProject(project.projectId)}>
+              <ContextMenuItem onSelect={() => onTogglePinnedProject(project, !isPinnedProject)}>
                 <PinIcon data-icon="inline-start" />
                 {isPinnedProject ? t("unpinProject") : t("pinProject")}
               </ContextMenuItem>

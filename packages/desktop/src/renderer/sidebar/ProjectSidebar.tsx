@@ -64,7 +64,7 @@ type ProjectSidebarProps = {
   notificationItems: NotificationItem[];
   onResizeStart?: (event: ReactPointerEvent) => void;
   onToggleSidebar: () => void;
-  onTogglePinnedProject: (projectId: string) => void;
+  onTogglePinnedProject: (project: DesktopProjectSummary, pinned: boolean) => void;
   pinnedProjectIds: Set<string>;
   projectRefreshing: boolean;
   projects: DesktopProjectSummary[];

@@ -52,7 +52,7 @@ type ProjectTreeProps = {
   ) => void;
   onProjectSelect: (project: DesktopProjectSummary) => void;
   onProjectToggle: (project: DesktopProjectSummary, isSelectedProject: boolean) => void;
-  onTogglePinnedProject: (projectId: string) => void;
+  onTogglePinnedProject: (project: DesktopProjectSummary, pinned: boolean) => void;
   pinnedProjectIds: Set<string>;
   projectRefreshing: boolean;
   projects: DesktopProjectSummary[];
