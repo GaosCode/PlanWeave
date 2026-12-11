@@ -12,6 +12,7 @@ import { graph } from "./graphFixtures";
 import {
   initialProject,
   openRename,
+  projectRenameArguments,
   RenameSidebar,
   secondProject,
   thirdProject
@@ -89,7 +90,9 @@ async function renderManagedRename(bridgeState: RenameBridgeState) {
   const input = await openRename("project");
   await userEvent.clear(input);
   await userEvent.type(input, `${moved.name}{Enter}`);
-  expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, moved.name);
+  expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+    ...projectRenameArguments(managed, moved.name)
+  );
 
   const selectAlternateOnDisk = () => {
     catalog = [thirdProject, secondProject, { ...moved, activeCanvasId: alternateCanvas }];

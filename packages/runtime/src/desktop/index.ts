@@ -74,6 +74,7 @@ export {
   desktopPromptSaveOptionsSchema,
   desktopTaskTitleSaveOptionsSchema
 } from "./types/desktopBridgeInputSchemas.js";
+export { desktopProjectRenameRequestSchema } from "./types/desktopProjectRenameInputSchema.js";
 export type {
   DesktopCanvasReferenceInput,
   DesktopProjectDoctorRepairConfirmationInput,

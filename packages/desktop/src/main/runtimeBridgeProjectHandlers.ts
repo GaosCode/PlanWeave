@@ -2,6 +2,7 @@ import {
   checkDesktopProjectDoctor,
   createProjectFromTaskCanvas,
   createTaskCanvas,
+  desktopProjectRenameRequestSchema,
   duplicateTaskCanvas,
   getActiveTaskCanvasId,
   getCanvasGraphViewModel,
@@ -46,7 +47,10 @@ export const runtimeBridgeProjectHandlers = {
   openProject: (_event, input) => openProject(input),
   initOrOpenProject: (_event, rootPath) => initOrOpenProject(rootPath),
   removeProject: (_event, projectId) => removeProject(projectId),
-  renameProject: (_event, projectId, name) => renameProject(projectId, name),
+  renameProject: async (_event, projectId, name, expectedIdentity) => {
+    const request = desktopProjectRenameRequestSchema.parse({ projectId, name, expectedIdentity });
+    return renameProject(request.projectId, request.name, request.expectedIdentity);
+  },
   linkProjectSourceRoot: (_event, projectId, sourceRoot) =>
     linkProjectSourceRoot(projectId, sourceRoot),
   unlinkProjectSourceRoot: (_event, projectId) => unlinkProjectSourceRoot(projectId),

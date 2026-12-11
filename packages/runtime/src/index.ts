@@ -970,6 +970,7 @@ export {
   desktopProjectDoctorRepairConfirmationSchema,
   desktopRegisteredProjectIdSchema,
   desktopProjectReferenceSchema,
+  desktopProjectRenameRequestSchema,
   repairDesktopProjectDoctor,
   resolveDesktopProjectReference
 } from "./desktop/index.js";

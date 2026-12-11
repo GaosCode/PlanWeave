@@ -57,16 +57,16 @@ type ProjectTreeProps = {
   projectRefreshing: boolean;
   projects: DesktopProjectSummary[];
   remoteCanvases: CanvasAccessRecord[];
-  renamingProjectId: string | null;
+  renamingProject: DesktopProjectSummary | null;
   selectedWorkspaceCanvas: Pick<CanvasAccessRecord["registry"], "projectId" | "canvasId"> | null;
   workspaceCanvasReplica?: CollaborationCanvasBindingReplicaProjection | null;
   onRemoteCanvasSelect?: (canvas: CanvasAccessRecord) => void;
   selectedProject: DesktopProjectSummary | null;
   selectedCanvasId: string | null;
-  onRenameStart: () => void;
+  onRenameStart: (project?: DesktopProjectSummary) => void;
   renameScopeKey: string;
   selectedTaskPanelId: string | null;
-  setRenamingProjectId: Dispatch<SetStateAction<string | null>>;
+  setRenamingProject: Dispatch<SetStateAction<DesktopProjectSummary | null>>;
   t: ReturnType<typeof createTranslator>;
 };
 
@@ -104,7 +104,7 @@ export function ProjectTree({
   projectRefreshing,
   projects,
   remoteCanvases,
-  renamingProjectId,
+  renamingProject,
   selectedWorkspaceCanvas,
   workspaceCanvasReplica,
   onRemoteCanvasSelect,
@@ -113,7 +113,7 @@ export function ProjectTree({
   onRenameStart,
   renameScopeKey,
   selectedTaskPanelId,
-  setRenamingProjectId,
+  setRenamingProject,
   t
 }: ProjectTreeProps) {
   return (
@@ -196,12 +196,14 @@ export function ProjectTree({
                 onProjectToggle={onProjectToggle}
                 onTogglePinnedProject={onTogglePinnedProject}
                 project={project}
-                renamingProjectId={renamingProjectId}
+                renameTarget={
+                  renamingProject?.projectId === project.projectId ? renamingProject : null
+                }
                 selectedCanvasId={selectedCanvasId}
                 onRenameStart={onRenameStart}
                 renameScopeKey={renameScopeKey}
                 selectedTaskPanelId={selectedTaskPanelId}
-                setRenamingProjectId={setRenamingProjectId}
+                setRenamingProject={setRenamingProject}
                 t={t}
               />
             );

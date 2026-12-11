@@ -27,6 +27,7 @@ import type {
   DesktopTaskTitleSaveOptions,
   DesktopWatchRegistration
 } from "./desktopBridgeInputSchemas.js";
+import type { DesktopProjectRenameIdentity } from "./desktopProjectRenameInputSchema.js";
 import type { ProjectPromptPolicy } from "../../projectPromptPolicy.js";
 import type {
   DesktopBlockRunRecordSummary,
@@ -262,6 +263,7 @@ export type {
   DesktopProjectReference,
   DesktopWatchRegistration
 } from "./desktopBridgeInputSchemas.js";
+export type { DesktopProjectRenameIdentity } from "./desktopProjectRenameInputSchema.js";
 
 export type DesktopPromptSaveOptions = {
   baseGraphVersion?: string;
@@ -316,7 +318,11 @@ export type DesktopBridgeApi = {
   openProject(input: { projectId?: string; rootPath?: string }): Promise<DesktopProjectSummary>;
   initOrOpenProject(rootPath: string): Promise<DesktopProjectSummary>;
   removeProject(projectId: string): Promise<void>;
-  renameProject(projectId: string, name: string): Promise<DesktopProjectSummary>;
+  renameProject(
+    projectId: string,
+    name: string,
+    expectedIdentity: DesktopProjectRenameIdentity
+  ): Promise<DesktopProjectSummary>;
   linkProjectSourceRoot(projectId: string, sourceRoot: string): Promise<DesktopProjectSummary>;
   unlinkProjectSourceRoot(projectId: string): Promise<DesktopProjectSummary>;
   createTaskCanvas(

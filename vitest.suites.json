@@ -409,6 +409,7 @@
         "credentialStorageSettingsHandlers.test.ts",
         "deploymentActions.test.ts",
         "desktopCanvasSelectionPersistence.test.ts",
+        "desktopProjectRenameIdentity.test.ts",
         "desktopDevContract.test.ts",
         "desktopDiagnosticsLog.test.ts",
         "desktopImportRecoveryHook.test.tsx",

@@ -9,6 +9,7 @@ import { graph } from "./graphFixtures";
 import {
   initialProject,
   openRename,
+  projectRenameArguments,
   RenameSidebar,
   secondProject,
   thirdProject
@@ -139,7 +140,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const input = await openRename("project");
     await userEvent.clear(input);
     await userEvent.type(input, `${moved.name}{Enter}`);
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, moved.name);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(managed, moved.name)
+    );
     expect(catalog).toEqual([thirdProject, secondProject, moved]);
 
     const refreshButton = screen.getByRole("button", { name: "Refresh projects" });
@@ -363,7 +366,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const input = await openRename("project");
     await userEvent.clear(input);
     await userEvent.type(input, "Saved A{Enter}");
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(initialProject.projectId, "Saved A");
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(initialProject, "Saved A")
+    );
 
     if (order === "navigation before rename directory") {
       vi.mocked(api.listProjects).mockImplementationOnce(async () => {
@@ -540,7 +545,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const input = await openRename("project");
     await userEvent.clear(input);
     await userEvent.type(input, `${intermediate.name}{Enter}`);
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, intermediate.name);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(managed, intermediate.name)
+    );
     expect(currentManaged).toEqual(destination === "local" ? managed : intermediate);
 
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
@@ -699,7 +706,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     const input = await openRename("project");
     await userEvent.clear(input);
     await userEvent.type(input, `${localName}{Enter}`);
-    expect(renameProject).toHaveBeenCalledExactlyOnceWith(initialProject.projectId, localName);
+    expect(renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(initialProject, localName)
+    );
     expect(alpha.name).toBe(externalName === null ? initialProject.name : localName);
 
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
@@ -780,8 +789,8 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     await userEvent.clear(reopened);
     await userEvent.type(reopened, "Second saved name{Enter}");
     expect(renameProject.mock.calls).toEqual([
-      [initialProject.projectId, "First saved name"],
-      [initialProject.projectId, "Second saved name"]
+      projectRenameArguments(initialProject, "First saved name"),
+      projectRenameArguments(initialProject, "Second saved name")
     ]);
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
 

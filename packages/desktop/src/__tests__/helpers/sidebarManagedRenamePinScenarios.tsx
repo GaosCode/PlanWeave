@@ -8,6 +8,7 @@ import { graph } from "./graphFixtures";
 import {
   initialProject,
   openRename,
+  projectRenameArguments,
   RenameSidebar,
   secondProject,
   thirdProject
@@ -147,8 +148,8 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       );
     }
     if (scenario === "user unpins the original") await unpin(initial.name);
-    if (reusedMid)
-      catalog = [thirdProject, secondProject, { ...intermediate, createdAt: newCreation }];
+    const secondSource = reusedMid ? { ...intermediate, createdAt: newCreation } : intermediate;
+    if (reusedMid) catalog = [thirdProject, secondProject, secondSource];
     await refreshUntilListed(intermediate.name);
     if (scenario === "user unpins the intermediate") await unpin(intermediate.name);
     if (pinnedIntermediate) {
@@ -161,7 +162,9 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     const nextEditor = screen.getByRole("textbox", { name: "Project name" });
     await userEvent.clear(nextEditor);
     await userEvent.type(nextEditor, `${terminal.name}{Enter}`);
-    expect(api.renameProject).toHaveBeenLastCalledWith(intermediate.projectId, terminal.name);
+    expect(api.renameProject).toHaveBeenLastCalledWith(
+      ...projectRenameArguments(secondSource, terminal.name)
+    );
     await openBravo();
     const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
     if (scenario === "first receipt arrives while successor is pending") {
@@ -266,7 +269,9 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     const editor = await openRename("project");
     await userEvent.clear(editor);
     await userEvent.type(editor, `${moved.name}{Enter}`);
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(managed.projectId, moved.name);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(managed, moved.name)
+    );
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
     if (bravoWins) {
       await waitFor(() => expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`));
@@ -444,7 +449,9 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     const secondEditor = screen.getByRole("textbox", { name: "Project name" });
     await userEvent.clear(secondEditor);
     await userEvent.type(secondEditor, `${otherTarget.name}{Enter}`);
-    expect(api.renameProject).toHaveBeenLastCalledWith(otherOriginal.projectId, otherTarget.name);
+    expect(api.renameProject).toHaveBeenLastCalledWith(
+      ...projectRenameArguments(otherOriginal, otherTarget.name)
+    );
     await openBravo();
     const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
     const refreshedThird = { ...thirdManaged, name: "Third project in the latest catalog" };

@@ -48,7 +48,11 @@ import type {
   ProjectWorkspace
 } from "../types.js";
 import { desktopRegisteredProjectIdSchema } from "./types/desktopBridgeInputSchemas.js";
-import type { DesktopProjectReference, DesktopProjectSummary } from "./types.js";
+import type {
+  DesktopProjectReference,
+  DesktopProjectRenameIdentity,
+  DesktopProjectSummary
+} from "./types.js";
 import { getActiveTaskCanvasId, listTaskCanvases } from "./canvasApi.js";
 import { prepareManagedProjectRelocation } from "./managedProjectRelocation.js";
 import {
@@ -211,12 +215,14 @@ async function readRegisteredProject(
 
 async function withRegisteredProjectMetadataMutation<T>(
   entry: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>,
-  apply: (current: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>) => Promise<T>
+  apply: (current: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>) => Promise<T>,
+  expectedRenameIdentity?: DesktopProjectRenameIdentity
 ): Promise<T> {
   return withProjectMutationLock(entry.workspaceRoot, async () => {
+    const current = await readRegisteredProject(entry.project.id, entry.workspace.planweaveHome);
+    assertExpectedProjectRenameIdentity(current, entry.project.id, expectedRenameIdentity);
     await assertProjectRootIdentity(entry.workspaceRoot, entry.rootIdentity);
     if (entry.project.kind === "managed") await assertCurrentProjectWorkspace(entry.workspace);
-    const current = await readRegisteredProject(entry.project.id, entry.workspace.planweaveHome);
     if (!current) throw new Error(`Project '${entry.project.id}' does not exist.`);
     if (
       current.project.createdAt !== entry.project.createdAt ||
@@ -227,6 +233,25 @@ async function withRegisteredProjectMetadataMutation<T>(
     }
     return apply(current);
   });
+}
+
+function assertExpectedProjectRenameIdentity(
+  entry: Awaited<ReturnType<typeof readRegisteredProject>>,
+  projectId: string,
+  expected: DesktopProjectRenameIdentity | undefined
+): void {
+  if (!expected) return;
+  if (
+    entry?.project.id !== projectId ||
+    entry.project.createdAt !== expected.createdAt ||
+    entry.project.kind !== expected.kind ||
+    entry.project.rootPath !== expected.rootPath ||
+    entry.workspaceRoot !== expected.workspaceRoot
+  ) {
+    throw new Error(
+      `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
+    );
+  }
 }
 
 async function readProjectById(
@@ -408,7 +433,8 @@ async function rewriteManagedProjectFiles(
 
 async function renameManagedProject(
   entry: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>,
-  name: string
+  name: string,
+  expectedIdentity?: DesktopProjectRenameIdentity
 ): Promise<DesktopProjectSummary> {
   let previousProject = entry.project;
   const previousProjectId = previousProject.id;
@@ -451,12 +477,13 @@ async function renameManagedProject(
         [previousWorkspace, nextWorkspace],
         "rename-project-canvas-map-layout",
         async () => {
-          await assertProjectRootIdentity(previousWorkspaceRoot, entry.rootIdentity);
-          await assertCurrentProjectWorkspace(previousWorkspace);
           const current = await readRegisteredProject(
             previousProjectId,
             entry.workspace.planweaveHome
           );
+          assertExpectedProjectRenameIdentity(current, previousProjectId, expectedIdentity);
+          await assertProjectRootIdentity(previousWorkspaceRoot, entry.rootIdentity);
+          await assertCurrentProjectWorkspace(previousWorkspace);
           if (!current) throw new Error(`Project '${previousProjectId}' does not exist.`);
           previousProject = current.project;
           nextProject.sourceRoot = previousProject.sourceRoot ?? null;
@@ -579,7 +606,8 @@ async function renameManagedProject(
 
 export async function renameProject(
   projectId: string,
-  name: string
+  name: string,
+  expectedIdentity?: DesktopProjectRenameIdentity
 ): Promise<DesktopProjectSummary> {
   const planweaveHome = resolvePlanweaveHome();
   const nextName = name.trim();
@@ -589,6 +617,7 @@ export async function renameProject(
   return withCanvasMapLayoutRelocationMutation(
     async () => {
       const entry = await readRegisteredProject(projectId, planweaveHome);
+      assertExpectedProjectRenameIdentity(entry, projectId, expectedIdentity);
       if (!entry) {
         throw new Error(`Project '${projectId}' does not exist.`);
       }
@@ -596,13 +625,17 @@ export async function renameProject(
     },
     async ({ entry }) => {
       if (entry.project.kind === "managed") {
-        return renameManagedProject(entry, nextName);
+        return renameManagedProject(entry, nextName, expectedIdentity);
       }
-      return withRegisteredProjectMetadataMutation(entry, async (current) => {
-        const nextProject: ProjectMetadata = { ...current.project, name: nextName };
-        await writeJsonFile(current.projectFile, nextProject);
-        return projectSummary(nextProject, current.workspace);
-      });
+      return withRegisteredProjectMetadataMutation(
+        entry,
+        async (current) => {
+          const nextProject: ProjectMetadata = { ...current.project, name: nextName };
+          await writeJsonFile(current.projectFile, nextProject);
+          return projectSummary(nextProject, current.workspace);
+        },
+        expectedIdentity
+      );
     }
   );
 }

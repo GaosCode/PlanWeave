@@ -69,12 +69,12 @@ type ProjectTreeItemProps = {
   onProjectToggle: (project: DesktopProjectSummary, isSelectedProject: boolean) => void;
   onTogglePinnedProject: (projectId: string) => void;
   project: DesktopProjectSummary;
-  renamingProjectId: string | null;
+  renameTarget: DesktopProjectSummary | null;
   selectedCanvasId: string | null;
-  onRenameStart: () => void;
+  onRenameStart: (project?: DesktopProjectSummary) => void;
   renameScopeKey: string;
   selectedTaskPanelId: string | null;
-  setRenamingProjectId: Dispatch<SetStateAction<string | null>>;
+  setRenamingProject: Dispatch<SetStateAction<DesktopProjectSummary | null>>;
   t: ReturnType<typeof createTranslator>;
 };
 
@@ -108,26 +108,25 @@ export function ProjectTreeItem({
   onProjectToggle,
   onTogglePinnedProject,
   project,
-  renamingProjectId,
+  renameTarget,
   selectedCanvasId,
   onRenameStart,
   renameScopeKey,
   selectedTaskPanelId,
-  setRenamingProjectId,
+  setRenamingProject,
   t
 }: ProjectTreeItemProps) {
   const canBindSourceRoot = project.kind === "managed";
   const hasSourceRoot = Boolean(project.sourceRoot);
-  const isRenamingProject = renamingProjectId === project.projectId;
   const openPlanWorkspaceLabel = fileManagerLabel(t, "planWorkspace");
   const openSourceRootLabel = fileManagerLabel(t, "sourceRoot");
   const rename = useInlineRename({
-    active: isRenamingProject,
-    name: project.name,
+    active: renameTarget !== null,
+    name: renameTarget?.name ?? project.name,
     scopeKey: renameScopeKey,
-    onClose: () =>
-      setRenamingProjectId((current) => (current === project.projectId ? null : current)),
-    onSave: (name, request) => handleRenameProject(project, name, request)
+    onClose: () => setRenamingProject((current) => (current === renameTarget ? null : current)),
+    onSave: async (name, request) =>
+      renameTarget ? handleRenameProject(renameTarget, name, request) : { status: "cancelled" }
   });
   const droppedPath = (event: DragEvent<HTMLElement>): string | null => {
     const file = event.dataTransfer.files[0] as (File & { path?: string }) | undefined;
@@ -155,7 +154,7 @@ export function ProjectTreeItem({
             )}
           />
         </Button>
-        {isRenamingProject ? (
+        {renameTarget ? (
           <form
             className="flex h-8 w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-md border border-state-selected/30 bg-state-selected-surface px-2 text-sm text-text-strong shadow-sm [&_svg]:size-4"
             onSubmit={(event) => {
@@ -258,12 +257,7 @@ export function ProjectTreeItem({
                 <SquarePenIcon data-icon="inline-start" />
                 {t("newGraph")}
               </ContextMenuItem>
-              <ContextMenuItem
-                onSelect={() => {
-                  onRenameStart();
-                  setRenamingProjectId(project.projectId);
-                }}
-              >
+              <ContextMenuItem onSelect={() => onRenameStart(project)}>
                 <PencilIcon data-icon="inline-start" />
                 {t("renameProject")}
               </ContextMenuItem>

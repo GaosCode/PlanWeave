@@ -485,7 +485,13 @@ export function useDesktopRenameActions({
       return save(name, saveRequest, async (api, updateError) => {
         const rename = captureProjectRenamePublication(project);
         try {
-          const updated = await api.renameProject(project.projectId, name.trim());
+          const { projectId, createdAt, kind, rootPath, workspaceRoot } = project;
+          const updated = await api.renameProject(projectId, name.trim(), {
+            createdAt,
+            kind,
+            rootPath,
+            workspaceRoot
+          });
           let publication = await rename.publish(updated);
           while (publication?.targetMissing) {
             const missing = publication;

@@ -14,6 +14,7 @@ import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktop
 
 import {
   initialProject,
+  projectRenameArguments,
   secondProject,
   thirdProject,
   RenameSidebar,
@@ -102,6 +103,33 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
         disconnect() {}
       }
     );
+  });
+
+  it("submits the project identity shown when the editor opened after a catalog refresh reuses its id", async () => {
+    const conflict =
+      "Project was moved, removed, or replaced. Refresh the project list and start the rename again.";
+    const replacement = { ...initialProject, createdAt: "2026-12-11T00:00:00.000Z" };
+    await act(async () => {
+      render(<RenameSidebar onError={onError} initialSelection={secondProject} />);
+    });
+    const input = await openRename("project");
+    await userEvent.clear(input);
+    await userEvent.type(input, "Stale editor destination");
+    database = [replacement, secondProject];
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    const reads = vi.mocked(api.listProjects).mock.calls.length;
+    fireEvent.click(refresh);
+    await waitFor(() => expect(api.listProjects).toHaveBeenCalledTimes(reads + 1));
+    await waitFor(() => expect(refresh).not.toBeDisabled());
+    expect(input).toHaveValue("Stale editor destination");
+
+    vi.mocked(api.renameProject).mockRejectedValueOnce(new Error(conflict));
+    await userEvent.type(input, "{Enter}");
+
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(initialProject, "Stale editor destination")
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(conflict);
   });
 
   it.each([
@@ -552,8 +580,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     expect(screen.queryByRole("textbox", { name: "Project name" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Renamed selected" })).toBeVisible();
     expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
-      initialProject.projectId,
-      "Renamed selected"
+      ...projectRenameArguments(initialProject, "Renamed selected")
     );
   });
 
@@ -587,7 +614,9 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     await userEvent.clear(input);
     await userEvent.type(input, `${name}{Enter}`);
     expect(input).toHaveAttribute("readonly");
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(initialProject.projectId, name);
+    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
+      ...projectRenameArguments(initialProject, name)
+    );
     expect(database[0]?.name).toBe(
       completion === "persisted response" ? name : initialProject.name
     );

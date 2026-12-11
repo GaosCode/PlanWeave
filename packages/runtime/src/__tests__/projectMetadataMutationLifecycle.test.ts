@@ -1,4 +1,13 @@
-import { access, mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -96,6 +105,115 @@ async function metadata(projectFile: string): Promise<ProjectMetadata> {
 }
 
 describe("project metadata mutation lifecycle", () => {
+  it("rejects a stale project rename after the original id and path are reused", async () => {
+    const { managed, homeA } = await fixture();
+    const expected = {
+      kind: "managed" as const,
+      rootPath: managed.project.rootPath,
+      workspaceRoot: managed.workspace.workspaceRoot,
+      createdAt: managed.project.createdAt
+    };
+    const original = await renameProject(managed.project.id, "Original relocated");
+    const replacement = await initManagedWorkspace({
+      name: managed.project.name,
+      projectGraph: true
+    });
+    expect(replacement.project.id).toBe(managed.project.id);
+    expect(replacement.workspace.workspaceRoot).toBe(expected.workspaceRoot);
+    expect(replacement.project.createdAt).not.toBe(expected.createdAt);
+    const originalFile = join(original.workspaceRoot, "project.json");
+    const originalBefore = await readFile(originalFile);
+    const replacementBefore = await readFile(replacement.workspace.projectFile);
+    const requestedName = "Stale editor destination";
+
+    await expect(renameProject(managed.project.id, requestedName, expected)).rejects.toThrow(
+      "Refresh the project list and start the rename again"
+    );
+
+    expect(await readFile(originalFile)).toEqual(originalBefore);
+    expect(await readFile(replacement.workspace.projectFile)).toEqual(replacementBefore);
+    await expect(
+      access(join(homeA, "projects", createManagedProjectId(requestedName)))
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rejects a rename when the registered project is replaced while its write lock is held", async () => {
+    const { managed, homeA } = await fixture();
+    const { workspaceRoot } = managed.workspace;
+    const expected = {
+      kind: "managed" as const,
+      rootPath: managed.project.rootPath,
+      workspaceRoot,
+      createdAt: managed.project.createdAt
+    };
+    const originalName = "Original after lock";
+    const originalId = createManagedProjectId(originalName);
+    const originalRoot = join(homeA, "projects", originalId);
+    const originalFile = join(originalRoot, "project.json");
+    const entered = deferred();
+    const replace = deferred();
+    const replaced = deferred();
+    const release = deferred();
+    const lockRequested = deferred();
+    const requestedName = "Queued stale destination";
+    const realLock = projectLocks.withProjectMutationLock;
+    const holding = realLock(workspaceRoot, async () => {
+      entered.resolve();
+      await replace.promise;
+      await rename(workspaceRoot, originalRoot);
+      await writeFile(
+        originalFile,
+        JSON.stringify({
+          ...managed.project,
+          id: originalId,
+          name: originalName,
+          rootPath: originalRoot
+        })
+      );
+      const replacement = await initManagedWorkspace({
+        name: managed.project.name,
+        projectGraph: true
+      });
+      expect(replacement.project.id).toBe(managed.project.id);
+      expect(replacement.project.createdAt).not.toBe(expected.createdAt);
+      replaced.resolve();
+      await release.promise;
+    });
+    vi.spyOn(projectLocks, "withProjectMutationLock").mockImplementation((roots, fn, options) => {
+      if (options?.operation === "rename-project") lockRequested.resolve();
+      return realLock(roots, fn, options);
+    });
+    let renaming: ReturnType<typeof observe<Awaited<ReturnType<typeof renameProject>>>> | undefined;
+    try {
+      await bounded(entered.promise, "project write lock holder");
+      renaming = observe(renameProject(managed.project.id, requestedName, expected));
+      await bounded(lockRequested.promise, "rename requesting the project write lock");
+      expect(renaming.isSettled()).toBe(false);
+      replace.resolve();
+      await bounded(replaced.promise, "replacement project creation");
+      const originalBefore = await readFile(originalFile);
+      const replacementBefore = await readFile(managed.workspace.projectFile);
+      release.resolve();
+      await holding;
+
+      expect(await bounded(renaming.outcome, "queued rename")).toMatchObject({
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining("Refresh the project list and start the rename again")
+        })
+      });
+      expect(await readFile(originalFile)).toEqual(originalBefore);
+      expect(await readFile(managed.workspace.projectFile)).toEqual(replacementBefore);
+      await expect(
+        access(join(homeA, "projects", createManagedProjectId(requestedName)))
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      replace.resolve();
+      release.resolve();
+      await Promise.allSettled([holding, renaming?.outcome]);
+    }
+  });
+
   it("does not recreate a removed managed registry after a queued unlink", async () => {
     const f = await fixture();
     await linkProjectSourceRoot(f.managed.project.id, f.sourceRoot);

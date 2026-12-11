@@ -128,10 +128,10 @@ export function ProjectSidebar({
 }: ProjectSidebarProps) {
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(() => new Set());
   const [collapsedCanvasIds, setCollapsedCanvasIds] = useState<Set<string>>(() => new Set());
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
+  const [renamingProject, setRenamingProject] = useState<DesktopProjectSummary | null>(null);
   const [renameGeneration, setRenameGeneration] = useState(0);
   useEffect(() => {
-    if (collapsed) setRenamingProjectId(null);
+    if (collapsed) setRenamingProject(null);
   }, [collapsed]);
 
   if (collapsed) {
@@ -222,7 +222,7 @@ export function ProjectSidebar({
     const createdProject = await handleCopyCanvasToNewProject(project, canvasId);
     if (createdProject) {
       expandProject(createdProject.projectId);
-      setRenamingProjectId(createdProject.projectId);
+      setRenamingProject(createdProject);
     }
   };
 
@@ -249,8 +249,8 @@ export function ProjectSidebar({
         t={t}
       />
       <ProjectTree
-        onRenameStart={() => {
-          setRenamingProjectId(null);
+        onRenameStart={(project) => {
+          setRenamingProject(project ?? null);
           setRenameGeneration((value) => value + 1);
         }}
         renameScopeKey={JSON.stringify([
@@ -292,13 +292,13 @@ export function ProjectSidebar({
         projectRefreshing={projectRefreshing}
         projects={projects}
         remoteCanvases={remoteCanvases}
-        renamingProjectId={renamingProjectId}
+        renamingProject={renamingProject}
         selectedCanvasId={selectedCanvasId}
         selectedProject={selectedProject}
         selectedWorkspaceCanvas={selectedWorkspaceCanvas}
         workspaceCanvasReplica={workspaceCanvasReplica}
         selectedTaskPanelId={selectedTaskPanelId}
-        setRenamingProjectId={setRenamingProjectId}
+        setRenamingProject={setRenamingProject}
         onRemoteCanvasSelect={handleWorkspaceCanvasSelect}
         t={t}
       />

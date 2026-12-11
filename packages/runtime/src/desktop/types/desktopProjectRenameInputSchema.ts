@@ -1,0 +1,21 @@
+import { z } from "zod";
+import { projectKinds, projectMetadataSchema } from "../../projectMetadata.js";
+import { desktopProjectReferenceSchema } from "./desktopBridgeInputSchemas.js";
+
+const desktopProjectRenameIdentitySchema = z
+  .object({
+    createdAt: projectMetadataSchema.shape.createdAt,
+    kind: z.enum(projectKinds),
+    rootPath: projectMetadataSchema.shape.rootPath,
+    workspaceRoot: projectMetadataSchema.shape.rootPath
+  })
+  .strict();
+
+export type DesktopProjectRenameIdentity = z.infer<typeof desktopProjectRenameIdentitySchema>;
+
+export const desktopProjectRenameRequestSchema = desktopProjectReferenceSchema
+  .extend({
+    name: z.string().trim().min(1),
+    expectedIdentity: desktopProjectRenameIdentitySchema
+  })
+  .strict();

@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { expect, vi } from "vitest";
-import type { DesktopProjectSummary } from "@planweave-ai/runtime";
+import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { useDesktopProject } from "../../renderer/hooks/useDesktopProject";
 import { useDesktopProjectSession } from "../../renderer/hooks/useDesktopProjectSession";
 import { useDesktopProjectActions } from "../../renderer/hooks/useDesktopProjectActions";
@@ -35,6 +35,22 @@ export const thirdProject = {
 };
 const secondCanvas = { ...project.taskCanvases[0], canvasId: "canvas-other", name: "Other canvas" };
 export const initialProject = { ...project, taskCanvases: [...project.taskCanvases, secondCanvas] };
+
+export function projectRenameArguments(
+  project: DesktopProjectSummary,
+  name: string
+): Parameters<DesktopBridgeApi["renameProject"]> {
+  return [
+    project.projectId,
+    name,
+    {
+      createdAt: project.createdAt,
+      kind: project.kind,
+      rootPath: project.rootPath,
+      workspaceRoot: project.workspaceRoot
+    }
+  ];
+}
 
 type RenameSidebarProps = {
   targetProjectId?: string;
