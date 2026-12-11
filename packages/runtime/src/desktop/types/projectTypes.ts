@@ -1,4 +1,5 @@
 import type { DesktopCanvasDiagnosticIssue, DesktopCanvasExecutionPolicy } from "./graphTypes.js";
+import type { ProjectRootIdentity } from "../../fs/projectRootIdentity.js";
 
 export type DesktopTaskCanvasSummary = {
   canvasId: string;
@@ -20,6 +21,7 @@ export type DesktopProjectSummary = {
   rootPath: string;
   sourceRoot: string | null;
   workspaceRoot: string;
+  managedDirectoryIdentity?: NonNullable<ProjectRootIdentity>;
   activeCanvasId: string | null;
   taskCanvases: DesktopTaskCanvasSummary[];
 };

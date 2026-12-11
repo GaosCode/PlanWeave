@@ -76,7 +76,8 @@ async function exists(path: string): Promise<boolean> {
 
 async function projectSummary(
   project: ProjectMetadata,
-  workspace: ProjectWorkspace
+  workspace: ProjectWorkspace,
+  directoryIdentity?: ProjectRootIdentity
 ): Promise<DesktopProjectSummary> {
   const [activeCanvasId, taskCanvases] = await Promise.all([
     getActiveTaskCanvasId(workspace),
@@ -92,6 +93,14 @@ async function projectSummary(
     sourceRoot:
       kind === "managed" ? (project.sourceRoot ?? null) : (project.sourceRoot ?? project.rootPath),
     workspaceRoot: workspace.workspaceRoot,
+    ...(kind === "managed" &&
+    directoryIdentity &&
+    Number.isSafeInteger(directoryIdentity.dev) &&
+    Number.isSafeInteger(directoryIdentity.ino) &&
+    directoryIdentity.ino > 0 &&
+    directoryIdentity.birthtimeMs > 0
+      ? { managedDirectoryIdentity: directoryIdentity }
+      : {}),
     activeCanvasId,
     taskCanvases
   };
@@ -262,10 +271,16 @@ async function readProjectById(
   if (!entry) {
     return null;
   }
-  if (!(await optionalStat(entry.project.rootPath))) {
-    return null;
-  }
-  return projectSummary(entry.project, entry.workspace);
+  const root = await optionalStat(entry.project.rootPath);
+  if (!root) return null;
+  const observed = entry.rootIdentity;
+  const directoryIdentity =
+    observed?.dev === root.dev &&
+    observed.ino === root.ino &&
+    observed.birthtimeMs === root.birthtimeMs
+      ? observed
+      : null;
+  return projectSummary(entry.project, entry.workspace, directoryIdentity);
 }
 
 export async function resolveDesktopProjectReference(
@@ -601,7 +616,7 @@ async function renameManagedProject(
     { operation: "rename-project" }
   );
 
-  return projectSummary(nextProject, nextWorkspace);
+  return projectSummary(nextProject, nextWorkspace, entry.rootIdentity);
 }
 
 export async function renameProject(
@@ -651,7 +666,7 @@ export async function initOrOpenProject(rootPath: string): Promise<DesktopProjec
 
 export async function initManagedProject(name: string): Promise<DesktopProjectSummary> {
   const init = await initManagedWorkspace({ name, projectGraph: true });
-  return projectSummary(init.project, init.workspace);
+  return getProjectOverview(init.workspace);
 }
 
 export async function linkProjectSourceRoot(
@@ -738,11 +753,15 @@ export async function getProjectOverview(
 ): Promise<DesktopProjectSummary> {
   const workspace =
     typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
+  const directoryIdentity =
+    workspace.kind === "managed" ? await captureProjectRootIdentity(workspace.workspaceRoot) : null;
   const project = await readProject(workspace);
   if (!project)
     throw new Error(`PlanWeave project '${workspace.rootPath}' has not been initialized.`);
   return withCurrentProjectWorkspace(workspace, async () => {
+    if (directoryIdentity)
+      await assertProjectRootIdentity(workspace.workspaceRoot, directoryIdentity);
     await ensureFormalProjectGraph(workspace);
-    return projectSummary(project, workspace);
+    return projectSummary(project, workspace, directoryIdentity);
   });
 }

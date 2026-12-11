@@ -12,7 +12,6 @@ import { type Edge, useEdgesState, useNodesState } from "@xyflow/react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, collaborationBridge, desktopCanvasReference } from "./bridge";
 import { edgeTypes, nodeTypes } from "./graph/flowModel";
-import { orderProjectsByPinnedIds } from "./settings";
 import type { AppFlowNode } from "./types";
 import { useReviewPipeline } from "./hooks/useReviewPipeline";
 import { useGraphPaletteActions } from "./hooks/useGraphPaletteActions";
@@ -185,6 +184,8 @@ export function ProjectWorkspaceProvider({
     executionPlan,
     graphDiagnostics,
     projects,
+    orderedProjects,
+    pinnedProjectIds,
     pendingImportRecoveries,
     projectLoading,
     projectDiagnostics,
@@ -250,15 +251,6 @@ export function ProjectWorkspaceProvider({
         canvasLocator?.kind === "workspace" ? "workspace" : "local"
       ),
     [agentEndpointCatalog.endpoints, canvasLocator?.kind]
-  );
-
-  const pinnedProjectIds = useMemo(
-    () => new Set(settings.pinnedProjectIds),
-    [settings.pinnedProjectIds]
-  );
-  const orderedProjects = useMemo(
-    () => orderProjectsByPinnedIds(projects, settings.pinnedProjectIds),
-    [projects, settings.pinnedProjectIds]
   );
 
   const {

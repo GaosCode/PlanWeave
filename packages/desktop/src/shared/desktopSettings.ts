@@ -4,6 +4,12 @@ import {
   parsePersistedWorkspaceCanvasLocator,
   type WorkspaceCanvasLocator
 } from "./canvasLocator.js";
+import {
+  compatibilityPinnedProjectIds,
+  legacyDesktopProjectPins,
+  normalizeDesktopProjectPins,
+  type DesktopProjectPin
+} from "./desktopProjectPins.js";
 
 export type AppearanceMode = "system" | "light" | "dark";
 export type DesktopSettingsLanguage = "system" | "en" | "zh-CN";
@@ -72,6 +78,7 @@ export type DesktopUiSettings = {
   reducedMotion: boolean;
   language: DesktopSettingsLanguage;
   pinnedProjectIds: string[];
+  projectPins?: DesktopProjectPin[];
   readNotificationIds: string[];
   lastOpenedWorkspaceLocator: WorkspaceCanvasLocator | null;
   notifications: {
@@ -136,6 +143,7 @@ export type DesktopSettingsPatch = Partial<{
   reducedMotion: boolean;
   language: DesktopSettingsLanguage;
   pinnedProjectIds: string[];
+  projectPins: DesktopProjectPin[];
   readNotificationIds: string[];
   lastOpenedWorkspaceLocator: WorkspaceCanvasLocator | null;
   notifications: Partial<DesktopUiSettings["notifications"]>;
@@ -297,10 +305,18 @@ export function mergeDesktopSettings(
   current: DesktopUiSettings,
   patch: DesktopSettingsPatch
 ): DesktopUiSettings {
+  const home = patch.planweaveHome ?? current.planweaveHome;
+  const pins =
+    patch.projectPins ??
+    current.projectPins ??
+    legacyDesktopProjectPins(patch.pinnedProjectIds ?? current.pinnedProjectIds, home);
   return {
     ...current,
     ...patch,
-    pinnedProjectIds: patch.pinnedProjectIds ?? current.pinnedProjectIds,
+    ...(pins ? { projectPins: pins } : {}),
+    pinnedProjectIds: pins
+      ? compatibilityPinnedProjectIds(pins, home)
+      : (patch.pinnedProjectIds ?? current.pinnedProjectIds),
     readNotificationIds: patch.readNotificationIds ?? current.readNotificationIds,
     notifications: {
       ...current.notifications,
@@ -583,6 +599,9 @@ export function normalizeDesktopSettingsPatch(value: unknown): DesktopSettingsPa
     patch.language = value.language;
   }
   patch.pinnedProjectIds = stringArray(value.pinnedProjectIds) ?? patch.pinnedProjectIds;
+  if (Object.hasOwn(value, "projectPins")) {
+    patch.projectPins = normalizeDesktopProjectPins(value.projectPins);
+  }
   patch.readNotificationIds = stringArray(value.readNotificationIds) ?? patch.readNotificationIds;
   if (Object.hasOwn(value, "lastOpenedWorkspaceLocator")) {
     patch.lastOpenedWorkspaceLocator = parsePersistedWorkspaceCanvasLocator(

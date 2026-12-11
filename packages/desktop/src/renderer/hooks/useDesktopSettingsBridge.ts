@@ -225,6 +225,7 @@ export function useDesktopSettingsBridge({
         return Promise.reject(new Error(missingSettingsBridgeMessage));
       }
       const patch = typeof update === "function" ? update(latestSettingsRef.current) : update;
+      if (Object.keys(patch).length === 0) return Promise.resolve();
       const publishesOptimistically = !expectedAgentHost || !settingsApi;
       const optimisticRevision = publishesOptimistically
         ? ++localRevisionRef.current

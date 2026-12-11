@@ -461,7 +461,14 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     destination,
     navigation
   }) => {
-    const managed = { ...initialProject, kind: "managed" as const, sourceRoot: null };
+    const managed = {
+      ...initialProject,
+      kind: "managed" as const,
+      sourceRoot: null,
+      rootPath: `/tmp/sidebar-rename-test/projects/${initialProject.projectId}`,
+      workspaceRoot: `/tmp/sidebar-rename-test/projects/${initialProject.projectId}`,
+      managedDirectoryIdentity: { dev: 1, ino: 1, birthtimeMs: 100 }
+    };
     const intermediate = {
       ...managed,
       name: "Managed intermediate",
@@ -601,8 +608,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       expect(screen.queryByRole("button", { name: intermediate.name })).not.toBeInTheDocument();
     if (destination !== "original")
       expect(screen.queryByRole("button", { name: managed.name })).not.toBeInTheDocument();
-    const pinnedId = destination === "local" ? intermediate.projectId : managed.projectId;
-    expect(output).toHaveTextContent(`"pinned":${JSON.stringify([pinnedId])}`);
+    expect(output).toHaveTextContent(`"pinned":${JSON.stringify([finalProject.projectId])}`);
     expect(
       vi
         .mocked(api.getActiveTaskCanvasId)

@@ -22,6 +22,7 @@ import {
   useDesktopProjectRenamePublication,
   type ManagedRenameSelectionRecovery
 } from "./useDesktopRenameActions";
+import { useProjectPinSettings, type DesktopProjectPinSettings } from "./useProjectPinSettings";
 import {
   useDesktopProjectSnapshot,
   type DesktopSelectionReceipt
@@ -39,6 +40,7 @@ export type UseDesktopProjectArgs = {
   initialProjectPath?: string;
   setError: (message: string | null) => void;
   settingsHydrated?: boolean;
+  pinSettings?: DesktopProjectPinSettings;
   t: ReturnType<typeof createTranslator>;
   updateSettings: (update: DesktopSettingsUpdate) => void;
 };
@@ -50,6 +52,7 @@ export function useDesktopProject({
   initialProjectPath = "",
   setError,
   settingsHydrated = true,
+  pinSettings,
   t,
   updateSettings
 }: UseDesktopProjectArgs) {
@@ -145,19 +148,26 @@ export function useDesktopProject({
     return current?.rootPath === currentCanvasRef.current.projectRoot ? current : null;
   }, [currentCanvasRef]);
   const {
+    orderedProjects,
+    pinnedProjectIds,
+    publishProjectPinCatalog,
+    setProjectPinned,
+    waitForProjectPinSave
+  } = useProjectPinSettings({ home: planweaveHome, projects, pinSettings, setError });
+  const {
     catalogPublication,
     catalogReadPublication,
     publishProjectCatalog,
     getRenameRecovery,
     captureProjectRenamePublication,
-    resetRenamePublication,
-    setProjectPinned
+    resetRenamePublication
   } = useDesktopProjectRenamePublication({
     setProjects,
     setSelectedProjectState,
     getSelectedProject,
     captureProjectSelection,
-    updateSettings
+    publishProjectPinCatalog,
+    waitForProjectPinSave
   });
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
@@ -407,6 +417,8 @@ export function useDesktopProject({
     beginProjectOpen,
     captureProjectNavigation,
     captureProjectRenamePublication,
+    orderedProjects,
+    pinnedProjectIds,
     setProjectPinned,
     beginProjectSelection,
     captureProjectSelection,

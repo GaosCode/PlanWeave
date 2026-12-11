@@ -176,6 +176,8 @@ export default defineConfig({
               test: (id) =>
                 id.endsWith("/renderer/hooks/useInlineRename.ts") ||
                 id.endsWith("/renderer/hooks/useDesktopRenameActions.ts") ||
+                id.endsWith("/renderer/hooks/useProjectPinSettings.ts") ||
+                id.endsWith("/shared/desktopProjectPins.ts") ||
                 id.endsWith("/renderer/sidebar/ProjectSidebar.tsx"),
               priority: 14
             },
@@ -211,6 +213,7 @@ export default defineConfig({
               name: "settings",
               test: (id) =>
                 id.includes("/renderer/settings/") ||
+                id.endsWith("/renderer/hooks/useDesktopSettingsBridge.ts") ||
                 id.endsWith("/renderer/views/SettingsView.tsx"),
               priority: 11
             }

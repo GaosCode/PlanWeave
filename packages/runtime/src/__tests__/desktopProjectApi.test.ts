@@ -210,6 +210,11 @@ describe("desktop project API", () => {
     const nextWorkspaceRoot = join(testHome, "projects", nextProjectId);
     const renamed = await renameProject(project.projectId, nextName);
 
+    expect(renamed.managedDirectoryIdentity).toEqual(project.managedDirectoryIdentity);
+    expect(
+      (await listProjects()).find((entry) => entry.projectId === nextProjectId)
+        ?.managedDirectoryIdentity
+    ).toEqual(project.managedDirectoryIdentity);
     expect(renamed).toMatchObject({
       projectId: nextProjectId,
       name: nextName,
@@ -281,6 +286,34 @@ describe("desktop project API", () => {
       sourceRoot: resolvedSourceRoot
     });
     await expect(resolveSourceDefaultProjectRoot(sourceRoot)).resolves.toBe(nextWorkspaceRoot);
+  });
+
+  it("distinguishes a managed registry replacement with the same on-disk creation time", async () => {
+    const { home } = await createTestWorkspace();
+    process.env.PLANWEAVE_HOME = home;
+    const original = await initManagedProject("Identity original");
+    const baseline = await stat(original.workspaceRoot);
+    const moved = await renameProject(original.projectId, "Identity moved");
+    const replacement = await initManagedProject(original.name);
+    const projectFile = join(replacement.workspaceRoot, "project.json");
+    const metadata = await readJsonFile<ProjectMetadata>(projectFile);
+    await writeJsonFile(projectFile, { ...metadata, createdAt: original.createdAt });
+    const catalog = await listProjects();
+    const observedOriginal = catalog.find((project) => project.projectId === moved.projectId);
+    const observedReplacement = catalog.find((project) => project.projectId === original.projectId);
+    expect(observedOriginal?.createdAt).toBe(original.createdAt);
+    expect(observedReplacement?.createdAt).toBe(original.createdAt);
+    if (Number.isSafeInteger(baseline.ino) && baseline.ino > 0 && baseline.birthtimeMs > 0) {
+      expect(observedOriginal?.managedDirectoryIdentity).toEqual({
+        dev: baseline.dev,
+        ino: baseline.ino,
+        birthtimeMs: baseline.birthtimeMs
+      });
+      expect(observedReplacement?.managedDirectoryIdentity).toBeDefined();
+      expect(observedReplacement?.managedDirectoryIdentity).not.toEqual(
+        observedOriginal?.managedDirectoryIdentity
+      );
+    }
   });
 
   it("serializes save then rename so layout coordinates survive projectId rewrite", async () => {

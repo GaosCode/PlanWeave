@@ -14,8 +14,16 @@ import {
   thirdProject
 } from "./sidebarRenameHarness";
 import type { RenameBridgeState } from "./sidebarRenameScenarios";
+import { sidebarProjectPinOwnershipScenarios } from "./sidebarProjectPinOwnershipScenarios";
 
-const managed: DesktopProjectSummary = { ...initialProject, kind: "managed", sourceRoot: null };
+const managed: DesktopProjectSummary = {
+  ...initialProject,
+  kind: "managed",
+  sourceRoot: null,
+  rootPath: `/tmp/sidebar-rename-test/projects/${initialProject.projectId}`,
+  workspaceRoot: `/tmp/sidebar-rename-test/projects/${initialProject.projectId}`,
+  managedDirectoryIdentity: { dev: 1, ino: 1, birthtimeMs: 100 }
+};
 const moved = {
   ...managed,
   projectId: "pin-rename-target",
@@ -27,6 +35,7 @@ const readError = "Cannot read B's active task canvas: invalid JSON";
 const confirmationError = "EACCES: permission denied reading project catalog";
 
 export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState) {
+  sidebarProjectPinOwnershipScenarios(bridgeState);
   beforeEach(() => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -64,8 +73,8 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
           ...moved,
           projectId: "real-origin",
           name: "Actual original project",
-          rootPath: "/tmp/real-origin",
-          workspaceRoot: "/tmp/real-origin"
+          rootPath: "/tmp/sidebar-rename-test/projects/real-origin",
+          workspaceRoot: "/tmp/sidebar-rename-test/projects/real-origin"
         };
     const filler = {
       ...thirdProject,
@@ -139,11 +148,11 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     if (reusesOrigin || scenario === "target reused after an earlier refresh")
       await refreshCatalog();
     if (scenario === "origin reused and unpinned" || repinsOrigin) {
+      await userEvent.click(await pinMenu(unrelated, false));
       await userEvent.click(await pinMenu(unrelated, true));
       if (repinsOrigin) await userEvent.click(await pinMenu(unrelated, false));
     }
     if (unpinsTarget) {
-      await userEvent.click(await pinMenu(realOrigin, false));
       await userEvent.click(await pinMenu(realOrigin, true));
     }
 
@@ -169,16 +178,12 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     }
     if (scenario === "target reused and confirmation fails") await refreshCatalog();
 
-    const expected =
-      scenario === "origin reused"
-        ? [thirdProject.projectId, moved.projectId, secondProject.projectId]
-        : repinsOrigin
-          ? [...untouchedPins, unrelated.projectId]
-          : scenario === "origin reused and unpinned" || unpinsTarget
-            ? untouchedPins
-            : [thirdProject.projectId, managed.projectId, secondProject.projectId];
+    const expected = unpinsTarget
+      ? untouchedPins
+      : [thirdProject.projectId, realOrigin.projectId, secondProject.projectId];
+    if (repinsOrigin) expected.push(unrelated.projectId);
     expect(output).toHaveTextContent(`"pinned":${JSON.stringify(expected)}`);
-    expect(await pinMenu(realOrigin, scenario === "origin reused")).toBeVisible();
+    expect(await pinMenu(realOrigin, !unpinsTarget)).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(await pinMenu(unrelated, repinsOrigin)).toBeVisible();
     if (reusesOrigin || scenario === "target reused and confirmation fails") {
@@ -268,8 +273,6 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     expect(await screen.findByRole("button", { name: moved.name })).toBeVisible();
     if (repin) {
       openReplacementMenu();
-      await userEvent.click(await screen.findByRole("menuitem", { name: "Unpin project" }));
-      openReplacementMenu();
       await userEvent.click(await screen.findByRole("menuitem", { name: "Pin project" }));
     }
     await clickRename(replacementMoved.name);
@@ -279,19 +282,13 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     await openBravo();
     const bravoWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
     await act(async () => replacementReceipt.resolve());
-    expectPins(
-      repin
-        ? [secondProject.projectId, replacementMoved.projectId]
-        : [managed.projectId, secondProject.projectId]
-    );
+    const expected = [moved.projectId, secondProject.projectId];
+    if (repin) expected.push(replacementMoved.projectId);
+    expectPins(expected);
     await act(async () => originalReceipt.resolve());
-    expectPins(
-      repin
-        ? [secondProject.projectId, replacementMoved.projectId]
-        : [moved.projectId, secondProject.projectId]
-    );
+    expectPins(expected);
     for (const [item, pinned] of [
-      [moved, !repin],
+      [moved, true],
       [replacementMoved, repin]
     ] as const) {
       fireEvent.contextMenu(screen.getByRole("button", { name: item.name }));
@@ -440,12 +437,16 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     await refreshUntilListed(intermediate.name);
     if (scenario === "user unpins the intermediate") await unpin(intermediate.name);
     if (unpinsIntermediateBeforeReceipt) {
+      await unpin(intermediate.name);
       fireEvent.contextMenu(screen.getByRole("button", { name: intermediate.name }));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Pin project" }));
       await unpin(intermediate.name);
-      expect(output).toHaveTextContent(`"pinned":${JSON.stringify(initialPins)}`);
+      expect(output).toHaveTextContent(
+        `"pinned":${JSON.stringify([thirdProject.projectId, secondProject.projectId])}`
+      );
     }
     if (pinnedIntermediate) {
+      await unpin(intermediate.name);
       fireEvent.contextMenu(screen.getByRole("button", { name: intermediate.name }));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Pin project" }));
     }
@@ -475,7 +476,9 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     }
     if (scenario === "first receipt arrives while successor is pending") {
       await act(async () => firstReceipt.resolve());
-      expect(output).toHaveTextContent(`"pinned":${JSON.stringify(initialPins)}`);
+      expect(output).toHaveTextContent(
+        `"pinned":${JSON.stringify([thirdProject.projectId, terminal.projectId, secondProject.projectId])}`
+      );
     }
     if (orderedReusedFinal || pinnedIntermediate)
       catalog = [thirdProject, secondProject, { ...terminal, createdAt: newCreation }];
@@ -489,13 +492,10 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
 
     const expected = staysUnpinned
       ? [
-          ...initialPins,
-          ...(pinnedIntermediate || pinsReplacement ? [intermediate.projectId] : [])
-        ].flatMap((id) => {
-          if (id !== initial.projectId) return [id];
-          if (unpins) return [];
-          return [orderedReusedFinal ? intermediate.projectId : id];
-        })
+          thirdProject.projectId,
+          secondProject.projectId,
+          ...(pinsReplacement ? [intermediate.projectId] : [])
+        ]
       : [thirdProject.projectId, terminal.projectId, secondProject.projectId];
     expect(output).toHaveTextContent(`"pinned":${JSON.stringify(expected)}`);
     const latestThird = { ...thirdProject, name: "Unrelated project from final catalog" };
@@ -598,14 +598,19 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       fireEvent.contextMenu(await screen.findByRole("button", { name: managed.name }));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Unpin project" }));
     }
-    const pinsBeforeConfirmation = unpins ? [thirdProject.projectId] : initiallyPinned;
+    const pinsBeforeConfirmation = unpins
+      ? [thirdProject.projectId]
+      : [managed.projectId, thirdProject.projectId];
     expectPins(pinsBeforeConfirmation);
 
     const refresh = screen.getByRole("button", { name: "Refresh projects" });
     await userEvent.click(refresh);
     expect(await screen.findByRole("button", { name: moved.name })).toBeVisible();
     await waitFor(() => expect(refresh).toBeEnabled());
-    expectPins(pinsBeforeConfirmation);
+    const confirmedPins = unpins
+      ? [thirdProject.projectId]
+      : [moved.projectId, thirdProject.projectId];
+    expectPins(confirmedPins);
 
     vi.mocked(api.listProjects).mockImplementationOnce(async () => {
       confirmationStarted.resolve();
@@ -620,7 +625,13 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       ? { ...moved, projectId: "unrelated-name-match" }
       : wrongWorkspace
         ? { ...moved, workspaceRoot: "/tmp/sidebar-rename-test/projects/other-workspace" }
-        : moved;
+        : homeChanged
+          ? {
+              ...moved,
+              rootPath: `/tmp/sidebar-rename-test/other-home/projects/${moved.projectId}`,
+              workspaceRoot: `/tmp/sidebar-rename-test/other-home/projects/${moved.projectId}`
+            }
+          : moved;
     const latestThird = { ...thirdProject, name: "Third project after healthy refresh" };
     catalog = [latestThird, secondProject, movedInCatalog];
     if (homeChanged) {
@@ -640,9 +651,7 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     await waitFor(() => expect(refresh).toBeEnabled());
 
     const movesPin = !unpins && !wrongId && !wrongWorkspace && !homeChanged;
-    const expectedPins = movesPin
-      ? [moved.projectId, thirdProject.projectId]
-      : pinsBeforeConfirmation;
+    const expectedPins = movesPin ? confirmedPins : [thirdProject.projectId];
     expectPins(expectedPins);
     if (refreshFirst) {
       await act(async () => confirmationDelivery.resolve());
@@ -652,11 +661,13 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       catalog = [latestThird, secondProject, moved];
       await userEvent.click(refresh);
       await waitFor(() => expect(refresh).toBeEnabled());
-      expectPins(pinsBeforeConfirmation);
+      expectPins(confirmedPins);
     }
     fireEvent.contextMenu(screen.getByRole("button", { name: moved.name }));
     expect(
-      await screen.findByRole("menuitem", { name: movesPin ? "Unpin project" : "Pin project" })
+      await screen.findByRole("menuitem", {
+        name: movesPin || wrongId || wrongWorkspace ? "Unpin project" : "Pin project"
+      })
     ).toBeVisible();
 
     const stillSelected = bravoWins ? secondProject : moved;
@@ -686,7 +697,10 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       ...thirdProject,
       createdAt: "2026-05-23T00:00:02.000Z",
       kind: "managed",
-      sourceRoot: null
+      sourceRoot: null,
+      rootPath: `/tmp/sidebar-rename-test/projects/${thirdProject.projectId}`,
+      workspaceRoot: `/tmp/sidebar-rename-test/projects/${thirdProject.projectId}`,
+      managedDirectoryIdentity: { dev: 1, ino: 8, birthtimeMs: 101 }
     };
     const otherOriginal = independent ? thirdManaged : moved;
     const otherTarget = {
@@ -782,7 +796,7 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
     }
     const expected = independent
       ? [moved.projectId, otherTarget.projectId, secondProject.projectId]
-      : originalPins;
+      : [moved.projectId, thirdManaged.projectId, secondProject.projectId];
     await loadCatalog(independent ? moved.name : refreshedThird.name);
     expect(output).toHaveTextContent(`"pinned":${JSON.stringify(expected)}`);
     expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`);

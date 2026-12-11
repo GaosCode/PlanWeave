@@ -253,6 +253,46 @@ describe("DesktopSettingsStore", () => {
     });
   });
 
+  it("retains ordered legacy pins in their first Home and derives IDs from persisted identities", async () => {
+    const directory = await tempHome();
+    const store = testStore(join(directory, "settings.json"));
+    const home = join(directory, "original-home");
+    const otherHome = join(directory, "other-home");
+    await writeFile(
+      store.settingsFile,
+      JSON.stringify({
+        planweaveHome: home,
+        pinnedProjectIds: ["older", "missing", "older"]
+      })
+    );
+    const legacy = await store.read();
+    expect(legacy.projectPins).toEqual([
+      { status: "unbound", home, projectId: "older", awaitingCatalog: true },
+      { status: "unbound", home, projectId: "missing", awaitingCatalog: true }
+    ]);
+    expect((await store.mergePatch({ planweaveHome: otherHome })).pinnedProjectIds).toEqual([]);
+    const moved = {
+      status: "bound" as const,
+      kind: "managed" as const,
+      projectId: "moved",
+      createdAt: "2026-12-11T00:00:00.000Z",
+      rootPath: join(home, "projects", "moved"),
+      workspaceRoot: join(home, "projects", "moved"),
+      managedDirectoryIdentity: { dev: 1, ino: 5, birthtimeMs: 100 },
+      available: true
+    };
+    const dormant = { ...moved, projectId: "displaced", available: false };
+    await store.mergePatch({ planweaveHome: home, projectPins: [moved, dormant] });
+    await store.mergePatch({ pinnedProjectIds: ["displaced", "unrelated"] });
+    expect(await store.read()).toMatchObject({
+      projectPins: [moved, dormant],
+      pinnedProjectIds: ["moved"]
+    });
+    expect(JSON.parse(await readFile(store.settingsFile, "utf8")).pinnedProjectIds).toEqual([
+      "moved"
+    ]);
+  });
+
   it("persists collaboration scope disclosure settings", async () => {
     expect(defaultDesktopSettings.layout.collaborationScope).toEqual({
       collapsed: true,

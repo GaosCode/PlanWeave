@@ -10,7 +10,12 @@ import { canvasReplicaProjectionToDesktopGraph } from "../collaboration/canvasRe
 import { workspaceCanvasAuthorityKey } from "../collaboration/workspaceCanvasAuthority";
 import { collaborationSurfaceCanvasIdForView } from "../collaboration/workspaceCollaborationScope";
 import type { createTranslator } from "../i18n";
-import type { AppView, DesktopSettingsUpdate, DesktopUiSettings } from "../types";
+import type {
+  AppView,
+  DesktopSettingsUpdate,
+  DesktopUiSettings,
+  PersistDesktopSettings
+} from "../types";
 import { useCollaborationSurface } from "./useCollaborationSurface";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopProject } from "./useDesktopProject";
@@ -21,13 +26,21 @@ import { useWorkspaceRuntime } from "./useWorkspaceRuntime";
 type UseProjectWorkspaceAuthorityInput = {
   activeView: AppView;
   captureErrorClear: CaptureDesktopErrorClear;
-  settings: Pick<DesktopUiSettings, "lastOpenedWorkspaceLocator" | "runtimePath" | "planweaveHome">;
+  settings: Pick<
+    DesktopUiSettings,
+    | "lastOpenedWorkspaceLocator"
+    | "runtimePath"
+    | "planweaveHome"
+    | "projectPins"
+    | "pinnedProjectIds"
+  >;
   settingsHydrated: boolean;
   setActiveView: Dispatch<SetStateAction<AppView>>;
   setError: Dispatch<SetStateAction<string | null>>;
   setSuccessMessage: Dispatch<SetStateAction<string | null>>;
   t: ReturnType<typeof createTranslator>;
   updateSettings: (update: DesktopSettingsUpdate) => void;
+  updateSettingsAndWait: PersistDesktopSettings;
 };
 
 /** Selects exactly one startup Canvas authority and composes its renderer session. */
@@ -43,6 +56,7 @@ export function useProjectWorkspaceAuthority(input: UseProjectWorkspaceAuthority
     initialProjectPath: input.settings.runtimePath,
     setError: input.setError,
     settingsHydrated: input.settingsHydrated,
+    pinSettings: { settings: input.settings, persist: input.updateSettingsAndWait },
     t: input.t,
     updateSettings: input.updateSettings
   });

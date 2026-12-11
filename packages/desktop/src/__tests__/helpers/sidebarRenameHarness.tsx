@@ -11,8 +11,14 @@ import { useLocalProjectActions } from "../../renderer/hooks/useLocalProjectActi
 import { usePackageFileSync } from "../../renderer/hooks/usePackageFileSync";
 import { ProjectSidebar } from "../../renderer/sidebar/ProjectSidebar";
 import { createTranslator } from "../../renderer/i18n";
-import type { AppView, DesktopSettingsUpdate } from "../../renderer/types";
-import { defaultDesktopSettings, mergeDesktopSettings } from "../../shared/desktopSettings";
+import type { AppView, DesktopSettingsUpdate, PersistDesktopSettings } from "../../renderer/types";
+import {
+  defaultDesktopSettings,
+  mergeDesktopSettings,
+  type PlanWeaveDesktopSettingsApi
+} from "../../shared/desktopSettings";
+import type { DesktopProjectPin } from "../../shared/desktopProjectPins";
+import { useDesktopSettingsBridge } from "../../renderer/hooks/useDesktopSettingsBridge";
 import { project } from "./desktopProjectFixtures";
 
 export type RenameKind = "project" | "canvas";
@@ -61,6 +67,8 @@ type RenameSidebarProps = {
   onError: (error: string | null) => void;
   initialSelection?: DesktopProjectSummary;
   initialPinnedProjectIds?: string[];
+  initialProjectPins?: DesktopProjectPin[];
+  settingsApi?: PlanWeaveDesktopSettingsApi;
   home?: string;
   syncFiles?: boolean;
 };
@@ -98,19 +106,42 @@ export function RenameSidebar({
   onError,
   initialSelection = initialProject,
   initialPinnedProjectIds,
+  initialProjectPins,
+  settingsApi,
   home = "/tmp/sidebar-rename-test",
   syncFiles = false
 }: RenameSidebarProps) {
   const { error, setError, captureErrorClear } = useDesktopErrorState();
-  const [settings, setSettings] = useState(() => ({
-    ...defaultDesktopSettings,
-    pinnedProjectIds: initialPinnedProjectIds ?? []
-  }));
-  const updateSettings = useCallback((update: DesktopSettingsUpdate) => {
-    setSettings((current) =>
-      mergeDesktopSettings(current, typeof update === "function" ? update(current) : update)
+  const [localSettings, setSettings] = useState(() =>
+    mergeDesktopSettings(defaultDesktopSettings, {
+      planweaveHome: home,
+      pinnedProjectIds: initialPinnedProjectIds ?? [],
+      projectPins: initialProjectPins
+    })
+  );
+  const settingsRef = useRef(localSettings);
+  const homeRef = useRef(home);
+  homeRef.current = home;
+  const persistSettings = useCallback<PersistDesktopSettings>((update) => {
+    const current = settingsRef.current;
+    const inHome =
+      current.planweaveHome === homeRef.current
+        ? current
+        : mergeDesktopSettings(current, { planweaveHome: homeRef.current });
+    const next = mergeDesktopSettings(
+      inHome,
+      typeof update === "function" ? update(inHome) : update
     );
+    settingsRef.current = next;
+    setSettings(next);
+    return Promise.resolve();
   }, []);
+  const updateLocalSettings = useCallback(
+    (update: DesktopSettingsUpdate) => {
+      void persistSettings(update);
+    },
+    [persistSettings]
+  );
   const publishError = useCallback(
     (message: string | null) => {
       setError(message);
@@ -118,10 +149,22 @@ export function RenameSidebar({
     },
     [onError, setError]
   );
+  const liveSettings = useDesktopSettingsBridge({
+    settingsApi: settingsApi ?? null,
+    allowInMemoryFallback: true,
+    setError: publishError
+  });
+  const settings = settingsApi ? liveSettings.settings : localSettings;
+  const updateSettings = settingsApi ? liveSettings.updateSettings : updateLocalSettings;
   const state = useDesktopProject({
     captureErrorClear,
     planweaveHome: home,
     autoSelectInitialProject: false,
+    settingsHydrated: !settingsApi || liveSettings.settingsHydrated,
+    pinSettings: {
+      settings,
+      persist: settingsApi ? liveSettings.updateSettingsAndWait : persistSettings
+    },
     setError: publishError,
     t,
     updateSettings
@@ -149,8 +192,9 @@ export function RenameSidebar({
   });
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const hasProjects = state.projects.length > 0;
   useEffect(() => {
-    if (state.projects.length === 0) return;
+    if (!hasProjects) return;
     void sessionRef.current.openProject(
       targetProjectId === project.projectId
         ? initialSelection
@@ -160,7 +204,7 @@ export function RenameSidebar({
       targetCanvasId,
       { recordCanvasSelection: false }
     );
-  }, [initialSelection, state.projects.length, targetProjectId, targetCanvasId]);
+  }, [hasProjects, initialSelection, targetProjectId, targetCanvasId]);
   const actions = useDesktopProjectActions({
     captureErrorClear,
     clearReviewTaskSelection: ignore,
@@ -201,7 +245,8 @@ export function RenameSidebar({
           prompt: state.projectPromptMarkdown,
           loading: state.projectLoading,
           refreshing: state.projectRefreshing,
-          pinned: settings.pinnedProjectIds
+          pinned: settings.pinnedProjectIds,
+          projectPins: settings.projectPins
         })}
       </output>
       {sidebarVisible ? (
@@ -220,9 +265,9 @@ export function RenameSidebar({
           notificationItems={[]}
           onToggleSidebar={ignore}
           onTogglePinnedProject={state.setProjectPinned}
-          pinnedProjectIds={new Set(settings.pinnedProjectIds)}
+          pinnedProjectIds={state.pinnedProjectIds}
           projectRefreshing={state.projectRefreshing}
-          projects={state.projects}
+          projects={state.orderedProjects}
           resetLayout={vi.fn()}
           selectedProject={state.selectedProject}
           selectedCanvasId={state.selectedCanvasId}
