@@ -1,4 +1,5 @@
 import type { ProjectRenameHandler, TaskCanvasRenameHandler } from "../renameResult";
+import { matchesProjectIdentity } from "../hooks/useProjectPinSettings";
 import { PlusIcon, RefreshCwIcon } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { DesktopGraphViewModel, DesktopProjectSummary } from "@planweave-ai/runtime";
@@ -69,6 +70,22 @@ type ProjectTreeProps = {
   setRenamingProject: Dispatch<SetStateAction<DesktopProjectSummary | null>>;
   t: ReturnType<typeof createTranslator>;
 };
+
+export function matchesProjectRenameTarget(
+  project: DesktopProjectSummary,
+  target: DesktopProjectSummary
+): boolean {
+  if (!matchesProjectIdentity(project, target)) return false;
+  const currentDirectory = project.managedDirectoryIdentity;
+  const targetDirectory = target.managedDirectoryIdentity;
+  return (
+    !currentDirectory ||
+    !targetDirectory ||
+    (currentDirectory.dev === targetDirectory.dev &&
+      currentDirectory.ino === targetDirectory.ino &&
+      currentDirectory.birthtimeMs === targetDirectory.birthtimeMs)
+  );
+}
 
 export function ProjectTree({
   collapsedCanvasIds,
@@ -197,7 +214,9 @@ export function ProjectTree({
                 onTogglePinnedProject={onTogglePinnedProject}
                 project={project}
                 renameTarget={
-                  renamingProject?.projectId === project.projectId ? renamingProject : null
+                  renamingProject && matchesProjectRenameTarget(project, renamingProject)
+                    ? renamingProject
+                    : null
                 }
                 selectedCanvasId={selectedCanvasId}
                 onRenameStart={onRenameStart}

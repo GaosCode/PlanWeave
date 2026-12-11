@@ -602,8 +602,8 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       expect(await screen.findByRole("alert")).toHaveTextContent(readError);
     }
     if (waitsForNewerCatalog)
-      expect(screen.getByRole("textbox", { name: "Project name" })).toHaveValue(finalProject.name);
-    else expect(screen.getAllByRole("button", { name: finalProject.name })).toHaveLength(1);
+      expect(screen.queryByRole("textbox", { name: "Project name" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: finalProject.name })).toHaveLength(1);
     if (destination !== "local")
       expect(screen.queryByRole("button", { name: intermediate.name })).not.toBeInTheDocument();
     if (destination !== "original")

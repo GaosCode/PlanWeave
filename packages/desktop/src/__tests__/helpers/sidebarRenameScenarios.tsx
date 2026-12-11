@@ -23,6 +23,7 @@ import {
 } from "./sidebarRenameHarness";
 
 import { sidebarCanvasRenameScenarios } from "./sidebarCanvasRenameScenarios";
+import { sidebarProjectRenameEditorScenarios } from "./sidebarProjectRenameEditorScenarios";
 
 export type RenameBridgeState = { api: DesktopBridgeApi | null };
 export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
@@ -71,6 +72,13 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     return gate;
   };
   sidebarCanvasRenameScenarios({ api: () => api, listeners: () => listeners, onError });
+  sidebarProjectRenameEditorScenarios({
+    api: () => api,
+    setCatalog: (items) => {
+      database = items;
+    },
+    onError
+  });
 
   beforeEach(() => {
     database = [initialProject, secondProject];
@@ -103,33 +111,6 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
         disconnect() {}
       }
     );
-  });
-
-  it("submits the project identity shown when the editor opened after a catalog refresh reuses its id", async () => {
-    const conflict =
-      "Project was moved, removed, or replaced. Refresh the project list and start the rename again.";
-    const replacement = { ...initialProject, createdAt: "2026-12-11T00:00:00.000Z" };
-    await act(async () => {
-      render(<RenameSidebar onError={onError} initialSelection={secondProject} />);
-    });
-    const input = await openRename("project");
-    await userEvent.clear(input);
-    await userEvent.type(input, "Stale editor destination");
-    database = [replacement, secondProject];
-    const refresh = screen.getByRole("button", { name: "Refresh projects" });
-    const reads = vi.mocked(api.listProjects).mock.calls.length;
-    fireEvent.click(refresh);
-    await waitFor(() => expect(api.listProjects).toHaveBeenCalledTimes(reads + 1));
-    await waitFor(() => expect(refresh).not.toBeDisabled());
-    expect(input).toHaveValue("Stale editor destination");
-
-    vi.mocked(api.renameProject).mockRejectedValueOnce(new Error(conflict));
-    await userEvent.type(input, "{Enter}");
-
-    expect(api.renameProject).toHaveBeenCalledExactlyOnceWith(
-      ...projectRenameArguments(initialProject, "Stale editor destination")
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(conflict);
   });
 
   it.each([

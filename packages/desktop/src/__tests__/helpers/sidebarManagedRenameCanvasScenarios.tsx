@@ -192,12 +192,11 @@ export function sidebarManagedRenameCanvasScenarios(bridgeState: RenameBridgeSta
       expect(output).toHaveTextContent('"loading":false');
     });
     if (aRestored)
-      expect(screen.getByRole("textbox", { name: "Project name" })).toHaveValue(current.name);
-    else
-      expect(screen.getByRole("button", { name: current.name })).toHaveAttribute(
-        "data-variant",
-        "secondary"
-      );
+      expect(screen.queryByRole("textbox", { name: "Project name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: current.name })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    );
     expect(
       screen
         .getAllByTestId(`canvas-select-${currentCanvasId}`)

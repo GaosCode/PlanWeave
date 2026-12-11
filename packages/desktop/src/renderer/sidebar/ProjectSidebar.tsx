@@ -1,6 +1,6 @@
 import type { ProjectRenameHandler, TaskCanvasRenameHandler } from "../renameResult";
 import {
-  useEffect,
+  useLayoutEffect,
   useState,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
@@ -14,7 +14,7 @@ import type { createTranslator } from "../i18n";
 import type { AppView, NotificationItem } from "../types";
 import { HistoryNavigationButtons } from "../components/HistoryNavigationButtons";
 import { VerticalResizeHandle } from "../components/VerticalResizeHandle";
-import { ProjectTree } from "./ProjectTree";
+import { matchesProjectRenameTarget, ProjectTree } from "./ProjectTree";
 import { SidebarNav } from "./SidebarNav";
 import type { CanvasAccessRecord } from "@planweave-ai/collaboration-protocol/access/project";
 import type { CollaborationCanvasBindingReplicaProjection } from "../../shared/canvasReplicaIpc";
@@ -130,9 +130,15 @@ export function ProjectSidebar({
   const [collapsedCanvasIds, setCollapsedCanvasIds] = useState<Set<string>>(() => new Set());
   const [renamingProject, setRenamingProject] = useState<DesktopProjectSummary | null>(null);
   const [renameGeneration, setRenameGeneration] = useState(0);
-  useEffect(() => {
-    if (collapsed) setRenamingProject(null);
-  }, [collapsed]);
+  useLayoutEffect(() => {
+    if (
+      renamingProject &&
+      (collapsed ||
+        !projects.some((project) => matchesProjectRenameTarget(project, renamingProject)))
+    ) {
+      setRenamingProject((current) => (current === renamingProject ? null : current));
+    }
+  }, [collapsed, projects, renamingProject]);
 
   if (collapsed) {
     return null;
@@ -218,11 +224,16 @@ export function ProjectSidebar({
     toggleCanvas(canvasId);
   };
 
+  const beginRename = (project?: DesktopProjectSummary) => {
+    setRenamingProject(project ? { ...project } : null);
+    setRenameGeneration((value) => value + 1);
+  };
+
   const copyCanvasToNewProject = async (project: DesktopProjectSummary, canvasId: string) => {
     const createdProject = await handleCopyCanvasToNewProject(project, canvasId);
     if (createdProject) {
       expandProject(createdProject.projectId);
-      setRenamingProject(createdProject);
+      beginRename(createdProject);
     }
   };
 
@@ -249,10 +260,7 @@ export function ProjectSidebar({
         t={t}
       />
       <ProjectTree
-        onRenameStart={(project) => {
-          setRenamingProject(project ?? null);
-          setRenameGeneration((value) => value + 1);
-        }}
+        onRenameStart={beginRename}
         renameScopeKey={JSON.stringify([
           activeView,
           selectedProject?.projectId,
