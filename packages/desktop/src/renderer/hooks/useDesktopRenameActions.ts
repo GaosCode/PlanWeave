@@ -42,28 +42,29 @@ type ProjectRenameReceipt = ProjectRenameRequest & {
   pinMigrationPending: boolean;
 };
 type ProjectPinAction = { project: DesktopProjectSummary; sequence: number; pinned: boolean };
+type ProjectPinActions = { latest: ProjectPinAction; byIdentity: Map<string, ProjectPinAction> };
 
 function takeConfirmedPinTarget(
   session: Map<string, ProjectRenameReceipt>,
   pending: Set<ProjectRenameRequest>,
   receipt: ProjectRenameReceipt,
   catalog: DesktopProjectSummary[],
-  pinActions: Map<string, ProjectPinAction>
+  pinActions: Map<string, ProjectPinActions>
 ) {
   let target = receipt.pinTarget;
   if (!receipt.pinMigrationPending || !target || isDesktopHomeTransitionPending()) return;
   let sequence = receipt.sequence;
   let latestPinAction: ProjectPinAction | undefined;
   while (true) {
-    const action = pinActions.get(target.projectId);
+    const identity = projectIdentityKey(target);
+    const action = pinActions.get(target.projectId)?.byIdentity.get(identity);
     if (
       action &&
       action.sequence > sequence &&
-      (!latestPinAction || action.sequence > latestPinAction.sequence) &&
-      matchesProjectIdentity(action.project, target)
+      (!latestPinAction || action.sequence > latestPinAction.sequence)
     )
       latestPinAction = action;
-    const successor = session.get(projectIdentityKey(target));
+    const successor = session.get(identity);
     if (!successor?.pinTarget || successor.sequence <= sequence) break;
     target = successor.pinTarget;
     sequence = successor.sequence;
@@ -98,7 +99,7 @@ function reconcilePinnedProjects(
   session: Map<string, ProjectRenameReceipt>,
   pending: Set<ProjectRenameRequest>,
   catalog: DesktopProjectSummary[],
-  pinActions: Map<string, ProjectPinAction>,
+  pinActions: Map<string, ProjectPinActions>,
   isCurrent: () => boolean,
   updateSettings: (update: DesktopSettingsUpdate) => void
 ) {
@@ -118,7 +119,7 @@ function reconcilePinnedProjects(
   updateSettings(({ pinnedProjectIds }) => {
     if (!isCurrent() || isDesktopHomeTransitionPending()) return {};
     const nextPinnedProjectIds = pinnedProjectIds.flatMap((id) => {
-      const action = pinActions.get(id);
+      const action = pinActions.get(id)?.latest;
       const migration = migrations.get(id)?.find(({ receipt }) => ownsPin(receipt, action));
       if (!migration) return [id];
       return migration.target.pinned ? [migration.target.projectId] : [];
@@ -161,18 +162,19 @@ export function useDesktopProjectRenamePublication({
   const pendingManagedRenameRecovery = useRef<PendingManagedRenameRecovery | null>(null);
   const catalogPublication = useRef(0);
   const catalogReadPublication = useRef<PublishedProjectCatalog>({ projects: [] });
-  const explicitPinActions = useRef(new Map<string, ProjectPinAction>());
+  const explicitPinActions = useRef(new Map<string, ProjectPinActions>());
   const actionSequence = useRef(0);
   const setProjectPinned = useCallback(
     (project: DesktopProjectSummary, pinned: boolean) => {
       const session = catalogSession.current;
       if (!session || isDesktopHomeTransitionPending()) return;
       const { projectId } = project;
-      explicitPinActions.current.set(projectId, {
-        project,
-        sequence: ++actionSequence.current,
-        pinned
-      });
+      const action = { project, sequence: ++actionSequence.current, pinned };
+      const byIdentity =
+        explicitPinActions.current.get(projectId)?.byIdentity ??
+        new Map<string, ProjectPinAction>();
+      byIdentity.set(projectIdentityKey(project), action);
+      explicitPinActions.current.set(projectId, { latest: action, byIdentity });
       updateSettings(({ pinnedProjectIds }) => {
         if (catalogSession.current !== session || isDesktopHomeTransitionPending()) return {};
         if (pinnedProjectIds.includes(projectId) === pinned) return {};
