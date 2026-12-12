@@ -66,6 +66,80 @@ async function expectPinMenu(project: DesktopProjectSummary, pinned: boolean) {
 
 export function sidebarProjectPinOwnershipScenarios(bridgeState: RenameBridgeState) {
   it.each([
+    "vacant",
+    "copy",
+    "missing",
+    "ambiguous",
+    "opened B"
+  ])("refreshes the physically selected managed project after an external move: %s", async (scenario) => {
+    const owner = { ...terminal, activeCanvasId: "canvas-other" };
+    const copy = {
+      ...intermediate,
+      managedDirectoryIdentity: targetReplacement.managedDirectoryIdentity
+    };
+    const read = deferred<void>();
+    let catalog: DesktopProjectSummary[] = [thirdProject, secondProject, intermediate];
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => catalog),
+      getActiveTaskCanvasId: vi.fn(async (root) => {
+        if (root === owner.rootPath && scenario === "opened B") await read.promise;
+        return catalog.find((project) => project.rootPath === root)?.activeCanvasId ?? null;
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) =>
+        projectSnapshot({
+          graph: { ...graph, tasks: [{ ...graph.tasks[0], title: `Task at ${projectRoot}` }] }
+        })
+      )
+    });
+    bridgeState.api = api;
+    render(
+      <RenameSidebar
+        onError={vi.fn()}
+        initialSelection={intermediate}
+        initialPinnedProjectIds={[intermediate.projectId]}
+      />
+    );
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent(`Task at ${intermediate.rootPath}`));
+    const previous = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(previous?.projectRoot).toBe(intermediate.rootPath);
+    catalog = [thirdProject, secondProject];
+    if (scenario !== "missing") catalog.push(owner);
+    if (scenario === "copy") catalog.push(copy);
+    if (scenario === "ambiguous") catalog.push(original);
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    await userEvent.click(refresh);
+    if (scenario === "opened B") {
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledWith(owner.rootPath);
+      await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+      await waitFor(() => expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`));
+      await act(async () => read.resolve());
+    }
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(api.unwatchPackageFiles).toHaveBeenCalledWith(previous);
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+    if (scenario === "missing" || scenario === "ambiguous") {
+      expect(output).not.toHaveTextContent('"selected":');
+      expect(output).toHaveTextContent('"task":null');
+      expect(readPins(output).pinned).toEqual([]);
+      expect(api.watchPackageFiles).toHaveBeenCalledTimes(1);
+      return;
+    }
+    const selected = scenario === "opened B" ? secondProject : owner;
+    expect(output).toHaveTextContent(`"selected":"${selected.projectId}"`);
+    expect(output).toHaveTextContent(`"canvas":"${selected.activeCanvasId}"`);
+    expect(output).toHaveTextContent(`Task at ${selected.rootPath}`);
+    expect(api.watchPackageFiles).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectRoot: selected.rootPath,
+        workspaceRoot: selected.workspaceRoot,
+        canvasId: selected.activeCanvasId
+      })
+    );
+    if (scenario !== "opened B") expect(readPins(output).pinned).toEqual([owner.projectId]);
+  });
+
+  it.each([
     "only the source is reused",
     "both are reused before the first receipt",
     "the source is reused after the first receipt"

@@ -919,9 +919,10 @@ export function useDesktopProjectLoader({
         }
         if (
           selectedAtRoot?.managedDirectoryIdentity &&
-          currentProject &&
-          !matchesProjectRenameIdentity(currentProject, selectedAtRoot) &&
-          !recovery
+          !recovery &&
+          (currentProject
+            ? !matchesProjectRenameIdentity(currentProject, selectedAtRoot)
+            : !refreshOptions)
         ) {
           const owner = findManagedRenameProject(nextProjects, selectedAtRoot, selectedAtRoot);
           if (owner) return await readRefreshedProject(owner, undefined, true);
