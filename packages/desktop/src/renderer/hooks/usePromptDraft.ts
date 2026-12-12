@@ -4,8 +4,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 export function usePromptDraft(
   scope: string,
   markdown: string | null | undefined,
-  update: ((markdown: string) => Promise<boolean>) | undefined,
-  setError: (message: string | null) => void
+  update: ((markdown: string) => Promise<boolean>) | undefined
 ) {
   const selection = useMemo(() => ({ scope }), [scope]);
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
@@ -58,7 +57,8 @@ export function usePromptDraft(
     [confirmed, selection]
   );
   const save = useCallback(async () => {
-    if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection) return;
+    if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection)
+      return false;
     const generation = lifecycle.current.generation;
     const write = ++lifecycle.current.write;
     const revision = lifecycle.current.revision;
@@ -71,11 +71,12 @@ export function usePromptDraft(
     try {
       const accepted = await update(draft);
       if (accepted && current() && lifecycle.current.revision === revision) setEditDraft(null);
-    } catch (caught) {
-      if (current()) setError(caught instanceof Error ? caught.message : String(caught));
+      return accepted;
+    } catch {
+      return false;
     } finally {
       if (current()) setSubmitted(null);
     }
-  }, [confirmed, draft, edited, selection, setError, update]);
+  }, [confirmed, draft, edited, selection, update]);
   return { draft, dirty, edit, save, saving: submitted !== null };
 }

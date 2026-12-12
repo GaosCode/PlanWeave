@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { harness, save, textbox } from "./helpers/settingsPromptHarness";
+import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import type { DesktopGraphDiagnostics } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
@@ -350,4 +351,62 @@ it("keeps a newer manual refresh pending until its own result arrives", async ()
   });
   expect(result.current.projectRefreshing).toBe(false);
   expect(result.current.error).toBeNull();
+});
+
+describe("settings prompt error ownership", () => {
+  it.each([
+    "policy",
+    "refresh"
+  ] as const)("preserves a newer %s error while an earlier save rejects and can be retried", async (source) => {
+    const h = await harness();
+    const held = deferred<string>();
+    vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(held.promise);
+    fireEvent.change(textbox("Project"), { target: { value: "unsaved draft" } });
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(1);
+    const message = `new ${source}`;
+    if (source === "policy") {
+      vi.mocked(h.bridge.updateProjectPromptPolicy).mockRejectedValueOnce(new Error(message));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("switch", { name: "Inherit global prompt" }));
+      });
+    } else {
+      vi.mocked(h.bridge.listProjects).mockRejectedValueOnce(new Error(message));
+      await act(async () => {
+        await h.current.refreshProjects();
+      });
+    }
+    expect(h.error).toBe(message);
+    await act(async () => held.reject(new Error("old save")));
+    expect(h.error).toBe(message);
+    expect(h.setError).not.toHaveBeenCalledWith("old save");
+    expect(textbox("Project")).toHaveProperty("value", "unsaved draft");
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledTimes(2);
+    expect(h.promptFiles.get(project.rootPath)).toBe("unsaved draft");
+  });
+
+  it.each([
+    "Project",
+    "Global"
+  ] as const)("publishes a current %s save failure once and keeps the draft", async (kind) => {
+    const h = await harness();
+    const failure = new Error("cannot save");
+    if (kind === "Project") vi.mocked(h.bridge.updateProjectPrompt).mockRejectedValueOnce(failure);
+    else vi.mocked(h.bridge.updateGlobalPrompt).mockRejectedValueOnce(failure);
+    fireEvent.change(textbox(kind), { target: { value: "retry later" } });
+    await act(async () => save(kind));
+    expect(h.error).toBe(failure.message);
+    expect(h.setError).toHaveBeenCalledExactlyOnceWith(failure.message);
+    expect(textbox(kind)).toHaveProperty("value", "retry later");
+  });
+
+  it("keeps a rejected save observable to direct callers", async () => {
+    const h = await harness();
+    vi.mocked(h.bridge.updateProjectPrompt).mockRejectedValueOnce(new Error("rejected"));
+    await act(async () => {
+      await expect(h.current.updateProjectPrompt("draft")).rejects.toThrow("rejected");
+    });
+    expect(h.error).toBe("rejected");
+  });
 });

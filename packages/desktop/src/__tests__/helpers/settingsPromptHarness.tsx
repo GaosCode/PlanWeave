@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Profiler } from "react";
+import { useDesktopErrorState } from "../../renderer/hooks/useDesktopErrorState";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { expect, vi } from "vitest";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
@@ -74,8 +75,13 @@ export async function harness(
   };
   let actions!: ReturnType<typeof useLocalProjectActions>;
   let current!: ReturnType<typeof useDesktopProjectSession> & ReturnType<typeof useGlobalPrompt>;
+  let currentError: string | null = null;
   function App({ home }: { home: string }) {
+    const errorState = useDesktopErrorState();
+    currentError = errorState.error;
+    setError.mockImplementation(errorState.setError);
     const local = useDesktopProject({
+      captureErrorClear: errorState.captureErrorClear,
       planweaveHome: home,
       setError,
       t,
@@ -166,6 +172,9 @@ export async function harness(
       const entry = current.projects.find((item) => item.projectId === id);
       if (!entry) throw new Error(`Missing project ${id}`);
       await act(async () => actions.openLocalProject(entry));
+    },
+    get error() {
+      return currentError;
     },
     get current() {
       return current;

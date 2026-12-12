@@ -94,8 +94,7 @@ export function SettingsView({
   const projectDraft = usePromptDraft(
     scope,
     projectPromptMarkdown ?? undefined,
-    updateProjectPrompt,
-    setError
+    updateProjectPrompt
   );
   const previous = useRef({ home, scope, selectedProject, projectDraft });
   const [displacedDraft, setDisplacedDraft] = useState<string | null>(null);
@@ -117,8 +116,7 @@ export function SettingsView({
   const globalDraft = usePromptDraft(
     settings.planweaveHome,
     globalPromptMarkdown ?? null,
-    updateGlobalPrompt,
-    setError
+    updateGlobalPrompt
   );
   const settingsViewportRef = useRef<HTMLDivElement>(null);
   const projectPromptAvailable = Boolean(
