@@ -896,8 +896,8 @@ export function useDesktopProjectLoader({
           return await loadRefreshedProject(requestedProject, options.selectCanvasId);
         }
         const recovery =
-          refreshOptions === undefined && selectedProject?.rootPath === projectRoot
-            ? getRenameRecovery(selectedProject, nextProjects)
+          !refreshOptions && selectedAtRoot
+            ? getRenameRecovery(selectedAtRoot, nextProjects)
             : null;
         const pendingOpen =
           recovery?.accept || reloadsRenamedProject ? getPendingProjectOpen() : undefined;
@@ -906,13 +906,11 @@ export function useDesktopProjectLoader({
           if (!isCatalogCurrent()) return retryProjectCatalog;
           if (!isCurrent()) return false;
         }
-        if (
-          recovery &&
-          !recovery.project &&
-          (!currentProject ||
-            recovery.accept ||
-            (selectedProject && !matchesProjectRenameIdentity(currentProject, selectedProject)))
-        ) {
+        const replaced =
+          currentProject &&
+          selectedAtRoot &&
+          !matchesProjectRenameIdentity(currentProject, selectedAtRoot);
+        if (recovery && !recovery.project && (!currentProject || recovery.accept || replaced)) {
           if (!describesSelection) publishProjectCatalog(nextProjects);
           if (mayAdoptSelection() && recovery.accept?.()) clearInvalidRenameSelection();
           return true;
@@ -920,9 +918,7 @@ export function useDesktopProjectLoader({
         if (
           selectedAtRoot?.managedDirectoryIdentity &&
           !recovery &&
-          (currentProject
-            ? !matchesProjectRenameIdentity(currentProject, selectedAtRoot)
-            : !refreshOptions)
+          (currentProject ? replaced : !refreshOptions)
         ) {
           const owner = findManagedRenameProject(nextProjects, selectedAtRoot, selectedAtRoot);
           if (owner) return await readRefreshedProject(owner, undefined, true);
@@ -934,6 +930,7 @@ export function useDesktopProjectLoader({
           describesSelection &&
           currentProject &&
           hasCurrentCanvas &&
+          !replaced &&
           !reloadsRenamedProject &&
           !recovery?.accept &&
           (hasGraph || isSelectionLoading())

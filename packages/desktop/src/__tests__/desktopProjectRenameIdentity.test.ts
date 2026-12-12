@@ -2,10 +2,23 @@ import {
   createManagedProjectId,
   getProjectOverview,
   initManagedProject,
-  initOrOpenProject
+  initOrOpenProject,
+  listProjects,
+  openProject,
+  renameProject
 } from "@planweave-ai/runtime";
 import type { IpcMainInvokeEvent } from "electron";
-import { access, cp, rename, writeFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  access,
+  stat,
+  cp,
+  rename,
+  writeFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -168,4 +181,59 @@ it("validates the project prompt owner before writing a restored directory", asy
   ).resolves.toBe("fresh");
   expect(await readFile(path(rootPath), "utf8")).toBe("fresh");
   expect(await readFile(path(originalRoot))).toEqual(before);
+});
+
+it("binds external prompt writes to the registry directory and refuses a same-metadata copy", async () => {
+  const source = join(directory, "source");
+  await mkdir(source);
+  const first = await initOrOpenProject(source);
+  const { projectId, kind, createdAt, rootPath, workspaceRoot } = first;
+  const saved = join(directory, "moved");
+  const prompt = join("policy", "project-prompt.md");
+  const { dev, ino, birthtimeMs } = await stat(workspaceRoot);
+  const identity = { projectId, kind, createdAt, rootPath, workspaceRoot };
+  const summaries = [
+    first,
+    await initOrOpenProject(source),
+    await openProject({ projectId }),
+    await getProjectOverview(source),
+    await renameProject(projectId, "Bravo"),
+    ...(await listProjects())
+  ];
+  const original = await readFile(join(workspaceRoot, prompt));
+  await rename(workspaceRoot, saved);
+  await cp(saved, workspaceRoot, { recursive: true });
+  const backup = Buffer.from("Preserve backup\r\n");
+  await writeFile(join(workspaceRoot, prompt), backup);
+  const write = runtimeBridgeProjectHandlers.updateProjectPrompt;
+  await expect(
+    write(event, rootPath, "stale", {
+      ...identity,
+      ...(first.workspaceDirectoryIdentity
+        ? { workspaceDirectoryIdentity: first.workspaceDirectoryIdentity }
+        : {})
+    })
+  ).rejects.toThrow("replaced");
+  for (const summary of summaries) {
+    expect(summary.managedDirectoryIdentity).toBeUndefined();
+    expect(summary.workspaceDirectoryIdentity).toEqual({ dev, ino, birthtimeMs });
+  }
+  await expect(write(event, rootPath, "missing", identity)).rejects.toThrow("replaced");
+  await expect(
+    write(event, rootPath, "incorrect", {
+      ...identity,
+      workspaceDirectoryIdentity: { dev, ino, birthtimeMs: 0 }
+    })
+  ).rejects.toThrow("expectedIdentity");
+  expect(await readFile(join(workspaceRoot, prompt))).toEqual(backup);
+  const reopened = await openProject({ projectId });
+  await expect(
+    write(event, rootPath, "fresh", {
+      ...identity,
+      workspaceDirectoryIdentity: reopened.workspaceDirectoryIdentity
+    })
+  ).resolves.toBe("fresh");
+  expect(await readFile(join(workspaceRoot, prompt), "utf8")).toBe("fresh");
+  expect(await readFile(join(saved, prompt))).toEqual(original);
+  expect((await stat(source)).ino).not.toBe(ino);
 });

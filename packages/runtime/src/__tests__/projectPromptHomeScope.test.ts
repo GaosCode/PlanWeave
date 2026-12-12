@@ -2,7 +2,13 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { initManagedProject, updateDesktopProjectPrompt } from "../desktop/projectApi.js";
+import * as roots from "../fs/projectRootIdentity.js";
+import {
+  initManagedProject,
+  initOrOpenProject,
+  listProjects,
+  updateDesktopProjectPrompt
+} from "../desktop/projectApi.js";
 import * as locks from "../fs/withProjectMutationLock.js";
 import { resolveProjectWorkspace } from "../project.js";
 import {
@@ -185,10 +191,24 @@ it("retains Global Prompt's already captured Home path across directory IO", asy
   });
 });
 
-it("checks the prompt owner inside the real project lock before creating the policy directory", async () => {
+it.each([
+  "managed",
+  "external"
+])("checks the %s prompt owner inside the real project lock before creating the policy directory", async (type) => {
   process.env.PLANWEAVE_HOME = join(root, "home");
-  const project = await initManagedProject("Prompt admission");
-  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
+  const project =
+    type === "managed"
+      ? await initManagedProject("Prompt admission")
+      : await initOrOpenProject(root);
+  const {
+    projectId,
+    createdAt,
+    kind,
+    rootPath,
+    workspaceRoot,
+    managedDirectoryIdentity,
+    workspaceDirectoryIdentity
+  } = project;
   const prompt = join("policy", "project-prompt.md");
   const original = await actual.readFile(join(workspaceRoot, prompt));
   const moved = join(root, "original");
@@ -209,7 +229,8 @@ it("checks the prompt owner inside the real project lock before creating the pol
       kind,
       rootPath,
       workspaceRoot,
-      managedDirectoryIdentity
+      managedDirectoryIdentity,
+      workspaceDirectoryIdentity
     }
   });
   const result = expect(task).rejects.toThrow("identity changed");
@@ -226,4 +247,25 @@ it("checks the prompt owner inside the real project lock before creating the pol
   }
   expect(await actual.readFile(join(moved, prompt))).toEqual(original);
   expect(await actual.readdir(workspaceRoot)).toEqual(["project.json"]);
+});
+
+it("rejects a catalog summary if the registered workspace changes during its read", async () => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const { workspaceRoot } = await initOrOpenProject(root);
+  const capture = roots.captureProjectRootIdentity;
+  const read = vi
+    .spyOn(roots, "captureProjectRootIdentity")
+    .mockImplementationOnce(async (path) => {
+      const before = await capture(path);
+      expect(path).toBe(workspaceRoot);
+      const original = join(root, "moved");
+      await actual.rename(path, original);
+      await actual.cp(original, path, { recursive: true });
+      return before;
+    });
+  try {
+    await expect(listProjects()).rejects.toThrow("identity changed");
+  } finally {
+    read.mockRestore();
+  }
 });

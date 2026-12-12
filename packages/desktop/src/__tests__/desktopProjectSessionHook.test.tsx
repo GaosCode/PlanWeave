@@ -140,6 +140,58 @@ describe("project prompt while selecting a canvas", () => {
   }
 
   it.each([
+    "notice",
+    "refresh"
+  ] as const)("keeps an external workspace draft isolated across a late %s", async (stage) => {
+    const h = await harness();
+    const owner = {
+      ...project,
+      workspaceRoot: "/home/projects/registered",
+      workspaceDirectoryIdentity: { dev: 1, ino: 2, birthtimeMs: 10 }
+    };
+    const copy = {
+      ...owner,
+      workspaceDirectoryIdentity: { ...owner.workspaceDirectoryIdentity, ino: 3 }
+    };
+    await act(async () => h.current.loadProject(owner));
+    editPrompt("original only");
+    const write = vi.mocked(h.bridge.updateProjectPrompt);
+    h.promptFiles.set(owner.rootPath, "backup");
+    if (stage === "notice") {
+      await h.publishProjectBody("backup");
+      write.mockRejectedValueOnce(new Error("replaced"));
+      await act(async () => save("Project"));
+      expect(write).toHaveBeenCalledWith(
+        owner.rootPath,
+        "original only",
+        expect.objectContaining({ workspaceDirectoryIdentity: owner.workspaceDirectoryIdentity })
+      );
+      expect(textbox("Project")).toHaveValue("original only");
+      expect(h.setError).toHaveBeenCalledWith("replaced");
+    } else {
+      vi.mocked(h.bridge.listProjects).mockResolvedValue([copy]);
+      vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(copy.activeCanvasId);
+      await act(async () => {
+        await h.current.refreshProjects();
+      });
+      await act(async () => save("Project"));
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.getByRole("textbox", { name: /unsaved project prompt/i })).toHaveValue(
+        "original only"
+      );
+      expect(textbox("Project")).toHaveValue("backup");
+    }
+    await act(async () => h.current.loadProject(copy));
+    editPrompt("fresh");
+    await act(async () => save("Project"));
+    expect(write).toHaveBeenLastCalledWith(
+      copy.rootPath,
+      "fresh",
+      expect.objectContaining({ workspaceDirectoryIdentity: copy.workspaceDirectoryIdentity })
+    );
+  });
+
+  it.each([
     "conflict",
     "refresh",
     "relocation",

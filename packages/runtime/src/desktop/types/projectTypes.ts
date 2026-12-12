@@ -21,6 +21,7 @@ export type DesktopProjectSummary = {
   rootPath: string;
   sourceRoot: string | null;
   workspaceRoot: string;
+  workspaceDirectoryIdentity?: NonNullable<ProjectRootIdentity>;
   managedDirectoryIdentity?: NonNullable<ProjectRootIdentity>;
   activeCanvasId: string | null;
   taskCanvases: DesktopTaskCanvasSummary[];

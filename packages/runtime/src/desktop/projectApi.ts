@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { optionalReaddir, optionalStat } from "../fs/optionalFile.js";
 import {
   captureProjectRootIdentity,
+  hasReliableProjectRootIdentity,
   assertProjectRootIdentity,
   type ProjectRootIdentity
 } from "../fs/projectRootIdentity.js";
@@ -79,12 +80,13 @@ async function exists(path: string): Promise<boolean> {
 async function projectSummary(
   project: ProjectMetadata,
   workspace: ProjectWorkspace,
-  directoryIdentity?: ProjectRootIdentity
+  directoryIdentity: ProjectRootIdentity
 ): Promise<DesktopProjectSummary> {
   const [activeCanvasId, taskCanvases] = await Promise.all([
     getActiveTaskCanvasId(workspace),
     listTaskCanvases(workspace)
   ]);
+  await assertProjectRootIdentity(workspace.workspaceRoot, directoryIdentity);
   const kind = project.kind === "managed" ? "managed" : "external";
   return {
     projectId: project.id,
@@ -95,13 +97,10 @@ async function projectSummary(
     sourceRoot:
       kind === "managed" ? (project.sourceRoot ?? null) : (project.sourceRoot ?? project.rootPath),
     workspaceRoot: workspace.workspaceRoot,
-    ...(kind === "managed" &&
-    directoryIdentity &&
-    Number.isSafeInteger(directoryIdentity.dev) &&
-    Number.isSafeInteger(directoryIdentity.ino) &&
-    directoryIdentity.ino > 0 &&
-    directoryIdentity.birthtimeMs > 0
-      ? { managedDirectoryIdentity: directoryIdentity }
+    ...(hasReliableProjectRootIdentity(directoryIdentity)
+      ? kind === "managed"
+        ? { managedDirectoryIdentity: directoryIdentity }
+        : { workspaceDirectoryIdentity: directoryIdentity }
       : {}),
     activeCanvasId,
     taskCanvases
@@ -253,7 +252,10 @@ function assertExpectedProjectIdentity(
   operation: "rename" | "prompt" = "rename"
 ): void {
   if (!expected) return;
-  const expectedDirectory = expected.managedDirectoryIdentity;
+  const expectedDirectory =
+    expected.kind === "managed"
+      ? expected.managedDirectoryIdentity
+      : expected.workspaceDirectoryIdentity;
   const currentDirectory = entry?.rootIdentity;
   if (
     entry?.project.id !== projectId ||
@@ -261,6 +263,9 @@ function assertExpectedProjectIdentity(
     entry.project.kind !== expected.kind ||
     entry.project.rootPath !== expected.rootPath ||
     entry.workspaceRoot !== expected.workspaceRoot ||
+    (operation === "prompt" &&
+      !expectedDirectory &&
+      hasReliableProjectRootIdentity(currentDirectory ?? null)) ||
     (expectedDirectory !== undefined &&
       (currentDirectory?.dev !== expectedDirectory.dev ||
         currentDirectory.ino !== expectedDirectory.ino ||
@@ -277,17 +282,26 @@ function promptConflict(projectId: string): string {
   return `Project '${projectId}' was moved, removed, or replaced. The prompt was not saved. Copy your draft before reopening the project.`;
 }
 
-export async function updateDesktopProjectPrompt({
-  expectedIdentity,
-  markdown
-}: DesktopProjectPromptRequest): Promise<string> {
+export async function withDesktopProjectPromptOwner<T>(
+  expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"],
+  apply: (workspace: ProjectWorkspace) => Promise<T>
+): Promise<T> {
   const { projectId } = expectedIdentity;
   const entry = await readRegisteredProject(projectId);
   if (!entry) throw new Error(promptConflict(projectId));
   return withRegisteredProjectMetadataMutation(entry, async (current) => {
     assertExpectedProjectIdentity(current, projectId, expectedIdentity, "prompt");
-    return writeResolvedProjectPrompt(current.workspace, markdown);
+    return apply(current.workspace);
   });
+}
+
+export async function updateDesktopProjectPrompt({
+  expectedIdentity,
+  markdown
+}: DesktopProjectPromptRequest): Promise<string> {
+  return withDesktopProjectPromptOwner(expectedIdentity, (workspace) =>
+    writeResolvedProjectPrompt(workspace, markdown)
+  );
 }
 
 async function readProjectById(
@@ -300,14 +314,7 @@ async function readProjectById(
   }
   const root = await optionalStat(entry.project.rootPath);
   if (!root) return null;
-  const observed = entry.rootIdentity;
-  const directoryIdentity =
-    observed?.dev === root.dev &&
-    observed.ino === root.ino &&
-    observed.birthtimeMs === root.birthtimeMs
-      ? observed
-      : null;
-  return projectSummary(entry.project, entry.workspace, directoryIdentity);
+  return projectSummary(entry.project, entry.workspace, entry.rootIdentity);
 }
 
 export async function resolveDesktopProjectReference(
@@ -674,7 +681,7 @@ export async function renameProject(
         async (current) => {
           const nextProject: ProjectMetadata = { ...current.project, name: nextName };
           await writeJsonFile(current.projectFile, nextProject);
-          return projectSummary(nextProject, current.workspace);
+          return projectSummary(nextProject, current.workspace, current.rootIdentity);
         },
         expectedIdentity
       );
@@ -685,10 +692,11 @@ export async function renameProject(
 export async function initOrOpenProject(rootPath: string): Promise<DesktopProjectSummary> {
   const planweaveHome = resolvePlanweaveHome();
   const workspace = await resolveProjectWorkspaceInHome(rootPath, planweaveHome);
+  const identity = await captureProjectRootIdentity(workspace.workspaceRoot);
   const existing = await readProject(workspace);
-  if (existing) return getProjectOverview(workspace);
+  if (existing) return readProjectOverview(workspace, identity);
   const init = await initWorkspace({ projectRoot: rootPath, planweaveHome, projectGraph: true });
-  return projectSummary(init.project, init.workspace);
+  return getProjectOverview(init.workspace);
 }
 
 export async function initManagedProject(name: string): Promise<DesktopProjectSummary> {
@@ -729,7 +737,7 @@ export async function linkProjectSourceRoot(
       sourceRoot: resolvedSourceRoot
     };
     await writeJsonFile(current.projectFile, nextProject);
-    return projectSummary(nextProject, current.workspace);
+    return projectSummary(nextProject, current.workspace, current.rootIdentity);
   });
 }
 
@@ -750,7 +758,7 @@ export async function unlinkProjectSourceRoot(projectId: string): Promise<Deskto
       sourceRoot: null
     };
     await writeJsonFile(current.projectFile, nextProject);
-    return projectSummary(nextProject, current.workspace);
+    return projectSummary(nextProject, current.workspace, current.rootIdentity);
   });
 }
 
@@ -767,7 +775,7 @@ export async function openProject(input: {
       throw new Error(`Project '${input.projectId}' does not exist.`);
     }
     await ensureFormalProjectGraph(entry.workspace);
-    return projectSummary(entry.project, entry.workspace);
+    return projectSummary(entry.project, entry.workspace, entry.rootIdentity);
   }
   if (input.rootPath) {
     return initOrOpenProject(input.rootPath);
@@ -780,14 +788,18 @@ export async function getProjectOverview(
 ): Promise<DesktopProjectSummary> {
   const workspace =
     typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
-  const directoryIdentity =
-    workspace.kind === "managed" ? await captureProjectRootIdentity(workspace.workspaceRoot) : null;
+  return readProjectOverview(workspace, await captureProjectRootIdentity(workspace.workspaceRoot));
+}
+
+async function readProjectOverview(
+  workspace: ProjectWorkspace,
+  directoryIdentity: ProjectRootIdentity
+) {
   const project = await readProject(workspace);
   if (!project)
     throw new Error(`PlanWeave project '${workspace.rootPath}' has not been initialized.`);
   return withCurrentProjectWorkspace(workspace, async () => {
-    if (directoryIdentity)
-      await assertProjectRootIdentity(workspace.workspaceRoot, directoryIdentity);
+    await assertProjectRootIdentity(workspace.workspaceRoot, directoryIdentity);
     await ensureFormalProjectGraph(workspace);
     return projectSummary(project, workspace, directoryIdentity);
   });

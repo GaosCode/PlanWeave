@@ -5,22 +5,30 @@ import {
   matchesProjectIdentity
 } from "./useProjectPinSettings";
 
+function workspaceIdentity(project: DesktopProjectSummary) {
+  return project.kind === "managed"
+    ? project.managedDirectoryIdentity
+    : project.workspaceDirectoryIdentity;
+}
+
 export function projectInstanceIdentity(project: DesktopProjectSummary) {
-  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
+  const { projectId, createdAt, kind, rootPath, workspaceRoot } = project;
+  const directory = workspaceIdentity(project);
+  const identity = directory && {
+    dev: directory.dev,
+    ino: directory.ino,
+    birthtimeMs: directory.birthtimeMs
+  };
   return {
     projectId,
     createdAt,
     kind,
     rootPath,
     workspaceRoot,
-    ...(managedDirectoryIdentity
-      ? {
-          managedDirectoryIdentity: {
-            dev: managedDirectoryIdentity.dev,
-            ino: managedDirectoryIdentity.ino,
-            birthtimeMs: managedDirectoryIdentity.birthtimeMs
-          }
-        }
+    ...(identity
+      ? kind === "managed"
+        ? { managedDirectoryIdentity: identity }
+        : { workspaceDirectoryIdentity: identity }
       : {})
   };
 }
@@ -33,8 +41,8 @@ export function matchesRenameDirectory(
   project: DesktopProjectSummary,
   expected: DesktopProjectSummary
 ): boolean {
-  const directory = project.managedDirectoryIdentity;
-  const identity = expected.managedDirectoryIdentity;
+  const directory = workspaceIdentity(project);
+  const identity = workspaceIdentity(expected);
   return (
     !identity ||
     (directory?.dev === identity.dev &&

@@ -3,6 +3,12 @@ import { join } from "node:path";
 import { prettifyError, ZodError } from "zod";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { assertCurrentCanvasWorkspaceIdentity } from "../package/assertCurrentCanvasWorkspace.js";
+import {
+  assertProjectRootIdentity,
+  captureProjectRootIdentity,
+  hasReliableProjectRootIdentity,
+  type ProjectRootIdentity
+} from "../fs/projectRootIdentity.js";
 import { optionalStat } from "../fs/optionalFile.js";
 import { initManagedWorkspace } from "../initWorkspace.js";
 import { withManagedProjectCreation } from "./managedProjectCreation.js";
@@ -113,7 +119,8 @@ function managedProjectSummary(
   project: Awaited<ReturnType<typeof initManagedWorkspace>>["project"],
   workspace: ProjectWorkspace,
   taskCanvases: DesktopTaskCanvasSummary[],
-  activeCanvasId: string | null
+  activeCanvasId: string | null,
+  identity: ProjectRootIdentity
 ): DesktopProjectSummary {
   return {
     projectId: project.id,
@@ -123,6 +130,7 @@ function managedProjectSummary(
     rootPath: workspace.workspaceRoot,
     sourceRoot: null,
     workspaceRoot: workspace.workspaceRoot,
+    ...(hasReliableProjectRootIdentity(identity) ? { managedDirectoryIdentity: identity } : {}),
     activeCanvasId,
     taskCanvases
   };
@@ -200,6 +208,7 @@ export async function createProjectFromTaskCanvas(
     return withManagedProjectCreation(
       { name: projectName, planweaveHome, sourceWorkspaces: [source.workspace] },
       async (init) => {
+        const identity = await captureProjectRootIdentity(init.workspace.workspaceRoot);
         const targetWorkspace = await resolveTaskCanvasWorkspace(init.workspace, defaultCanvasId);
         await withPackageFileConsistency(
           [
@@ -218,7 +227,14 @@ export async function createProjectFromTaskCanvas(
         );
         const activeCanvasId = await getActiveTaskCanvasId(init.workspace);
         const taskCanvases = await listTaskCanvases(init.workspace);
-        return managedProjectSummary(init.project, init.workspace, taskCanvases, activeCanvasId);
+        await assertProjectRootIdentity(init.workspace.workspaceRoot, identity);
+        return managedProjectSummary(
+          init.project,
+          init.workspace,
+          taskCanvases,
+          activeCanvasId,
+          identity
+        );
       }
     );
   });
