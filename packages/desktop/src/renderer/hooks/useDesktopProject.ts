@@ -14,7 +14,10 @@ import type {
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
-import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
 import { sameProjectInstance } from "@planweave-ai/runtime/browser";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
@@ -57,6 +60,8 @@ export function useDesktopProject({
   t,
   updateSettings
 }: UseDesktopProjectArgs) {
+  const previousHome = useRef(planweaveHome);
+  const retiringHome = previousHome.current !== planweaveHome;
   const [projects, setProjects] = useState<DesktopProjectSummary[]>([]);
   const [projectLoading, setProjectLoading] = useState(Boolean(bridge));
   const selectionLoading = useRef<DesktopSelectionReceipt | null>(null);
@@ -75,13 +80,14 @@ export function useDesktopProject({
       if (writes.size === 0) pendingCanvasWrites.current.delete(workspaceRoot);
     };
   }, []);
-  const [projectRefreshing, setProjectRefreshing] = useState(false);
-  const [selectedProject, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
+  const [projectState, setSelectedProjectState] = useState<DesktopProjectSummary | null>(null);
+  const selectedProject = retiringHome ? null : projectState;
   const selectedProjectRef = useRef(selectedProject);
   useLayoutEffect(() => {
     selectedProjectRef.current = selectedProject;
   }, [selectedProject]);
-  const [selectedCanvasId, setSelectedCanvasIdState] = useState<string | null>(null);
+  const [canvasState, setSelectedCanvasIdState] = useState<string | null>(null);
+  const selectedCanvasId = retiringHome ? null : canvasState;
   const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
   const [{ graph, graphReadSequence }, setGraphPublication] = useState<{
     graph: DesktopGraphViewModel | null;
@@ -114,6 +120,7 @@ export function useDesktopProject({
 
   const {
     beginProjectRequest,
+    isRenderedSelectionCurrent,
     beginSnapshotRequest,
     beginProjectNavigation,
     beginProjectOpen,
@@ -131,7 +138,7 @@ export function useDesktopProject({
   } = useDesktopProjectSnapshot({
     planweaveHome,
     selectedCanvasId,
-    selectedProjectRoot: selectedProject?.rootPath ?? null,
+    selectedProject,
     setExecutionPlan,
     setGraph,
     setGraphDiagnostics,
@@ -148,7 +155,8 @@ export function useDesktopProject({
 
   const getSelectedProject = useCallback(() => {
     const current = selectedProjectRef.current;
-    return current?.rootPath === currentCanvasRef.current.projectRoot ? current : null;
+    const owner = currentCanvasRef.current.selection.project;
+    return owner && current && sameProjectInstance(current, owner) ? current : null;
   }, [currentCanvasRef]);
   const {
     orderedProjects,
@@ -196,7 +204,7 @@ export function useDesktopProject({
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
       adoptProject(value);
-      selectCanvas(value?.rootPath ?? null, currentCanvasRef.current.canvasId);
+      selectCanvas(value, currentCanvasRef.current.canvasId);
     },
     [adoptProject, currentCanvasRef, selectCanvas]
   );
@@ -204,19 +212,22 @@ export function useDesktopProject({
     (value: SetStateAction<string | null>) => {
       const canvasId =
         typeof value === "function" ? value(currentCanvasRef.current.canvasId) : value;
-      if (currentCanvasRef.current.canvasId !== canvasId) clearProjectState();
-      selectCanvas(currentCanvasRef.current.projectRoot, canvasId);
+      if (currentCanvasRef.current.canvasId !== canvasId) {
+        clearProjectState();
+        selectionLoading.current = null;
+        setProjectLoading(false);
+      }
+      selectCanvas(currentCanvasRef.current.selection.project, canvasId);
       setSelectedCanvasIdState(canvasId);
     },
     [clearProjectState, currentCanvasRef, selectCanvas]
   );
 
   const clearProjectSelection = useCallback(() => {
-    selectCanvas(null, null);
+    selectCanvas(null, null, false, true);
     adoptProject(null);
     setSelectedCanvasIdState(null);
     setExpandedProjectId(null);
-    setProjectRefreshing(false);
   }, [adoptProject, selectCanvas]);
 
   const beginProjectSelection = useCallback(
@@ -230,15 +241,11 @@ export function useDesktopProject({
       const changed = adoptProject(project);
       if (!changed && (previous.canvasId !== canvasId || (canvasId === null && previous.hasGraph)))
         clearProjectState();
-      const receipt = beginSelectionIntent(
-        { projectRoot: project.rootPath, canvasId },
-        preserveNavigation
-      );
+      const receipt = beginSelectionIntent(project, canvasId, preserveNavigation);
       setSelectedCanvasIdState(canvasId);
       setExpandedProjectId(project.projectId);
       selectionLoading.current = receipt;
       setProjectLoading(true);
-      setProjectRefreshing(false);
       if (!preserveError) setError(null);
       return {
         ...receipt,
@@ -275,7 +282,6 @@ export function useDesktopProject({
     },
     [beginProjectSelection, currentCanvasRef]
   );
-  const previousHome = useRef(planweaveHome);
   useLayoutEffect(() => {
     if (previousHome.current === planweaveHome) return;
     previousHome.current = planweaveHome;
@@ -287,6 +293,7 @@ export function useDesktopProject({
 
   const {
     clearInvalidRenameSelection,
+    projectRefreshing,
     promptReadPending,
     promptIsWatched,
     handleOpenProject,
@@ -306,11 +313,12 @@ export function useDesktopProject({
     publishProjectCatalog,
     promptPublication,
     beginProjectSelection,
-    beginSelectionIntent,
+    beginProjectNavigation,
     captureErrorClear,
     captureProjectNavigation,
     captureProjectSelection,
     beginProjectRequest,
+    isRenderedSelectionCurrent,
     beginSnapshotRequest,
     autoSelectInitialProject,
     applyDesktopProjectSnapshot,
@@ -331,7 +339,6 @@ export function useDesktopProject({
     setProjectLoading,
     setProjectPromptMarkdown,
     setProjectPromptPolicy,
-    setProjectRefreshing,
     setProjects,
     setSelectedCanvasId,
     setSelectedProject,
@@ -384,10 +391,11 @@ export function useDesktopProject({
   const isRuntimeAutoRunCurrent = useCallback(() => runtimeAutoRunOwner.current(), []);
 
   const refreshRuntimeState = useCallback(async () => {
-    if (!bridge || !selectedProject || selectedCanvasId === null) {
+    if (!bridge || !selectedProject || selectedCanvasId === null || !isRenderedSelectionCurrent()) {
       return;
     }
     const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const request = beginProjectRequest(canvasRef, "runtime");
     if (!request.isCurrent() || !request.isAutoRunCurrent()) return;
     try {
@@ -400,12 +408,14 @@ export function useDesktopProject({
         () => request.isCurrent() && request.isGraphCurrent()
       );
       if (!request.isCurrent() || !request.isAutoRunCurrent()) return;
-      if (errors.length > 0) setError(errors.join("\n"));
+      if (errors.length > 0) reportError(errors.join("\n"));
     } catch (caught) {
       if (request.isCurrent() && request.isAutoRunCurrent()) throw caught;
     }
   }, [
     applyRuntimeRefreshSnapshot,
+    captureErrorClear,
+    isRenderedSelectionCurrent,
     beginProjectRequest,
     refreshDesktopGraphDiagnostics,
     selectedCanvasId,
@@ -422,6 +432,7 @@ export function useDesktopProject({
   });
 
   useDesktopRuntimeSubscriptions({
+    captureErrorClear,
     currentCanvasRef,
     planweaveHome,
     captureProjectSelection,
@@ -434,7 +445,7 @@ export function useDesktopProject({
   });
 
   const promptSelection = captureProjectSelection();
-  return {
+  const state = {
     acceptEmptyProject,
     awaitingReplacementPrompt,
     beginProjectNavigation,
@@ -491,12 +502,34 @@ export function useDesktopProject({
     todoGroups,
     trackCanvasWrite,
     updateProjectPrompt: async (markdown: string) => {
-      if (!promptSelection.isCurrent() || awaitingReplacementPrompt) return false;
+      if (retiringHome || !promptSelection.isCurrent() || awaitingReplacementPrompt) return false;
       return updateProjectPrompt(markdown);
     },
     updateProjectPromptPolicy: async (patch: Partial<ProjectPromptPolicy>) => {
-      if (!promptSelection.isCurrent() || !projectPromptPolicy) return;
+      if (retiringHome || !promptSelection.isCurrent() || !projectPromptPolicy) return;
       await updateProjectPromptPolicy(patch);
     }
+  };
+  if (!retiringHome) return state;
+  return {
+    ...state,
+    orderedProjects: [],
+    pinnedProjectIds: new Set<string>(),
+    projects: [],
+    expandedProjectId: null,
+    executionPlan: null,
+    graph: null,
+    graphDiagnostics: [],
+    graphReadSequence: 0,
+    layout: null,
+    pendingImportRecoveries: [],
+    projectDiagnostics: [],
+    projectPromptSaveReady: false,
+    projectPromptMarkdown: null,
+    projectPromptPolicy: null,
+    runtimeDiagnostics: [],
+    runtimeRefreshSnapshot: null,
+    statistics: null,
+    todoGroups: null
   };
 }

@@ -11,6 +11,8 @@ import type {
   ProjectPromptPolicy,
   ValidationIssue
 } from "@planweave-ai/runtime";
+import { type ProjectIdentity } from "@planweave-ai/runtime/browser";
+import { nextDesktopSelection, type DesktopSelection } from "./desktopSelection";
 import { bridge } from "../bridge";
 import { isDesktopPerformanceDiagnostic } from "../diagnostics";
 
@@ -68,7 +70,7 @@ function snapshotDiagnosticDomain(diagnostic: ValidationIssue): keyof SnapshotWr
 type UseDesktopProjectSnapshotArgs = {
   planweaveHome: string;
   selectedCanvasId: string | null;
-  selectedProjectRoot: string | null;
+  selectedProject: ProjectIdentity | null;
   setExecutionPlan: (value: DesktopProjectExecutionPlan | null) => void;
   setGraph: (value: DesktopGraphViewModel | null, readSequence: number) => void;
   setGraphDiagnostics: (value: ValidationIssue[]) => void;
@@ -86,7 +88,7 @@ type UseDesktopProjectSnapshotArgs = {
 export function useDesktopProjectSnapshot({
   planweaveHome,
   selectedCanvasId,
-  selectedProjectRoot,
+  selectedProject,
   setExecutionPlan,
   setGraph,
   setGraphDiagnostics,
@@ -100,7 +102,8 @@ export function useDesktopProjectSnapshot({
   setStatistics,
   setTodoGroups
 }: UseDesktopProjectSnapshotArgs) {
-  const currentCanvasRef = useRef<CurrentDesktopCanvasRef>({
+  const currentCanvasRef = useRef<CurrentDesktopCanvasRef & { selection: DesktopSelection }>({
+    selection: nextDesktopSelection(null, planweaveHome, null, null),
     canvasId: null,
     hasGraph: false,
     projectRoot: null
@@ -109,9 +112,7 @@ export function useDesktopProjectSnapshot({
   const snapshotDiagnostics = useRef<ValidationIssue[]>([]);
 
   const lifecycle = useRef({
-    home: planweaveHome,
     mounted: true,
-    generation: 0,
     navigation: 0,
     load: 0,
     graph: 0,
@@ -153,60 +154,68 @@ export function useDesktopProjectSnapshot({
     pendingProjectOpen.current = { settled, finish };
     return { ...navigation, finish };
   }, [beginProjectNavigation]);
-  const invalidateProjectRequests = useCallback(
-    (preserveNavigation = false) => {
-      lifecycle.current.generation += 1;
+  const selectCanvas = useCallback(
+    (
+      project: ProjectIdentity | null,
+      canvasId: string | null,
+      preserveNavigation = false,
+      renew = false,
+      home = currentCanvasRef.current.selection.home
+    ) => {
+      const current = currentCanvasRef.current;
+      const selection = nextDesktopSelection(current.selection, home, project, canvasId, renew);
+      if (selection === current.selection) return;
       if (!preserveNavigation) invalidateProjectNavigation();
+      currentCanvasRef.current = {
+        selection,
+        projectRoot: project?.rootPath ?? null,
+        canvasId,
+        hasGraph:
+          selection.project === current.selection.project &&
+          canvasId === current.canvasId &&
+          current.hasGraph
+      };
     },
     [invalidateProjectNavigation]
-  );
-  useLayoutEffect(() => {
-    if (lifecycle.current.home === planweaveHome) return;
-    lifecycle.current.home = planweaveHome;
-    invalidateProjectRequests();
-    setProjectPromptMarkdown(null);
-    setProjectPromptPolicy(null);
-  }, [invalidateProjectRequests, planweaveHome, setProjectPromptMarkdown, setProjectPromptPolicy]);
-  const selectCanvas = useCallback(
-    (projectRoot: string | null, canvasId: string | null, preserveNavigation = false) => {
-      const current = currentCanvasRef.current;
-      if (current.projectRoot !== projectRoot || current.canvasId !== canvasId) {
-        invalidateProjectRequests(preserveNavigation);
-        currentCanvasRef.current = { projectRoot, canvasId, hasGraph: false };
-      }
-    },
-    [invalidateProjectRequests]
   );
   useLayoutEffect(() => {
     lifecycle.current.mounted = true;
     return () => {
       lifecycle.current.mounted = false;
-      invalidateProjectRequests();
+      selectCanvas(null, null, false, true);
     };
-  }, [invalidateProjectRequests]);
+  }, [selectCanvas]);
   useLayoutEffect(() => {
-    selectCanvas(selectedProjectRoot, selectedCanvasId);
-  }, [selectedCanvasId, selectedProjectRoot, selectCanvas]);
+    selectCanvas(selectedProject, selectedCanvasId, false, false, planweaveHome);
+  }, [selectedCanvasId, selectedProject, planweaveHome, selectCanvas]);
 
-  const captureProjectSelection = useCallback((category?: "projects"): DesktopSelectionReceipt => {
-    const generation = lifecycle.current.generation;
-    const sequence = category ? ++lifecycle.current[category] : null;
-    return {
-      isCurrent: () =>
-        lifecycle.current.mounted &&
-        lifecycle.current.generation === generation &&
-        (!category || lifecycle.current[category] === sequence)
-    };
-  }, []);
+  const captureProjectSelection = useCallback(
+    (category?: "projects"): DesktopSelectionReceipt & { selection: DesktopSelection } => {
+      const selection = currentCanvasRef.current.selection;
+      const sequence = category ? ++lifecycle.current[category] : null;
+      return {
+        selection,
+        isCurrent: () =>
+          lifecycle.current.mounted &&
+          currentCanvasRef.current.selection === selection &&
+          (!category || lifecycle.current[category] === sequence)
+      };
+    },
+    []
+  );
   const beginSelectionIntent = useCallback(
-    (canvas?: { projectRoot: string; canvasId: string | null }, preserveNavigation = false) => {
-      invalidateProjectRequests(preserveNavigation);
-      if (canvas) selectCanvas(canvas.projectRoot, canvas.canvasId, preserveNavigation);
+    (project: ProjectIdentity, canvasId: string | null, preserveNavigation = false) => {
+      selectCanvas(project, canvasId, preserveNavigation, true);
       return captureProjectSelection();
     },
-    [captureProjectSelection, invalidateProjectRequests, selectCanvas]
+    [captureProjectSelection, selectCanvas]
   );
 
+  const renderedSelection = currentCanvasRef.current.selection;
+  const isRenderedSelectionCurrent = useCallback(
+    () => lifecycle.current.mounted && currentCanvasRef.current.selection === renderedSelection,
+    [renderedSelection]
+  );
   const beginProjectRequest = useCallback(
     (
       canvas: { projectRoot: string; canvasId?: string | null },
@@ -221,7 +230,7 @@ export function useDesktopProjectSnapshot({
         | "diagnostics"
         | "autoRun"
     ) => {
-      const generation = lifecycle.current.generation;
+      const selection = currentCanvasRef.current.selection;
       const targetsCurrentCanvas =
         lifecycle.current.mounted &&
         currentCanvasRef.current.projectRoot === canvas.projectRoot &&
@@ -238,9 +247,7 @@ export function useDesktopProjectSnapshot({
       const isSelectionCurrent = () =>
         targetsCurrentCanvas &&
         lifecycle.current.mounted &&
-        lifecycle.current.generation === generation &&
-        currentCanvasRef.current.projectRoot === canvas.projectRoot &&
-        currentCanvasRef.current.canvasId === canvas.canvasId;
+        currentCanvasRef.current.selection === selection;
       return {
         graphSequence,
         isSelectionCurrent,
@@ -287,7 +294,6 @@ export function useDesktopProjectSnapshot({
   );
 
   const clearProjectState = useCallback(() => {
-    invalidateProjectRequests(true);
     snapshotDiagnostics.current = [];
     currentCanvasRef.current.hasGraph = false;
     setGraph(null, 0);
@@ -303,7 +309,6 @@ export function useDesktopProjectSnapshot({
     setProjectPromptPolicy(null);
     setPendingImportRecoveries([]);
   }, [
-    invalidateProjectRequests,
     setExecutionPlan,
     setGraph,
     setGraphDiagnostics,
@@ -434,6 +439,7 @@ export function useDesktopProjectSnapshot({
   return {
     beginProjectNavigation,
     beginProjectOpen,
+    isRenderedSelectionCurrent,
     captureProjectNavigation,
     getPendingProjectOpen,
     beginSelectionIntent,

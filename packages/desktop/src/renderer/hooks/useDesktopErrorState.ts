@@ -23,3 +23,11 @@ export function useDesktopErrorState() {
   }, [setError]);
   return { error, setError, captureErrorClear };
 }
+
+export function captureDesktopErrorPublisher(
+  captureErrorClear: CaptureDesktopErrorClear | undefined,
+  publish: (message: string) => void
+) {
+  const current = captureErrorClear?.();
+  return current ? (message: string) => current(() => publish(message)) : publish;
+}

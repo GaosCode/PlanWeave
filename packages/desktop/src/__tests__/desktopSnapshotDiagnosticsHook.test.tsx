@@ -133,3 +133,221 @@ describe("snapshot diagnostics ownership", () => {
     expect(result.current.projectDiagnostics).toEqual([latestDiagnostic]);
   });
 });
+
+async function mountOwnedSession() {
+  const snapshot = projectSnapshot({
+    projectPromptPolicy: { includeGlobalPrompt: true },
+    projectPromptMarkdown: "first"
+  });
+  const api = createDesktopBridgeMock({
+    listProjects: vi.fn().mockResolvedValue([project]),
+    getDesktopProjectSnapshot: vi.fn().mockResolvedValue(snapshot),
+    readProjectPrompt: vi.fn().mockResolvedValue("first")
+  });
+  vi.stubGlobal("planweave", api);
+  vi.resetModules();
+  const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
+  const { useDesktopErrorState } = await import("../renderer/hooks/useDesktopErrorState");
+  const t = createTranslator("en"),
+    updateSettings = vi.fn();
+  const hook = renderHook(
+    () => {
+      const errors = useDesktopErrorState();
+      return {
+        ...errors,
+        ...useDesktopProject({ planweaveHome: "home", t, updateSettings, ...errors })
+      };
+    },
+    { reactStrictMode: true }
+  );
+  await waitFor(() => expect(hook.result.current.projectLoading).toBe(false));
+  expect(hook.result.current.graph).toBe(graph);
+  return { ...hook, api };
+}
+
+describe("publication order within one selection", () => {
+  it.each([
+    "resolve",
+    "reject"
+  ])("ignores superseded policy %s after a newer snapshot", async (outcome) => {
+    const { result, api } = await mountOwnedSession();
+    const pending = deferred<{ includeGlobalPrompt: boolean }>();
+    vi.mocked(api.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+    let save!: Promise<void>;
+    act(() => {
+      save = result.current.updateProjectPromptPolicy({ includeGlobalPrompt: false });
+    });
+    await act(async () => {
+      await result.current.refreshProjectDerivedState({ includePrompt: true });
+    });
+    await act(async () => {
+      if (outcome === "resolve") pending.resolve({ includeGlobalPrompt: false });
+      else pending.reject(new Error("superseded policy failure"));
+      await save;
+    });
+    expect(result.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: true });
+    expect(result.current.error).toBeNull();
+  });
+
+  it.each([
+    "resolve",
+    "reject"
+  ])("ends manual refresh when a summary takes over before %s", async (outcome) => {
+    const { result, api } = await mountOwnedSession();
+    const pending = deferred<(typeof project)[]>();
+    vi.mocked(api.listProjects).mockReturnValueOnce(pending.promise);
+    let refresh!: Promise<unknown>;
+    act(() => {
+      refresh = result.current.refreshProjects();
+    });
+    expect(result.current.projectRefreshing).toBe(true);
+    await act(async () => {
+      await result.current.refreshProjectSummary(project.rootPath);
+    });
+    await act(async () => {
+      if (outcome === "resolve") pending.resolve([]);
+      else pending.reject(new Error("older list failed"));
+      await refresh;
+    });
+    expect(result.current.projectRefreshing).toBe(false);
+    expect(result.current.graph).toBe(graph);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("protects a newer navigation from a late summary for a different canvas", async () => {
+    const { result, api } = await mountOwnedSession();
+    const pending = deferred<(typeof project)[]>();
+    vi.mocked(api.listProjects).mockReturnValueOnce(pending.promise);
+    const summary = result.current.refreshProjectSummary(project.rootPath, "old");
+    const newer = result.current.beginProjectNavigation();
+    await act(async () => {
+      pending.resolve([project]);
+      await summary;
+    });
+    expect(newer.isCurrent()).toBe(true);
+    expect(result.current.selectedCanvasId).toBe(project.activeCanvasId);
+    expect(result.current.graph).toBe(graph);
+  });
+
+  it("discards old graph and summary refresh callbacks invoked after workspace replacement", async () => {
+    const { result, api } = await mountOwnedSession();
+    const old = result.current;
+    const copy = { ...project, workspaceDirectoryIdentity: { dev: 1, ino: 2, birthtimeMs: 3 } };
+    await act(async () => {
+      await result.current.loadProject(copy);
+    });
+    vi.mocked(api.listProjects).mockClear();
+    vi.mocked(api.getGraphViewModel).mockResolvedValueOnce({ ...graph, graphVersion: "removed" });
+    await act(async () => {
+      await old.refreshGraph();
+      await old.refreshProjectSummary(project.rootPath);
+    });
+    expect(api.getGraphViewModel).not.toHaveBeenCalled();
+    expect(api.listProjects).not.toHaveBeenCalled();
+    expect(result.current.selectedProject).toEqual(copy);
+    expect(result.current.graph).toBe(graph);
+  });
+
+  it.each([
+    "snapshot",
+    "watch"
+  ])("keeps a manual refresh error when older %s fails", async (domain) => {
+    const { result, api } = await mountOwnedSession();
+    const watch = deferred<void>();
+    const snapshot = deferred<ReturnType<typeof projectSnapshot>>();
+    if (domain === "snapshot")
+      vi.mocked(api.getDesktopProjectSnapshot).mockReturnValueOnce(snapshot.promise);
+    else vi.mocked(api.watchRuntimeState).mockReturnValueOnce(watch.promise);
+    let active!: Promise<void>;
+    await act(async () => {
+      active = result.current.loadProject({
+        ...project,
+        rootPath: "/other",
+        workspaceRoot: "/other"
+      });
+    });
+    vi.mocked(api.listProjects).mockRejectedValueOnce(new Error("manual refresh failure"));
+    await act(async () => {
+      await result.current.refreshProjects();
+    });
+    expect(result.current.error).toBe("manual refresh failure");
+    await act(async () => {
+      (domain === "snapshot" ? snapshot : watch).reject(new Error("late background failure"));
+      await active;
+    });
+    expect(result.current.error).toBe("manual refresh failure");
+    expect(result.current.projectLoading).toBe(false);
+  });
+});
+
+it("reports a conflict on the latest policy write even after a fresh policy is published", async () => {
+  const { result, api } = await mountOwnedSession();
+  const { DesktopCommandError } = await import("../shared/desktopCommandFailure");
+  const pending = deferred<{ includeGlobalPrompt: boolean }>();
+  vi.mocked(api.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+  const write = result.current.updateProjectPromptPolicy({ includeGlobalPrompt: false });
+  await act(async () => {
+    await result.current.refreshProjectDerivedState({ includePrompt: true });
+  });
+  await act(async () => {
+    pending.reject(
+      new DesktopCommandError({
+        kind: "conflict",
+        code: "project_prompt_owner_changed",
+        message: "owner changed",
+        retryable: false
+      })
+    );
+    await write;
+  });
+  expect(result.current.error).toBe("owner changed");
+  expect(result.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: true });
+});
+
+it("accepts an independent policy when graph loading fails and clears only graph diagnostics on retry", async () => {
+  const { result, api } = await mountOwnedSession();
+  vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce({
+    ...failedSnapshot(["graph", "layout"]),
+    graph: null,
+    projectPromptPolicy: { includeGlobalPrompt: false }
+  });
+  await act(async () => {
+    await result.current.refreshProjectDerivedState({ includePrompt: true, includeLayout: true });
+  });
+  expect(result.current.graph).toBeNull();
+  expect(result.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: false });
+  expect(result.current.projectDiagnostics.map((item) => item.path)).toEqual(["graph", "layout"]);
+  vi.mocked(api.getGraphViewModel).mockResolvedValueOnce(graph);
+  await act(async () => {
+    await result.current.refreshGraph();
+  });
+  expect(result.current.graph).toBe(graph);
+  expect(result.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: false });
+  expect(result.current.projectDiagnostics.map((item) => item.path)).toEqual(["layout"]);
+});
+
+it("keeps a newer manual refresh pending until its own result arrives", async () => {
+  const { result, api } = await mountOwnedSession();
+  const earlier = deferred<(typeof project)[]>(),
+    later = deferred<(typeof project)[]>();
+  vi.mocked(api.listProjects)
+    .mockReturnValueOnce(earlier.promise)
+    .mockReturnValueOnce(later.promise);
+  let first!: Promise<unknown>, second!: Promise<unknown>;
+  act(() => {
+    first = result.current.refreshProjects();
+    second = result.current.refreshProjects();
+  });
+  await act(async () => {
+    earlier.reject(new Error("earlier"));
+    await first;
+  });
+  expect(result.current.projectRefreshing).toBe(true);
+  expect(result.current.error).toBeNull();
+  await act(async () => {
+    later.resolve([project]);
+    await second;
+  });
+  expect(result.current.projectRefreshing).toBe(false);
+  expect(result.current.error).toBeNull();
+});

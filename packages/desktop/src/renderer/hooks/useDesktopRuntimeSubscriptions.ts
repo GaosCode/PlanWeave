@@ -7,11 +7,16 @@ import type {
 import { bridge } from "../bridge";
 import { isDesktopHomeTransitionPending } from "../desktopHomeTransition";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 import type { CurrentDesktopCanvasRef, DesktopSelectionReceipt } from "./useDesktopProjectSnapshot";
 
 const externalRuntimeRefreshIntervalMs = 30_000;
 
 type UseDesktopRuntimeSubscriptionsArgs = {
+  captureErrorClear?: CaptureDesktopErrorClear;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
   planweaveHome: string;
   captureProjectSelection: () => DesktopSelectionReceipt;
@@ -44,6 +49,7 @@ function runtimeStateEventMatchesCanvas(
 }
 
 export function useDesktopRuntimeSubscriptions({
+  captureErrorClear,
   currentCanvasRef,
   planweaveHome,
   captureProjectSelection,
@@ -67,17 +73,18 @@ export function useDesktopRuntimeSubscriptions({
     ) {
       return;
     }
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const request = captureProjectSelection();
     externalRefreshInFlightRef.current = request;
     void refreshRuntimeState()
       .catch((caught: unknown) => {
-        if (request.isCurrent()) setError(errorMessage(caught));
+        if (request.isCurrent()) reportError(errorMessage(caught));
       })
       .finally(() => {
         if (externalRefreshInFlightRef.current === request)
           externalRefreshInFlightRef.current = null;
       });
-  }, [captureProjectSelection, refreshRuntimeState, setError]);
+  }, [captureErrorClear, captureProjectSelection, refreshRuntimeState, setError]);
 
   useEffect(() => {
     if (!bridge || !selectedProject) {
@@ -105,20 +112,22 @@ export function useDesktopRuntimeSubscriptions({
       },
       selectedCanvasId
     );
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const request = captureProjectSelection();
     let active = true;
     void runtimeBridge.watchRuntimeState(registration.reference).catch((caught: unknown) => {
       registration.retire();
-      if (active && request.isCurrent()) setError(errorMessage(caught));
+      if (active && request.isCurrent()) reportError(errorMessage(caught));
     });
     return () => {
       active = false;
       registration.retire();
       void runtimeBridge.unwatchRuntimeState(registration.reference).catch((caught: unknown) => {
-        if (request.isCurrent()) setError(errorMessage(caught));
+        if (request.isCurrent()) reportError(errorMessage(caught));
       });
     };
   }, [
+    captureErrorClear,
     captureProjectSelection,
     currentCanvasRef,
     graphAvailable,
@@ -140,9 +149,10 @@ export function useDesktopRuntimeSubscriptions({
       if (!runtimeStateEventMatchesCanvas(event, selectedProject, selectedCanvasId)) {
         return;
       }
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
       const request = captureProjectSelection();
       void refreshGraph().catch((caught: unknown) => {
-        if (active && request.isCurrent()) setError(errorMessage(caught));
+        if (active && request.isCurrent()) reportError(errorMessage(caught));
       });
     });
     return () => {
@@ -150,6 +160,7 @@ export function useDesktopRuntimeSubscriptions({
       unsubscribe();
     };
   }, [
+    captureErrorClear,
     captureProjectSelection,
     planweaveHome,
     refreshGraph,

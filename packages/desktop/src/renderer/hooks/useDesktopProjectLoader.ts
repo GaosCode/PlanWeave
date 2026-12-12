@@ -15,12 +15,15 @@ import type {
   ValidationIssue,
   ProjectPromptPolicy
 } from "@planweave-ai/runtime";
-import { DesktopCommandError } from "../../shared/desktopCommandFailure";
+import { useDesktopPromptWrites } from "./useDesktopPromptWrites";
 import { bridge, desktopCanvasReference } from "../bridge";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
 import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
-import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 import type { PendingCanvasWrite } from "./useDesktopProject";
 import {
   findManagedRenameProject,
@@ -62,7 +65,7 @@ type UseDesktopProjectLoaderArgs = {
     canvasId: string | null,
     preserveError?: boolean
   ) => DesktopSelectionReceipt & { finishLoading: () => void };
-  beginSelectionIntent: SnapshotState["beginSelectionIntent"];
+  beginProjectNavigation: SnapshotState["beginProjectNavigation"];
   captureErrorClear?: CaptureDesktopErrorClear;
   captureProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: SnapshotState["captureProjectSelection"];
@@ -97,7 +100,7 @@ type UseDesktopProjectLoaderArgs = {
   setProjectLoading: (value: boolean) => void;
   setProjectPromptMarkdown: (value: string | null) => void;
   setProjectPromptPolicy: (value: ProjectPromptPolicy | null) => void;
-  setProjectRefreshing: (value: boolean) => void;
+  isRenderedSelectionCurrent: () => boolean;
   setProjects: Dispatch<SetStateAction<DesktopProjectSummary[]>>;
   setSelectedCanvasId: Dispatch<SetStateAction<string | null>>;
   setSelectedProject: (value: DesktopProjectSummary | null) => void;
@@ -117,7 +120,7 @@ export function useDesktopProjectLoader({
   promptPublication,
   planweaveHome,
   beginProjectSelection,
-  beginSelectionIntent,
+  beginProjectNavigation,
   captureErrorClear,
   captureProjectNavigation,
   captureProjectSelection,
@@ -142,7 +145,7 @@ export function useDesktopProjectLoader({
   setProjectLoading,
   setProjectPromptMarkdown,
   setProjectPromptPolicy,
-  setProjectRefreshing,
+  isRenderedSelectionCurrent,
   setProjects,
   setSelectedCanvasId,
   setSelectedProject,
@@ -157,10 +160,18 @@ export function useDesktopProjectLoader({
     setPromptRead(owner);
     return () => setPromptRead((active) => (active === owner ? null : active));
   }, []);
-  const promptWrites = useRef({ markdown: 0, policy: 0 });
-  const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
-    null
-  );
+  const [refreshOwner, setRefreshOwner] = useState<DesktopSelectionReceipt | null>(null);
+  const { latestPromptWrite, updateProjectPrompt, updateProjectPromptPolicy } =
+    useDesktopPromptWrites({
+      beginProjectRequest,
+      selectedProject,
+      selectedCanvasId,
+      setProjectPromptMarkdown,
+      setProjectPromptPolicy,
+      promptPublication,
+      captureErrorClear,
+      setError
+    });
   type PackageWatch = ReturnType<typeof beginDesktopWatchRegistration> & {
     isCurrent: () => boolean;
     registered: boolean;
@@ -224,7 +235,7 @@ export function useDesktopProjectLoader({
         afterProjectRename,
         isOwnerCurrent,
         throwOnErrors,
-        reportError = setError,
+        reportError: publishError = setError,
         preparedSnapshot
       }: {
         afterProjectRename?: boolean;
@@ -243,6 +254,7 @@ export function useDesktopProjectLoader({
         selection.finishLoading();
         return;
       }
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, publishError);
       if (afterProjectRename) renameLoadOwner.current = { selection, project };
       const canvasRef = desktopCanvasReference(project, canvasId);
       const loadRequest = beginProjectRequest(canvasRef, "load");
@@ -468,6 +480,8 @@ export function useDesktopProjectLoader({
       clearInvalidRenameSelection,
       confirmWatchedPrompt,
       getPendingProjectOpen,
+      captureErrorClear,
+      latestPromptWrite,
       captureRenameCatalog,
       refreshDesktopGraphDiagnostics,
       setError,
@@ -493,6 +507,7 @@ export function useDesktopProjectLoader({
     }
     let cancelled = false;
     const request = captureProjectSelection("projects");
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     void readProjectCatalog(
       bridge,
       () => !cancelled && request.isCurrent(),
@@ -516,7 +531,7 @@ export function useDesktopProjectLoader({
       .catch((caught: unknown) => {
         if (cancelled || !request.isCurrent()) return;
         setProjectLoading(false);
-        setError(errorMessage(caught));
+        reportError(errorMessage(caught));
       })
       .finally(() => {
         if (!cancelled) initialProjectsLoaded.current = true;
@@ -526,6 +541,7 @@ export function useDesktopProjectLoader({
     };
   }, [
     captureProjectSelection,
+    captureErrorClear,
     loadProject,
     planweaveHome,
     readProjectCatalog,
@@ -537,7 +553,13 @@ export function useDesktopProjectLoader({
 
   const refreshGraph = useCallback(
     async ({ isOwnerCurrent, onReadStarted }: DesktopGraphRefreshOptions = {}) => {
-      if (!bridge || !selectedProject || selectedCanvasId === null || isOwnerCurrent?.() === false)
+      if (
+        !bridge ||
+        !selectedProject ||
+        selectedCanvasId === null ||
+        !isRenderedSelectionCurrent() ||
+        isOwnerCurrent?.() === false
+      )
         return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
       const request = beginProjectRequest(canvasRef, "graph");
@@ -556,6 +578,7 @@ export function useDesktopProjectLoader({
     },
     [
       beginProjectRequest,
+      isRenderedSelectionCurrent,
       refreshDesktopGraphDiagnostics,
       selectedCanvasId,
       selectedProject,
@@ -570,10 +593,12 @@ export function useDesktopProjectLoader({
         !bridge ||
         !selectedProject ||
         selectedCanvasId === null ||
+        !isRenderedSelectionCurrent() ||
         options.isOwnerCurrent?.() === false
       )
         return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
       const watch = packageWatch.current?.registered ? packageWatch.current : null;
       const request = beginSnapshotRequest(
         canvasRef,
@@ -619,7 +644,7 @@ export function useDesktopProjectLoader({
         }
         const errors = publishSnapshotDiagnostics();
         if (errors.length > 0) {
-          setError(errors.join("\n"));
+          reportError(errors.join("\n"));
           if (options.throwOnErrors) throw new Error(errors.join("\n"));
         }
       } catch (caught) {
@@ -633,6 +658,8 @@ export function useDesktopProjectLoader({
       beginPromptRead,
       beginSnapshotRequest,
       confirmWatchedPrompt,
+      captureErrorClear,
+      isRenderedSelectionCurrent,
       refreshDesktopGraphDiagnostics,
       selectedCanvasId,
       selectedProject,
@@ -640,107 +667,24 @@ export function useDesktopProjectLoader({
     ]
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a Home switch reloads the current project's authority; selection loads already include it.
-  useEffect(() => {
-    if (!selectedProject) return;
-    const request = beginProjectRequest(
-      desktopCanvasReference(selectedProject, selectedCanvasId),
-      "prompt"
-    );
-    void refreshProjectDerivedState({ includePrompt: true }).catch((caught: unknown) => {
-      if (request.isSelectionCurrent()) setError(errorMessage(caught));
-    });
-  }, [planweaveHome]);
-
   const refreshGraphAndLayout = useCallback(async () => {
     await refreshProjectDerivedState({ includeLayout: true });
   }, [refreshProjectDerivedState]);
 
-  const updateProjectPromptPolicy = useCallback(
-    async (patch: Partial<ProjectPromptPolicy>) => {
-      if (!bridge || !selectedProject) {
-        return;
-      }
-      const request = beginProjectRequest(
-        desktopCanvasReference(selectedProject, selectedCanvasId),
-        "promptPolicy"
-      );
-      if (!request.isSelectionCurrent()) return;
-      const write = ++promptWrites.current.policy;
-      const current = () => request.isSelectionCurrent() && promptWrites.current.policy === write;
-      try {
-        const updated = await bridge.updateProjectPromptPolicy(
-          selectedProject.rootPath,
-          patch,
-          projectInstanceIdentity(selectedProject)
-        );
-        if (current()) setProjectPromptPolicy(updated);
-      } catch (caught) {
-        if (current()) setError(errorMessage(caught));
-      }
-    },
-    [beginProjectRequest, selectedCanvasId, selectedProject, setError, setProjectPromptPolicy]
-  );
-
-  const updateProjectPrompt = useCallback(
-    async (markdown: string): Promise<boolean> => {
-      if (!bridge || !selectedProject) return false;
-      const request = beginProjectRequest(
-        desktopCanvasReference(selectedProject, selectedCanvasId),
-        "prompt"
-      );
-      if (!request.isSelectionCurrent()) return false;
-      const write = ++promptWrites.current.markdown;
-      const publication = promptPublication.current;
-      const current = () => request.isSelectionCurrent() && promptWrites.current.markdown === write;
-      try {
-        const result = bridge.updateProjectPrompt(
-          selectedProject.rootPath,
-          markdown,
-          projectInstanceIdentity(selectedProject)
-        );
-        latestPromptWrite.current = {
-          isCurrent: request.isCurrent,
-          stored: result.then(
-            () => true,
-            () => false
-          )
-        };
-        const updated = await result;
-        if (!current()) return false;
-        if (promptPublication.current === publication) setProjectPromptMarkdown(updated);
-        return true;
-      } catch (caught) {
-        const conflict =
-          caught instanceof DesktopCommandError && caught.code === "project_prompt_owner_changed";
-        if (current() && (conflict || promptPublication.current === publication)) {
-          setError(errorMessage(caught));
-          throw caught;
-        }
-      }
-      return false;
-    },
-    [
-      beginProjectRequest,
-      promptPublication,
-      selectedCanvasId,
-      selectedProject,
-      setError,
-      setProjectPromptMarkdown
-    ]
-  );
-
   const refreshProjectSummary = useCallback(
     async (projectRoot: string, canvasId?: string | null) => {
-      if (!bridge) {
-        return null;
-      }
+      if (!bridge || !isRenderedSelectionCurrent()) return null;
+      const navigation = captureProjectNavigation();
       const request = captureProjectSelection("projects");
       return (
         (await readProjectCatalog(bridge, request.isCurrent, (nextProjects) => {
           publishProjectCatalog(nextProjects);
           const project = nextProjects.find((item) => item.rootPath === projectRoot) ?? null;
-          if (project && currentCanvasRef.current.projectRoot === projectRoot) {
+          if (
+            project &&
+            navigation.isCurrent() &&
+            currentCanvasRef.current.projectRoot === projectRoot
+          ) {
             setSelectedProject(project);
             if (canvasId !== undefined) setSelectedCanvasId(canvasId);
           }
@@ -750,6 +694,8 @@ export function useDesktopProjectLoader({
     },
     [
       captureProjectSelection,
+      isRenderedSelectionCurrent,
+      captureProjectNavigation,
       currentCanvasRef,
       readProjectCatalog,
       publishProjectCatalog,
@@ -786,7 +732,8 @@ export function useDesktopProjectLoader({
       let loadOwner: DesktopSelectionReceipt | null = null;
       const isCurrent = () => (loadOwner ?? request).isCurrent() && options.isCurrent?.() !== false;
       const mayAdoptSelection = () => isCurrent() && navigation.isCurrent();
-      setProjectRefreshing(true);
+      const owner = request;
+      setRefreshOwner(owner);
       const publishCatalog = async (
         nextProjects: DesktopProjectSummary[],
         isCatalogCurrent: () => boolean
@@ -961,7 +908,7 @@ export function useDesktopProjectLoader({
         if (options.throwOnErrors) throw caught;
         return false;
       } finally {
-        if (request.isCurrent()) setProjectRefreshing(false);
+        setRefreshOwner((current) => (current === owner ? null : current));
       }
     },
     [
@@ -982,7 +929,6 @@ export function useDesktopProjectLoader({
       selectedProject,
       setError,
       setExpandedProjectId,
-      setProjectRefreshing,
       publishProjectCatalog,
       setSelectedProject
     ]
@@ -993,7 +939,8 @@ export function useDesktopProjectLoader({
       setError(t("openProjectBridgeUnavailable"));
       return false;
     }
-    const request = beginSelectionIntent();
+    const request = beginProjectNavigation();
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     try {
       const selectedPath = await bridge.chooseProjectFolder();
       if (!request.isCurrent() || !selectedPath) {
@@ -1007,10 +954,11 @@ export function useDesktopProjectLoader({
       await loadProject(project);
       return true;
     } catch (caught) {
-      if (request.isCurrent()) setError(`${t("openProjectFailedHint")}\n${errorMessage(caught)}`);
+      if (request.isCurrent())
+        reportError(`${t("openProjectFailedHint")}\n${errorMessage(caught)}`);
       return false;
     }
-  }, [beginSelectionIntent, loadProject, setError, setProjects, t]);
+  }, [beginProjectNavigation, captureErrorClear, loadProject, setError, setProjects, t]);
 
   const removeProject = useCallback(
     async (project: DesktopProjectSummary) => {
@@ -1043,6 +991,7 @@ export function useDesktopProjectLoader({
 
   return {
     clearInvalidRenameSelection,
+    projectRefreshing: Boolean(refreshOwner?.isCurrent()),
     promptReadPending: Boolean(promptRead?.isCurrent()),
     promptIsWatched: Boolean(
       verifiedPromptWatch?.isCurrent() && verifiedPromptWatch === packageWatch.current

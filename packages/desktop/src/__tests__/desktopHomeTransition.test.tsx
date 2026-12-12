@@ -12,6 +12,7 @@ import {
 import { createTranslator } from "../renderer/i18n";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
 import { project, projectSnapshot } from "./helpers/desktopProjectFixtures";
+import { desktopSelectionLifecycle } from "./helpers/desktopSelectionLifecycle";
 import { graph } from "./helpers/graphFixtures";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
@@ -480,3 +481,4 @@ describe("desktop Home transition", () => {
     expect(setError).not.toHaveBeenCalledWith("PlanWeave Home is changing.");
   });
 });
+describe("desktop session lifecycle", desktopSelectionLifecycle);
