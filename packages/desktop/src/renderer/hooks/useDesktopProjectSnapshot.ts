@@ -82,7 +82,7 @@ type UseDesktopProjectSnapshotArgs = {
   setLayout: (value: DesktopLayout | null) => void;
   setPendingImportRecoveries: (value: PendingImportTransaction[]) => void;
   setProjectDiagnostics: (value: ValidationIssue[]) => void;
-  setProjectPromptMarkdown: (value: string | null) => void;
+  setProjectPromptMarkdown: (value: string | null, missing?: boolean) => void;
   setProjectPromptPolicy: (value: ProjectPromptPolicy | null) => void;
   setRuntimeDiagnostics: (value: ValidationIssue[]) => void;
   setRuntimeRefreshSnapshot: (value: DesktopRuntimeRefreshSnapshot | null) => void;
@@ -326,8 +326,8 @@ export function useDesktopProjectSnapshot({
   );
 
   const publishProjectPrompt = useCallback(
-    (value: string | null) => {
-      setProjectPromptMarkdown(value);
+    (value: string | null, missing = false) => {
+      setProjectPromptMarkdown(value, missing);
       if (value === null) return;
       const remaining = snapshotDiagnostics.current.filter(
         (issue) => snapshotDiagnosticDomain(issue) !== "prompt"
@@ -397,7 +397,8 @@ export function useDesktopProjectSnapshot({
       getScope: () => SnapshotWriteScope
     ) => {
       const scope = getScope();
-      if (scope.prompt) publishProjectPrompt(snapshot.projectPromptMarkdown);
+      if (scope.prompt)
+        publishProjectPrompt(snapshot.projectPromptMarkdown, snapshot.projectPromptMissing);
       if (scope.promptPolicy) setProjectPromptPolicy(snapshot.projectPromptPolicy);
       if (scope.graph) {
         applyDesktopGraph(snapshot.graph, graphReadSequence);

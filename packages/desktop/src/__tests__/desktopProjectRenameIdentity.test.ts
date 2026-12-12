@@ -444,16 +444,46 @@ it.each([
     projectPromptPolicy: { includeGlobalPrompt: true }
   });
   await expect(api.getActiveTaskCanvasId(event, rootPath, identity)).resolves.toBe("default");
-  await rename(prompt, prompt + ".saved");
+  await rename(prompt, `${prompt}.saved`);
   await expect(api.readProjectPrompt(event, rootPath, identity)).rejects.toMatchObject({
-    code: "ENOENT"
+    code: "ENOENT",
+    kind: "project_prompt_missing"
   });
   const partial = await api.getDesktopProjectSnapshot(event, ref, identity);
   expect(partial.projectPromptMarkdown).toBeNull();
+  expect(partial).toHaveProperty("projectPromptMissing", true);
   expect(partial.diagnostics).toContainEqual(
     expect.objectContaining({ path: "projectPromptMarkdown", code: "desktop_snapshot_part_failed" })
   );
   expect(partial.graph).not.toBeNull();
+  await mkdir(prompt);
+  await expect(api.readProjectPrompt(event, rootPath, identity)).rejects.toMatchObject({
+    code: "EISDIR"
+  });
+  expect(await api.getDesktopProjectSnapshot(event, ref, identity)).not.toHaveProperty(
+    "projectPromptMissing"
+  );
+  await rename(prompt, `${prompt}.directory`);
+  const policy = join(workspaceRoot, "policy");
+  await rename(policy, `${policy}.saved`);
+  await expect(api.readProjectPrompt(event, rootPath, identity)).rejects.toMatchObject({
+    code: "ENOENT",
+    kind: "project_prompt_missing"
+  });
+  expect(await api.getDesktopProjectSnapshot(event, ref, identity)).toHaveProperty(
+    "projectPromptMissing",
+    true
+  );
+  await expect(readFile(prompt)).rejects.toMatchObject({ code: "ENOENT" });
+  await writeFile(policy, "Not a folder");
+  await expect(api.readProjectPrompt(event, rootPath, identity)).rejects.toMatchObject({
+    code: "ENOTDIR"
+  });
+  expect(await api.getDesktopProjectSnapshot(event, ref, identity)).not.toHaveProperty(
+    "projectPromptMissing"
+  );
+  await rename(policy, `${policy}.file`);
+  await rename(`${policy}.saved`, policy);
   await writeFile(prompt, "Readable independently");
   await expect(
     api.getDesktopProjectSnapshot(event, { ...ref, canvasId: "unknown" }, identity)

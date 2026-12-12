@@ -337,8 +337,22 @@ export async function withDesktopProjectRead<T>(
   return result.value;
 }
 
+export async function readDesktopPromptFile(workspace: ProjectWorkspace, onMissing?: () => void) {
+  try {
+    return await readResolvedProjectPrompt(workspace);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      onMissing?.();
+      throw Object.assign(error, { kind: "project_prompt_missing" });
+    }
+    throw error;
+  }
+}
+
 export function readDesktopProjectPrompt(projectRoot: string, expected: ProjectIdentity) {
-  return withDesktopProjectRead(projectRoot, expected, readResolvedProjectPrompt);
+  return withDesktopProjectRead(projectRoot, expected, (workspace) =>
+    readDesktopPromptFile(workspace)
+  );
 }
 
 export function readDesktopProjectPromptPolicy(projectRoot: string, expected: ProjectIdentity) {

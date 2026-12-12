@@ -4,7 +4,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { expect, it, vi } from "vitest";
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
+import { deferred, project, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
 import { harness, save, textbox } from "./settingsPromptHarness";
 
 const original = "Bravo independent prompt.\n";
@@ -124,6 +124,130 @@ async function staleCatalog() {
 }
 
 export function testWorkspaceReplacement() {
+  it.each([
+    "refresh",
+    "open"
+  ] as const)("allows explicit creation after a verified missing body on %s", async (method) => {
+    const h = await harness();
+    vi.mocked(h.bridge.listProjects).mockResolvedValue([owner]);
+    await act(async () => {
+      await h.current.refreshProjects({ selectProjectId: owner.projectId });
+    });
+    fireEvent.change(textbox("Project"), { target: { value: "Original draft" } });
+    const { DesktopCommandError } = await import("../../shared/desktopCommandFailure");
+    if (method === "open")
+      vi.mocked(h.bridge.refreshPackageFileChanges).mockResolvedValue({
+        ...successfulFileSync,
+        fullRefresh: true
+      });
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValue(
+      projectSnapshot({ projectPromptMissing: method === "open" ? true : undefined })
+    );
+    vi.mocked(h.bridge.readProjectPrompt).mockRejectedValue(
+      new DesktopCommandError({
+        kind: "project_prompt_missing",
+        code: "ENOENT",
+        message: "Missing",
+        retryable: false
+      })
+    );
+    vi.mocked(h.bridge.getProjectOverview).mockResolvedValue(copy);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(copy.activeCanvasId);
+    vi.mocked(h.bridge.listProjects).mockResolvedValue([copy]);
+    if (method === "refresh")
+      await act(async () => {
+        await h.current.refreshProjects();
+      });
+    else await h.openFromCatalog(owner.projectId);
+    expect(h.current.selectedProject).toEqual(copy);
+    expect(screen.getByDisplayValue("Original draft")).toHaveAttribute("readonly");
+    expect(frame()).toMatchObject({ editable: true, value: "" });
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+    fireEvent.change(textbox("Project"), { target: { value: "New body" } });
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(
+      copy.rootPath,
+      "New body",
+      projectInstanceIdentity(copy)
+    );
+  });
+  it.each([
+    "EACCES",
+    "EISDIR",
+    "ENOTDIR",
+    "ENOENT"
+  ])("retries unconfirmed %s independently on refresh", async (code) => {
+    const h = await harness();
+    await act(async () => h.current.loadProject(owner));
+    const { DesktopCommandError } = await import("../../shared/desktopCommandFailure");
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValue(
+      projectSnapshot({ projectPromptMissing: true })
+    );
+    vi.mocked(h.bridge.readProjectPrompt).mockRejectedValue(
+      new DesktopCommandError({ kind: "unknown", code, message: "ENOENT", retryable: false })
+    );
+    vi.mocked(h.bridge.listProjects).mockResolvedValue([copy]);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(copy.activeCanvasId);
+    await act(async () => {
+      await h.current.refreshProjects();
+    });
+    expect(frame().editable).toBe(false);
+    expect(h.current.projectPromptMarkdown).toBeNull();
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValue(
+      projectSnapshot({ projectPromptMarkdown: backup })
+    );
+    vi.mocked(h.bridge.readProjectPrompt).mockResolvedValue(backup);
+    await act(async () => {
+      await h.current.refreshProjects();
+    });
+    expect(frame()).toMatchObject({ editable: true, value: backup });
+    expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+  });
+  it.each([
+    "new read",
+    "new selection"
+  ])("ignores a missing prompt retry after a %s", async (next) => {
+    const h = await harness();
+    await act(async () => h.current.loadProject(owner));
+    vi.mocked(h.bridge.listProjects).mockResolvedValue([copy, other]);
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(copy.activeCanvasId);
+    vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(projectSnapshot());
+    vi.mocked(h.bridge.readProjectPrompt).mockRejectedValueOnce(new Error("unavailable"));
+    await act(async () => {
+      await h.current.refreshProjects();
+    });
+    expect(frame().editable).toBe(false);
+    const started = deferred<void>();
+    const pending = deferred<string>();
+    vi.mocked(h.bridge.readProjectPrompt).mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    let refresh!: Promise<boolean>;
+    await act(async () => {
+      refresh = h.current.refreshProjects();
+      await started.promise;
+    });
+    if (next === "new selection") await act(async () => h.current.loadProject(other));
+    else await h.publishProjectBody(backup);
+    const before = frame();
+    expect(before.editable).toBe(true);
+    const { DesktopCommandError } = await import("../../shared/desktopCommandFailure");
+    await act(async () => {
+      pending.reject(
+        new DesktopCommandError({
+          kind: "project_prompt_missing",
+          code: "ENOENT",
+          message: "late failure",
+          retryable: false
+        })
+      );
+      await refresh;
+    });
+    expect(frame()).toEqual(before);
+    expect(h.error).not.toBe("late failure");
+  });
   testPromptDraftScenarios();
   testDesktopSessionInterleavings();
   it.each([

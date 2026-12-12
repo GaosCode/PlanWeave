@@ -1,11 +1,8 @@
 import { resolve } from "node:path";
 import { listPendingImportRecoveries } from "../importRecoveryApi.js";
 import type { ProjectIdentity } from "../../projectInstance.js";
-import { withDesktopProjectRead } from "../projectApi.js";
-import {
-  readResolvedProjectPrompt,
-  readResolvedProjectPromptPolicy
-} from "../../projectPromptPolicy.js";
+import { readDesktopPromptFile, withDesktopProjectRead } from "../projectApi.js";
+import { readResolvedProjectPromptPolicy } from "../../projectPromptPolicy.js";
 import { createProjectGraphClaimGuardFromAggregation } from "../../taskManager/projectGraphClaimGuard.js";
 import { getDesktopLayout, getDesktopLayoutForPackage } from "../layoutApi.js";
 import { resolveTaskCanvasWorkspace } from "../canvasApi.js";
@@ -164,6 +161,7 @@ async function readSnapshot(
     await check();
     return value;
   };
+  let projectPromptMissing = false;
   const [
     projectPromptMarkdown,
     projectPromptPolicy,
@@ -174,7 +172,11 @@ async function readSnapshot(
     statistics,
     pendingImportRecoveries
   ] = await Promise.all([
-    readPolicyPart("projectPromptMarkdown", readResolvedProjectPrompt),
+    readPolicyPart("projectPromptMarkdown", (owner) =>
+      readDesktopPromptFile(owner, () => {
+        projectPromptMissing = true;
+      })
+    ),
     readPolicyPart("projectPromptPolicy", readResolvedProjectPromptPolicy),
     captureSnapshotPart(diagnostics, "graph", async () =>
       buildGraphViewModel(unwrapSnapshotResult(selectedGraphContext))
@@ -209,6 +211,7 @@ async function readSnapshot(
 
   await check();
   return {
+    ...(projectPromptMissing ? { projectPromptMissing: true } : {}),
     projectPromptMarkdown,
     projectPromptPolicy,
     graph,

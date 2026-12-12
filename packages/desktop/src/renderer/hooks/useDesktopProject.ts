@@ -106,12 +106,12 @@ export function useDesktopProject({
   const [runtimeRefreshSnapshot, setRuntimeRefreshSnapshot] =
     useState<DesktopRuntimeRefreshSnapshot | null>(null);
   const [projectPromptMarkdown, setPromptMarkdown] = useState<string | null>(null);
-  const [awaitingReplacementPrompt, setAwaitingReplacementPrompt] = useState(false);
+  const [replacementWorkspace, setReplacementWorkspace] = useState(false);
+  const awaitingReplacementPrompt = replacementWorkspace && projectPromptMarkdown === null;
   const promptPublication = useRef(0);
-  const setProjectPromptMarkdown = useCallback((value: string | null) => {
+  const setProjectPromptMarkdown = useCallback((value: string | null, missing = false) => {
     promptPublication.current += 1;
-    if (value !== null) setAwaitingReplacementPrompt(false);
-    setPromptMarkdown(value);
+    setPromptMarkdown(missing ? "" : value);
   }, []);
   const [projectPromptPolicy, setProjectPromptPolicy] = useState<ProjectPromptPolicy | null>(null);
   const [pendingImportRecoveries, setPendingImportRecoveries] = useState<
@@ -209,7 +209,7 @@ export function useDesktopProject({
       const previous = selectedProjectRef.current;
       const changed = !previous || !next || !sameProjectInstance(previous, next);
       if (changed) {
-        setAwaitingReplacementPrompt(
+        setReplacementWorkspace(
           Boolean(
             previous && next && previous.kind === next.kind && previous.rootPath === next.rootPath
           )

@@ -17,6 +17,7 @@ import type {
   ValidationIssue,
   ProjectPromptPolicy
 } from "@planweave-ai/runtime";
+import { useDesktopPromptReads } from "./useDesktopPromptReads";
 import { useDesktopPromptWrites } from "./useDesktopPromptWrites";
 import { bridge, desktopCanvasReference } from "../bridge";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
@@ -107,7 +108,7 @@ type UseDesktopProjectLoaderArgs = {
   setGraph: (value: DesktopGraphViewModel | null, readSequence: number) => void;
   setGraphDiagnostics: (value: ValidationIssue[]) => void;
   setProjectLoading: (value: boolean) => void;
-  setProjectPromptMarkdown: (value: string | null) => void;
+  setProjectPromptMarkdown: SnapshotState["publishProjectPrompt"];
   setProjectPromptPolicy: (value: ProjectPromptPolicy | null) => void;
   isRenderedSelectionCurrent: () => boolean;
   setProjects: Dispatch<SetStateAction<DesktopProjectSummary[]>>;
@@ -163,13 +164,6 @@ export function useDesktopProjectLoader({
   t,
   updateSettings
 }: UseDesktopProjectLoaderArgs) {
-  const [promptRead, setPromptRead] = useState<{ isCurrent: () => boolean } | null>(null);
-  const beginPromptRead = useCallback((isCurrent: () => boolean) => {
-    if (!isCurrent()) return () => undefined;
-    const owner = { isCurrent };
-    setPromptRead(owner);
-    return () => setPromptRead((active) => (active === owner ? null : active));
-  }, []);
   const [refreshOwner, setRefreshOwner] = useState<DesktopSelectionReceipt | null>(null);
   const { latestPromptWrite, updateProjectPrompt, updateProjectPromptPolicy } =
     useDesktopPromptWrites({
@@ -200,16 +194,14 @@ export function useDesktopProjectLoader({
     clearProjectSelection();
     clearedRenameSelection.current = captureProjectSelection();
   }, [captureProjectSelection, clearProjectSelection]);
-  const [verifiedPromptWatch, setVerifiedPromptWatch] = useState<PackageWatch | null>(null);
-  const confirmWatchedPrompt = useCallback(
-    (watch: PackageWatch | null, markdown: string | null) => {
-      if (watch?.isActive() && watch === packageWatch.current && watch.isCurrent()) {
-        watch.promptNeedsConfirmation = markdown === null;
-        setVerifiedPromptWatch(markdown === null ? null : watch);
-      }
-    },
-    []
-  );
+  const {
+    beginPromptRead,
+    promptReadPending,
+    readPrompt,
+    confirmWatchedPrompt,
+    setVerifiedPromptWatch,
+    promptIsWatched
+  } = useDesktopPromptReads(packageWatch, setProjectPromptMarkdown);
   const stopPackageWatch = useCallback(() => {
     const registration = packageWatch.current;
     if (!registration) return;
@@ -220,7 +212,7 @@ export function useDesktopProjectLoader({
     void bridge?.unwatchPackageFiles(registration.reference).catch((caught: unknown) => {
       if (packageWatch.current === null && registration.isCurrent()) setError(errorMessage(caught));
     });
-  }, [setError]);
+  }, [setError, setVerifiedPromptWatch]);
   const stopPackageWatchRef = useRef(stopPackageWatch);
   stopPackageWatchRef.current = stopPackageWatch;
   useLayoutEffect(() => {
@@ -280,29 +272,6 @@ export function useDesktopProjectLoader({
         );
         return () => (revision === fileRevision() ? publish() : []);
       };
-      const readPrompt = async (
-        watch: PackageWatch | null,
-        current: () => boolean,
-        onError: (message: string) => void
-      ) => {
-        if (!current()) return;
-        try {
-          const markdown = await api.readProjectPrompt(
-            project.rootPath,
-            projectInstanceIdentity(project)
-          );
-          if (current()) {
-            setProjectPromptMarkdown(markdown);
-            confirmWatchedPrompt(watch, markdown);
-          }
-        } catch (caught) {
-          if (current()) {
-            setProjectPromptMarkdown(null);
-            confirmWatchedPrompt(watch, null);
-            onError(errorMessage(caught));
-          }
-        }
-      };
       const verifyAfterWrite = (registration: PackageWatch) => {
         const revision = registration.promptRevision;
         const write = latestPromptWrite.current;
@@ -315,13 +284,14 @@ export function useDesktopProjectLoader({
           void write.stored.then((stored) => {
             if (!stored || !current()) return;
             const finishPromptRead = beginPromptRead(current);
-            return readPrompt(registration, current, (message) =>
+            return readPrompt(project, registration, current, (message) =>
               reportProjectReadErrors([{ message, prompt: true }], reportError)
             ).finally(finishPromptRead);
           });
       };
       const refreshPrompt = async (revision: number, registration: PackageWatch | null = null) => {
         await readPrompt(
+          project,
           registration,
           () => isCurrent() && request.writeScope().prompt && fileRevision() === revision,
           (message) => errors.push({ message, prompt: true })
@@ -489,12 +459,14 @@ export function useDesktopProjectLoader({
       clearInvalidRenameSelection,
       confirmWatchedPrompt,
       getPendingProjectOpen,
+      readPrompt,
       captureErrorClear,
       latestPromptWrite,
       captureRenameCatalog,
       refreshDesktopGraphDiagnostics,
       setError,
       setProjectPromptMarkdown,
+      setVerifiedPromptWatch,
       stopPackageWatch,
       updateSettings
     ]
@@ -892,6 +864,31 @@ export function useDesktopProjectLoader({
               ? currentProject.projectId
               : currentExpandedProjectId
           );
+          const watch = packageWatch.current;
+          if (
+            !refreshOptions &&
+            mayAdoptSelection() &&
+            !isSelectionLoading() &&
+            watch?.isActive() &&
+            watch.promptNeedsConfirmation
+          ) {
+            const revision = watch.promptRevision;
+            const write = latestPromptWrite.current;
+            const ownsRetry = () =>
+              mayAdoptSelection() &&
+              write === latestPromptWrite.current &&
+              packageWatch.current === watch &&
+              watch.promptRevision === revision;
+            if (write?.isCurrent()) await write.stored;
+            if (!ownsRetry()) return false;
+            const retry = beginProjectRequest(watch.reference, "prompt");
+            const current = () => ownsRetry() && retry.isCurrent();
+            const finish = beginPromptRead(current);
+            await readPrompt(currentProject, watch, current, (message) =>
+              reportProjectReadErrors([{ message, prompt: true }], reportError)
+            ).finally(finish);
+            if (!current()) return false;
+          }
           clearError?.();
           return true;
         }
@@ -927,6 +924,11 @@ export function useDesktopProjectLoader({
     },
     [
       beginProjectSelection,
+      beginProjectRequest,
+      beginPromptRead,
+      readPrompt,
+      latestPromptWrite,
+      reportProjectReadErrors,
       captureErrorClear,
       captureProjectNavigation,
       captureProjectSelection,
@@ -1021,10 +1023,8 @@ export function useDesktopProjectLoader({
   return {
     clearInvalidRenameSelection,
     projectRefreshing: Boolean(refreshOwner?.isCurrent()),
-    promptReadPending: Boolean(promptRead?.isCurrent()),
-    promptIsWatched: Boolean(
-      verifiedPromptWatch?.isCurrent() && verifiedPromptWatch === packageWatch.current
-    ),
+    promptReadPending,
+    promptIsWatched,
     handleOpenProject,
     loadProject,
     refreshGraph,

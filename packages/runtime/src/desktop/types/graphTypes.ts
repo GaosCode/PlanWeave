@@ -328,6 +328,7 @@ export type DesktopStatistics = {
 };
 
 export type DesktopProjectSnapshot = {
+  projectPromptMissing?: true;
   projectPromptMarkdown: string | null;
   projectPromptPolicy: ProjectPromptPolicy | null;
   graph: DesktopGraphViewModel | null;
