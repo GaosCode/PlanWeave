@@ -1,5 +1,4 @@
 import { assertWorkspaceWriteAuthority } from "./fs/workspaceWriteAuthority.js";
-import { stageWorkspaceText } from "./fs/workspacePublication.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -66,8 +65,7 @@ export async function writeTextFileAtomically(
   text: string,
   options?: WriteJsonFileOptions
 ): Promise<void> {
-  const owner = assertWorkspaceWriteAuthority();
-  if (owner && !options?.rename && (await stageWorkspaceText(path, text))) return;
+  assertWorkspaceWriteAuthority();
   const directory = dirname(path);
   const temporaryPath = join(
     directory,

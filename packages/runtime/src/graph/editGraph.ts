@@ -346,10 +346,15 @@ export async function commitStagedPlanPackageGraphMutation(options: {
               )
             ]
           );
-        const writeManifest = () =>
+        const writeManifest = (
+          { writeJson, writeText } = {
+            writeJson: writeJsonFile,
+            writeText: writeTextFileAtomically
+          }
+        ) =>
           restore === undefined
-            ? writeJsonFile(workspace.manifestFile, target)
-            : writeTextFileAtomically(workspace.manifestFile, restore);
+            ? writeJson(workspace.manifestFile, target)
+            : writeText(workspace.manifestFile, restore);
         const authorize = () => options.beforeWrite?.(target, current.noncanonicalManifestText);
         if (
           assertWorkspaceWriteAuthority() &&
@@ -357,17 +362,14 @@ export async function commitStagedPlanPackageGraphMutation(options: {
         ) {
           let rejected: ValidationIssue | undefined;
           await publishWorkspaceFiles(
-            async () => {
+            async (writers) => {
               const resolveTarget = createPackagePathTargetResolver(
                 workspace.packageDir,
                 await realpath(workspace.packageDir)
               );
               for (const effect of sideEffects)
-                await writeTextFileAtomically(
-                  await resolveTarget(effect.packagePath),
-                  effect.markdown
-                );
-              await writeManifest();
+                await writers.writeText(await resolveTarget(effect.packagePath), effect.markdown);
+              await writeManifest(writers);
             },
             async () => {
               rejected = await authorize();

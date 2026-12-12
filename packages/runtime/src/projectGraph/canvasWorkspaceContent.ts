@@ -19,7 +19,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 export async function writeManifestTitle(
   workspace: ProjectWorkspace,
-  title: string
+  title: string,
+  writeJson = writeJsonFile
 ): Promise<string> {
   return withPackageFileConsistency([workspace.packageDir], async () => {
     return withImportTransactionReadAdmission(
@@ -41,7 +42,7 @@ export async function writeManifestTitle(
           );
         }
         const previousTitle = project.title;
-        await writeJsonFile(workspace.manifestFile, {
+        await writeJson(workspace.manifestFile, {
           ...raw,
           project: {
             ...project,

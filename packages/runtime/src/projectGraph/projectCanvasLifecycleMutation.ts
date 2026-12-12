@@ -1,7 +1,8 @@
 import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { mkdir, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import {
   withCanvasStorageMutation,
@@ -162,10 +163,11 @@ function lifecycleCanvasWorkspace(
 
 async function commitLifecycleGraph(
   snapshot: LifecycleSnapshot,
-  manifest: ProjectGraphManifest
+  manifest: ProjectGraphManifest,
+  writeJson = writeJsonFile
 ): Promise<TaskCanvasRegistry | null> {
   if (!snapshot.registry) {
-    await writeProjectGraph(snapshot.loaded.workspace, manifest);
+    await writeProjectGraph(snapshot.loaded.workspace, manifest, writeJson);
     return null;
   }
   const nextById = new Map(manifest.canvases.map((canvas) => [canvas.id, canvas]));
@@ -183,7 +185,7 @@ async function commitLifecycleGraph(
       ];
     })
   };
-  await writeJsonFile(
+  await writeJson(
     join(snapshot.loaded.workspace.workspaceRoot, "desktop", "canvases.json"),
     nextRegistry
   );
@@ -219,43 +221,53 @@ export async function renameProjectCanvas(input: {
         ? join(project.workspaceRoot, "desktop", "canvases.json")
         : projectGraphPath(project);
       // The full target set is acquired together; nested title/graph writes reenter these keys.
-      return withPackageFileConsistency([workspace.packageDir, graphTarget], () =>
-        publishWorkspaceFiles(async () => {
-          const previousTitle = await writeManifestTitle(workspace, name);
-          const nextCanvas = { ...canvas, title: name };
-          let registryRecord: TaskCanvasRecord | null = null;
-          try {
-            const registry = await commitLifecycleGraph(snapshot, {
-              ...snapshot.loaded.manifest,
-              canvases: snapshot.loaded.manifest.canvases.map((candidate) =>
-                candidate.id === canvas.id ? nextCanvas : candidate
-              )
-            });
-            registryRecord =
-              registry?.canvases.find((record) => record.canvasId === canvas.id) ?? null;
-          } catch (primary) {
-            if (assertWorkspaceWriteAuthority()) throw primary;
-            try {
-              await writeManifestTitle(workspace, previousTitle);
-            } catch (rollback) {
-              throw new Error(
-                `Task canvas '${canvas.id}' rename failed: ${errorMessage(primary)}; rollback failed: ${errorMessage(rollback)}`,
-                {
-                  cause: new AggregateError(
-                    [primary, rollback],
-                    "Canvas rename and compensation failed"
-                  )
+      const targets = [workspace.packageDir, graphTarget];
+      return withPackageFileConsistency(targets, () =>
+        withImportTransactionReadAdmission(
+          [dirname(workspace.projectFile), dirname(project.projectFile)],
+          targets,
+          () =>
+            publishWorkspaceFiles(async ({ writeJson }) => {
+              const previousTitle = await writeManifestTitle(workspace, name, writeJson);
+              const nextCanvas = { ...canvas, title: name };
+              let registryRecord: TaskCanvasRecord | null = null;
+              try {
+                const registry = await commitLifecycleGraph(
+                  snapshot,
+                  {
+                    ...snapshot.loaded.manifest,
+                    canvases: snapshot.loaded.manifest.canvases.map((candidate) =>
+                      candidate.id === canvas.id ? nextCanvas : candidate
+                    )
+                  },
+                  writeJson
+                );
+                registryRecord =
+                  registry?.canvases.find((record) => record.canvasId === canvas.id) ?? null;
+              } catch (primary) {
+                if (assertWorkspaceWriteAuthority()) throw primary;
+                try {
+                  await writeManifestTitle(workspace, previousTitle);
+                } catch (rollback) {
+                  throw new Error(
+                    `Task canvas '${canvas.id}' rename failed: ${errorMessage(primary)}; rollback failed: ${errorMessage(rollback)}`,
+                    {
+                      cause: new AggregateError(
+                        [primary, rollback],
+                        "Canvas rename and compensation failed"
+                      )
+                    }
+                  );
                 }
-              );
-            }
-            throw primary;
-          }
-          return {
-            projectWorkspace: snapshot.loaded.workspace,
-            canvas: nextCanvas,
-            registryRecord
-          };
-        })
+                throw primary;
+              }
+              return {
+                projectWorkspace: snapshot.loaded.workspace,
+                canvas: nextCanvas,
+                registryRecord
+              };
+            })
+        )
       );
     }
   );

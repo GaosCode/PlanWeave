@@ -146,7 +146,8 @@ export async function loadProjectGraph(projectRoot: string): Promise<LoadedProje
 
 export async function writeProjectGraph(
   workspace: ProjectWorkspace,
-  manifest: ProjectGraphManifest
+  manifest: ProjectGraphManifest,
+  writeJson = writeJsonFile
 ): Promise<ProjectGraphManifest> {
   const parsed = projectGraphManifestSchema.parse(manifest) as ProjectGraphManifest;
   const target = projectGraphPath(workspace);
@@ -154,7 +155,7 @@ export async function writeProjectGraph(
   await withPackageFileConsistency([target], () =>
     withImportTransactionReadAdmission([workspaceRoot], [target], async () => {
       await assertNoPendingImportTransactionWrite({ workspaceRoot, target });
-      await writeJsonFile(target, parsed);
+      await writeJson(target, parsed);
     })
   );
   return parsed;

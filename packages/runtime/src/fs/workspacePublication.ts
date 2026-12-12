@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { jsonFileText, writeJsonFile, writeTextFileAtomically } from "../json.js";
 import { randomUUID } from "node:crypto";
 import { renameSync, unlinkSync, copyFileSync, lstatSync, constants, accessSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -9,19 +9,25 @@ import {
 } from "./workspaceWriteAuthority.js";
 
 type WorkspaceFile = { path: string; temporary: string };
-const pending = new AsyncLocalStorage<WorkspaceFile[]>();
+type WorkspaceWriters = {
+  writeText: (path: string, text: string) => Promise<void>;
+  writeJson: (path: string, value: unknown) => Promise<void>;
+};
 
 export async function publishWorkspaceFiles<T>(
-  prepare: () => Promise<T>,
+  prepare: (writers: WorkspaceWriters) => Promise<T>,
   authorize?: () => Promise<boolean>
 ): Promise<T> {
   const owner = assertWorkspaceWriteAuthority();
-  if (!owner) return prepare();
+  if (!owner) return prepare({ writeJson: writeJsonFile, writeText: writeTextFileAtomically });
   const files: WorkspaceFile[] = [];
   let committed = false;
   const published: { path: string; previous?: string }[] = [];
   try {
-    const value = await pending.run(files, prepare);
+    const value = await prepare({
+      writeText: (path, text) => stageWorkspaceText(files, path, text),
+      writeJson: (path, value) => stageWorkspaceText(files, path, jsonFileText(value))
+    });
     await confirmWorkspaceWriteAuthority();
     if (authorize && !(await authorize())) return value;
     for (const { temporary, path } of files) {
@@ -51,9 +57,11 @@ export async function publishWorkspaceFiles<T>(
   }
 }
 
-export async function stageWorkspaceText(path: string, text: string): Promise<boolean> {
-  const files = pending.getStore();
-  if (!files) return false;
+async function stageWorkspaceText(
+  files: WorkspaceFile[],
+  path: string,
+  text: string
+): Promise<void> {
   const owner = assertWorkspaceWriteAuthority();
   if (!owner) throw new Error("Workspace publication requires a project.");
   const previous = lstatSync(path, { throwIfNoEntry: false });
@@ -72,5 +80,4 @@ export async function stageWorkspaceText(path: string, text: string): Promise<bo
   });
   files.push({ temporary, path });
   assertWorkspaceWriteAuthority();
-  return true;
 }
