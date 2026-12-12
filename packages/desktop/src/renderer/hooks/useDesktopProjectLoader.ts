@@ -725,8 +725,13 @@ export function useDesktopProjectLoader({
       }
       const renameAtStart = refreshOptions === undefined ? renameLoadOwner.current : null;
       const { updateError } = options;
-      const clearError = updateError ? () => updateError(null) : captureErrorClear?.();
-      const reportError = updateError ?? setError;
+      const publishIfCurrent = updateError ? undefined : captureErrorClear?.("foreground");
+      const clearError = updateError ? () => updateError(null) : publishIfCurrent;
+      const reportError =
+        updateError ??
+        (publishIfCurrent
+          ? (message: string) => publishIfCurrent(() => setError(message))
+          : setError);
       const navigation = captureProjectNavigation();
       let request = captureProjectSelection("projects");
       let loadOwner: DesktopSelectionReceipt | null = null;
@@ -940,7 +945,7 @@ export function useDesktopProjectLoader({
       return false;
     }
     const request = beginProjectNavigation();
-    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
     try {
       const selectedPath = await bridge.chooseProjectFolder();
       if (!request.isCurrent() || !selectedPath) {

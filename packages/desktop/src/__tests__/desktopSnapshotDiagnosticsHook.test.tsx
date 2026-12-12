@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { testPromptErrorOrder } from "./helpers/promptErrorOrder";
 import { harness, save, textbox } from "./helpers/settingsPromptHarness";
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import type { DesktopGraphDiagnostics } from "@planweave-ai/runtime";
@@ -410,3 +411,5 @@ describe("settings prompt error ownership", () => {
     expect(h.error).toBe("rejected");
   });
 });
+
+describe("foreground prompt failure order", testPromptErrorOrder);

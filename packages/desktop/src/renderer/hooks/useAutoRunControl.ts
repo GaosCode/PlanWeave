@@ -333,7 +333,7 @@ export function useAutoRunControl({
     }
     let cancelled = false;
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
-    const publishErrorIfCurrent = captureErrorClear();
+    const publishErrorIfCurrent = captureErrorClear("background");
     const shouldUseLatestEffectiveRun =
       autoRunState?.phase === "completed" && autoRunState.stepCount === 0;
     const loadRetrospective =

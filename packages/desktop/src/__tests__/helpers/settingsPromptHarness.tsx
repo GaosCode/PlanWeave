@@ -98,7 +98,7 @@ export async function harness(
       openProjectInSession: session.openProject,
       setError
     });
-    const global = useGlobalPrompt(setError, home);
+    const global = useGlobalPrompt(setError, home, errorState.captureErrorClear);
     current = { ...session, ...global };
     return (
       <SettingsView

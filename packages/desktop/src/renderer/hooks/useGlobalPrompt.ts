@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "../bridge";
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function useGlobalPrompt(setError: (message: string | null) => void, planweaveHome: string) {
+export function useGlobalPrompt(
+  setError: (message: string | null) => void,
+  planweaveHome: string,
+  captureErrorClear?: CaptureDesktopErrorClear
+) {
   const [globalPromptMarkdown, setGlobalPromptMarkdown] = useState<string | null>(null);
 
   const home = useMemo(() => ({ planweaveHome }), [planweaveHome]);
@@ -24,6 +32,7 @@ export function useGlobalPrompt(setError: (message: string | null) => void, plan
   useEffect(() => {
     if (!bridge) return;
     let cancelled = false;
+    const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const write = lifecycle.current.write;
     setGlobalPromptMarkdown(null);
     void bridge
@@ -32,17 +41,18 @@ export function useGlobalPrompt(setError: (message: string | null) => void, plan
         if (!cancelled && lifecycle.current.write === write) setGlobalPromptMarkdown(markdown);
       })
       .catch((error: unknown) => {
-        if (!cancelled && lifecycle.current.write === write) setError(errorMessage(error));
+        if (!cancelled && lifecycle.current.write === write) reportError(errorMessage(error));
       });
     return () => {
       cancelled = true;
     };
-  }, [planweaveHome, setError]);
+  }, [planweaveHome, setError, captureErrorClear]);
 
   const updateGlobalPrompt = useCallback(
     async (markdown: string): Promise<boolean> => {
       if (!bridge || !lifecycle.current.mounted || lifecycle.current.home !== home) return false;
       const generation = lifecycle.current.generation;
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
       const write = ++lifecycle.current.write;
       const current = () =>
         lifecycle.current.mounted &&
@@ -56,13 +66,13 @@ export function useGlobalPrompt(setError: (message: string | null) => void, plan
         return true;
       } catch (error) {
         if (current()) {
-          setError(errorMessage(error));
+          reportError(errorMessage(error));
           throw error;
         }
       }
       return false;
     },
-    [home, setError]
+    [home, setError, captureErrorClear]
   );
 
   return { globalPromptMarkdown, updateGlobalPrompt };

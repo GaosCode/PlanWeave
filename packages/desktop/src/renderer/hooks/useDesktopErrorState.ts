@@ -1,33 +1,49 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-export type CaptureDesktopErrorClear = () => (publish?: () => void) => void;
+type ErrorSource = "foreground" | "background";
+export type CaptureDesktopErrorClear = (source?: ErrorSource) => (publish?: () => void) => void;
 
 export function useDesktopErrorState() {
   const [error, publishError] = useState<string | null>(null);
-  const current = useRef<{ message: string | null; revision: number }>({
+  const sequence = useRef(0);
+  const publishingOrder = useRef<number | undefined>(undefined);
+  const current = useRef<{ message: string | null; order: number }>({
     message: null,
-    revision: 0
+    order: 0
   });
   const setError = useCallback<Dispatch<SetStateAction<string | null>>>((value) => {
     const message = typeof value === "function" ? value(current.current.message) : value;
-    current.current = { message, revision: current.current.revision + 1 };
+    current.current = { message, order: publishingOrder.current ?? ++sequence.current };
     publishError(message);
   }, []);
-  const captureErrorClear = useCallback(() => {
-    const captured = current.current.revision;
-    return (publish?: () => void) => {
-      if (current.current.revision !== captured) return;
-      if (publish) publish();
-      else if (current.current.message !== null) setError(null);
-    };
-  }, [setError]);
+  const captureErrorClear = useCallback(
+    (source?: ErrorSource) => {
+      const captured = current.current;
+      const order = source === "foreground" ? ++sequence.current : captured.order;
+      return (publish?: () => void) => {
+        const previous = current.current;
+        if (publish && source === "foreground" ? previous.order > order : previous !== captured)
+          return;
+        const outer = publishingOrder.current;
+        publishingOrder.current = source ? order : undefined;
+        try {
+          if (publish) publish();
+          else if (previous.message !== null) setError(null);
+        } finally {
+          publishingOrder.current = outer;
+        }
+      };
+    },
+    [setError]
+  );
   return { error, setError, captureErrorClear };
 }
 
 export function captureDesktopErrorPublisher(
   captureErrorClear: CaptureDesktopErrorClear | undefined,
-  publish: (message: string) => void
+  publish: (message: string) => void,
+  source: ErrorSource = "background"
 ) {
-  const current = captureErrorClear?.();
+  const current = captureErrorClear?.(source);
   return current ? (message: string) => current(() => publish(message)) : publish;
 }

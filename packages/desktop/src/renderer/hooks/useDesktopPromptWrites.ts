@@ -50,7 +50,7 @@ export function useDesktopPromptWrites({
         "promptPolicy"
       );
       if (!request.isSelectionCurrent()) return;
-      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
       const write = ++promptWrites.current.policy;
       const current = () => request.isSelectionCurrent() && promptWrites.current.policy === write;
       try {
@@ -86,7 +86,7 @@ export function useDesktopPromptWrites({
       if (!request.isSelectionCurrent()) return false;
       const write = ++promptWrites.current.markdown;
       const publication = promptPublication.current;
-      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
+      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
       const current = () => request.isSelectionCurrent() && promptWrites.current.markdown === write;
       try {
         const result = bridge.updateProjectPrompt(

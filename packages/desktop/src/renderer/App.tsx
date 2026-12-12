@@ -138,7 +138,8 @@ export function App() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const { globalPromptMarkdown, updateGlobalPrompt } = useGlobalPrompt(
     setError,
-    settings.planweaveHome
+    settings.planweaveHome,
+    captureErrorClear
   );
 
   useEffect(() => {
