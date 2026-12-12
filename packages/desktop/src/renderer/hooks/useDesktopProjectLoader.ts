@@ -39,6 +39,7 @@ import type {
 } from "./useDesktopProjectSnapshot";
 
 import {
+  readProjectForOpen,
   readProjectActiveCanvas,
   resolveProjectCanvasId,
   type CaptureRenameCatalog
@@ -951,10 +952,17 @@ export function useDesktopProjectLoader({
       if (!request.isCurrent() || !selectedPath) {
         return false;
       }
-      const project = await bridge.initOrOpenProject(selectedPath);
+      const opened = await bridge.initOrOpenProject(selectedPath);
       if (!request.isCurrent()) return false;
+      const writes = getPendingCanvasWrites(opened.workspaceRoot);
+      if (writes.length) await Promise.allSettled(writes.map((write) => write.result));
+      if (!request.isCurrent()) return false;
+      const project = await readProjectForOpen(bridge, opened, request.isCurrent);
+      if (!project) return false;
       setProjects((items) =>
-        items.some((item) => item.projectId === project.projectId) ? items : [...items, project]
+        items.some((item) => item.projectId === project.projectId)
+          ? items.map((item) => (item.projectId === project.projectId ? project : item))
+          : [...items, project]
       );
       await loadProject(project);
       return true;
@@ -963,7 +971,15 @@ export function useDesktopProjectLoader({
         reportError(`${t("openProjectFailedHint")}\n${errorMessage(caught)}`);
       return false;
     }
-  }, [beginProjectNavigation, captureErrorClear, loadProject, setError, setProjects, t]);
+  }, [
+    beginProjectNavigation,
+    captureErrorClear,
+    getPendingCanvasWrites,
+    loadProject,
+    setError,
+    setProjects,
+    t
+  ]);
 
   const removeProject = useCallback(
     async (project: DesktopProjectSummary) => {

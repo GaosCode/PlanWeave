@@ -123,7 +123,7 @@ export function useDesktopProject({
     isRenderedSelectionCurrent,
     beginSnapshotRequest,
     beginProjectNavigation,
-    beginProjectOpen,
+    beginProjectOpen: beginSnapshotOpen,
     captureProjectNavigation,
     getPendingProjectOpen,
     beginSelectionIntent,
@@ -181,6 +181,26 @@ export function useDesktopProject({
     publishProjectPinCatalog,
     waitForProjectPinSave
   });
+  const beginProjectOpen = useCallback(() => {
+    const navigation = beginSnapshotOpen();
+    const catalog = catalogReadPublication.current;
+    const accept = (cached: DesktopProjectSummary, confirmed: DesktopProjectSummary) => {
+      if (!navigation.isCurrent()) return false;
+      const latest = catalogReadPublication.current;
+      const matches = latest.projects.filter((item) => item.projectId === cached.projectId);
+      if (
+        matches.length > 1 ||
+        (catalog !== latest && (!matches[0] || !sameProjectInstance(matches[0], confirmed)))
+      )
+        throw new Error("The project registration changed. Refresh projects and try again.");
+      if (!sameProjectInstance(cached, confirmed)) catalogPublication.current += 1;
+      setProjects((items) =>
+        items.map((item) => (sameProjectInstance(item, cached) ? confirmed : item))
+      );
+      return true;
+    };
+    return { ...navigation, accept };
+  }, [beginSnapshotOpen, catalogPublication, catalogReadPublication]);
   const adoptProject = useCallback(
     (next: DesktopProjectSummary | null) => {
       const previous = selectedProjectRef.current;

@@ -10,7 +10,7 @@ import type {
 } from "@planweave-ai/runtime";
 import { desktopCommandBridge } from "../../renderer/desktopCommandBridge";
 import { graph } from "./graphFixtures";
-import { createDesktopBridgeMock } from "../desktopBridgeMock";
+import { createDesktopBridgeMock, projectOverviewMock } from "../desktopBridgeMock";
 import {
   deferred,
   layout,
@@ -95,6 +95,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       readProjectPrompt: vi.fn(async (root) =>
         root === secondProject.rootPath ? "# Current B prompt" : ""
       ),
+      getProjectOverview: projectOverviewMock(() => database),
       listProjects: vi.fn(async () => database),
       getActiveTaskCanvasId: vi.fn(
         async (root) => database.find((item) => item.rootPath === root)?.activeCanvasId ?? null

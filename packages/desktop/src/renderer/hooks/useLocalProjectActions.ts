@@ -7,6 +7,7 @@ import {
   DesktopCanvasSelectionError,
   type useDesktopProjectSession
 } from "./useDesktopProjectSession";
+import { readProjectForOpen } from "./projectActiveCanvas";
 import { useGraphHistoryActions } from "./useGraphHistoryActions";
 
 type OpenProject = ReturnType<typeof useDesktopProjectSession>["openProject"];
@@ -63,12 +64,20 @@ export function useLocalProjectActions({
       const isCurrent = () => ownsNavigation() && viewIsCurrent();
       const api = bridge;
       const read =
-        api && canvasId === undefined
+        api &&
+        (canvasId === undefined ||
+          project.managedDirectoryIdentity ||
+          project.workspaceDirectoryIdentity)
           ? { workspaceRoot: project.workspaceRoot, invalidated: false }
           : null;
       if (read) pendingReads.current.add(read);
       try {
+        let attempts = 0;
         while (isCurrent()) {
+          if (++attempts > 3) {
+            setError("The active canvas keeps changing. Reopen the project.");
+            return;
+          }
           let selectedProject = project;
           let selectedCanvasId = canvasId;
           if (read && api) {
@@ -79,19 +88,30 @@ export function useLocalProjectActions({
             }
             read.invalidated = false;
             try {
-              selectedCanvasId = await api.getActiveTaskCanvasId(
-                project.rootPath,
-                projectInstanceIdentity(project)
+              const resolved = await readProjectForOpen(
+                api,
+                project,
+                () => isCurrent() && !read.invalidated,
+                canvasId
               );
+              if (read.invalidated) continue;
+              if (!resolved || !projectIntent.accept(project, resolved)) return;
+              selectedProject = resolved;
+              if (canvasId === undefined) selectedCanvasId = resolved.activeCanvasId;
             } catch (caught) {
               if (read.invalidated) continue;
-              if (isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
+              if (isCurrent())
+                setError(
+                  caught && typeof caught === "object" && "message" in caught
+                    ? String(caught.message)
+                    : String(caught)
+                );
               return;
             }
             if (!isCurrent()) return;
             if (read.invalidated) continue;
-            selectedProject = { ...project, activeCanvasId: selectedCanvasId };
           }
+          if (read && canvasId !== undefined) pendingReads.current.delete(read);
           clearRemoteWorkspace();
           const loading = openProjectInSession(selectedProject, selectedCanvasId, {
             ...options,
@@ -132,11 +152,11 @@ export function useLocalProjectActions({
                 try {
                   const activeCanvasId = await api.getActiveTaskCanvasId(
                     project.rootPath,
-                    projectInstanceIdentity(project)
+                    projectInstanceIdentity(selectedProject)
                   );
                   if (!ownsSelection() || recovery.invalidated) continue;
                   const restoring = openProjectInSession(
-                    { ...project, activeCanvasId },
+                    { ...selectedProject, activeCanvasId },
                     activeCanvasId,
                     {
                       isOwnerCurrent: () => hasExternalOwner() && !recovery.invalidated,
@@ -153,7 +173,7 @@ export function useLocalProjectActions({
                     recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
                   );
                 }
-              } while (ownsSelection() && recovery.invalidated);
+              } while (ownsSelection() && recovery.invalidated && ++attempts <= 3);
             } finally {
               pendingReads.current.delete(recovery);
             }

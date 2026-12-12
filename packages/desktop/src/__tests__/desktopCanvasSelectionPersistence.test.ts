@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,10 +54,21 @@ async function fixture(sourceName = "source") {
   const bWorkspace = await resolveTaskCanvasWorkspace(root, b.canvasId);
   await fs.writeFile(join(aWorkspace.packageDir, "selection-marker.txt"), "A");
   await fs.writeFile(join(bWorkspace.packageDir, "selection-marker.txt"), "B");
-  await runtimeBridgeProjectHandlers.selectTaskCanvas(event, root, b.canvasId);
-  await runtimeBridgeProjectHandlers.selectTaskCanvas(event, root, "default");
+  const summary = await runtimeBridgeProjectHandlers.getProjectOverview(event, {
+    projectId: init.workspace.id
+  });
+  const select = (rootPath: string, id: string, workspaceRoot = summary.workspaceRoot) =>
+    runtimeBridgeProjectHandlers.selectTaskCanvas(event, rootPath, id, {
+      ...projectInstanceIdentity(summary),
+      rootPath,
+      workspaceRoot
+    });
+  await select(root, b.canvasId);
+  await select(root, "default");
   return {
     root,
+    select,
+    summary,
     init,
     aWorkspace,
     bWorkspace,
@@ -83,10 +95,14 @@ async function expectDefaultReaders(
     draftRoot: f.aWorkspace.packageDir
   });
   expect(preview.target.canvasId).toBe(id);
-  const snapshot = await runtimeBridgeProjectHandlers.getDesktopProjectSnapshot(event, {
-    projectRoot: f.root,
-    canvasId: id
-  });
+  const snapshot = await runtimeBridgeProjectHandlers.getDesktopProjectSnapshot(
+    event,
+    {
+      projectRoot: f.summary.rootPath,
+      canvasId: id
+    },
+    projectInstanceIdentity(f.summary)
+  );
   expect(snapshot.graph?.projectId).toBe(f.init.workspace.id);
   expect(snapshot.errors).toEqual([]);
 }
@@ -157,18 +173,11 @@ describe("main canvas-selection IPC persistence", () => {
       });
     }
     const gate = holdNextActiveRename(f.activePath);
-    const first = runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId);
+    const first = f.select(f.root, f.bId);
     if (mode === "delayed-alias") await firstResolution.promise;
     else await gate.entered.promise;
-    const second = runtimeBridgeProjectHandlers.selectTaskCanvas(
-      event,
-      mode === "root" ? f.root : alias,
-      "default"
-    );
-    const third =
-      sequence === "B-A-B"
-        ? runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId)
-        : null;
+    const second = f.select(mode === "root" ? f.root : alias, "default");
+    const third = sequence === "B-A-B" ? f.select(f.root, f.bId) : null;
     await letLaterCommandReachDisk(gate);
     releaseResolution.resolve();
     await gate.entered.promise;
@@ -202,10 +211,10 @@ describe("main canvas-selection IPC persistence", () => {
     const a = await fixture("source-a");
     const b = await fixture("source-b");
     const gate = holdNextActiveRename(a.activePath);
-    const first = runtimeBridgeProjectHandlers.selectTaskCanvas(event, a.root, a.bId);
+    const first = a.select(a.root, a.bId);
     await gate.entered.promise;
     try {
-      expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, b.root, b.bId)).toBe(b.bId);
+      expect(await b.select(b.root, b.bId)).toBe(b.bId);
       expect(await getActiveTaskCanvasId(b.root)).toBe(b.bId);
     } finally {
       gate.release.resolve();
@@ -221,10 +230,10 @@ describe("main canvas-selection IPC persistence", () => {
     const alias = join(temporaryRoot, "home-alias");
     await fs.symlink(home, alias, "dir");
     const gate = holdNextActiveRename(f.activePath);
-    const first = runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId);
+    const first = f.select(f.root, f.bId);
     await gate.entered.promise;
     process.env.PLANWEAVE_HOME = alias;
-    const second = runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, "default");
+    const second = f.select(f.root, "default", join(alias, "projects", f.summary.projectId));
     await letLaterCommandReachDisk(gate);
     gate.release.resolve();
     expect(await first).toBe(f.bId);
@@ -259,10 +268,10 @@ describe("main canvas-selection IPC persistence", () => {
       }
       return actual.realpath(...args);
     });
-    const first = runtimeBridgeProjectHandlers.selectTaskCanvas(event, a.root, a.bId);
+    const first = a.select(a.root, a.bId);
     await entered.promise;
     try {
-      expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, b.root, b.bId)).toBe(b.bId);
+      expect(await b.select(b.root, b.bId)).toBe(b.bId);
       await expectDefaultReaders(b, b.bId, "B");
     } finally {
       release.resolve();
@@ -273,20 +282,14 @@ describe("main canvas-selection IPC persistence", () => {
 
   it("rejects missing root or Home without hiding the error or poisoning a valid retry", async () => {
     const f = await fixture();
-    await expect(
-      runtimeBridgeProjectHandlers.selectTaskCanvas(
-        event,
-        join(temporaryRoot, "missing-source"),
-        "default"
-      )
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(f.select(join(temporaryRoot, "missing-source"), "default")).rejects.toMatchObject({
+      code: "ENOENT"
+    });
     const home = process.env.PLANWEAVE_HOME;
     process.env.PLANWEAVE_HOME = join(temporaryRoot, "missing-home");
-    await expect(
-      runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, "default")
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(f.select(f.root, "default")).rejects.toMatchObject({ code: "ENOENT" });
     process.env.PLANWEAVE_HOME = home;
-    expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId)).toBe(f.bId);
+    expect(await f.select(f.root, f.bId)).toBe(f.bId);
     await expectDefaultReaders(f, f.bId, "B");
   });
 
@@ -308,7 +311,7 @@ describe("main canvas-selection IPC persistence", () => {
       }
       return actual.realpath(...args);
     });
-    const pending = runtimeBridgeProjectHandlers.selectTaskCanvas(event, a.root, a.bId);
+    const pending = a.select(a.root, a.bId);
     await entered.promise;
     process.env.PLANWEAVE_HOME = join(temporaryRoot, "home-b");
     release.resolve();
@@ -378,10 +381,8 @@ describe("main canvas-selection IPC persistence", () => {
       })
     );
     expect((await loadPackage(f.root)).workspace.packageDir).toBe(legacyPackage);
-    expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId)).toBe(f.bId);
-    expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, "default")).toBe(
-      "default"
-    );
+    expect(await f.select(f.root, f.bId)).toBe(f.bId);
+    expect(await f.select(f.root, "default")).toBe("default");
     const loaded = await loadPackage(f.root);
     expect(loaded.workspace.packageDir).toBe(legacyPackage);
     expect(
@@ -478,11 +479,9 @@ describe("main canvas-selection IPC persistence", () => {
     vi.mocked(fs.realpath).mockRejectedValueOnce(
       Object.assign(new Error("OWNER-RESOLUTION-FAIL"), { code: "EIO" })
     );
-    await expect(
-      runtimeBridgeProjectHandlers.selectTaskCanvas(event, alias, f.bId)
-    ).rejects.toThrow("OWNER-RESOLUTION-FAIL");
+    await expect(f.select(alias, f.bId)).rejects.toThrow("OWNER-RESOLUTION-FAIL");
     expect(await getActiveTaskCanvasId(f.root)).toBe("default");
-    expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId)).toBe(f.bId);
+    expect(await f.select(f.root, f.bId)).toBe(f.bId);
     await expectDefaultReaders(f, f.bId, "B");
   });
 
@@ -498,12 +497,33 @@ describe("main canvas-selection IPC persistence", () => {
       }
       return actual.rename(from, to);
     });
-    await expect(
-      runtimeBridgeProjectHandlers.selectTaskCanvas(event, alias, f.bId)
-    ).rejects.toThrow("SELECTION-DISK-FAIL");
+    await expect(f.select(alias, f.bId)).rejects.toThrow("SELECTION-DISK-FAIL");
     expect(await getActiveTaskCanvasId(f.root)).toBe("default");
     vi.mocked(fs.rename).mockImplementation(actual.rename);
-    expect(await runtimeBridgeProjectHandlers.selectTaskCanvas(event, f.root, f.bId)).toBe(f.bId);
+    expect(await f.select(f.root, f.bId)).toBe(f.bId);
     await expectDefaultReaders(f, f.bId, "B");
   });
+});
+
+it("rejects a canvas selection admitted after a registered workspace is replaced", async () => {
+  const f = await fixture();
+  const workspace = f.init.workspace.workspaceRoot;
+  const original = `${workspace}-original`;
+  const bytes = await fs.readFile(f.activePath);
+  await fs.rename(workspace, original);
+  await fs.cp(original, workspace, { recursive: true });
+  await expect(f.select(f.root, f.bId)).rejects.toThrow("workspace changed");
+  expect(await fs.readFile(f.activePath)).toEqual(bytes);
+  expect(await fs.readFile(join(original, "desktop", "active-canvas.json"))).toEqual(bytes);
+  const current = await runtimeBridgeProjectHandlers.getProjectOverview(event, {
+    projectId: f.init.workspace.id
+  });
+  expect(
+    await runtimeBridgeProjectHandlers.selectTaskCanvas(
+      event,
+      current.rootPath,
+      f.bId,
+      projectInstanceIdentity(current)
+    )
+  ).toBe(f.bId);
 });

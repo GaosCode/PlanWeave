@@ -1,3 +1,8 @@
+import {
+  sameProjectInstance,
+  projectDirectoryFields,
+  type ProjectIdentity
+} from "../projectInstance.js";
 import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { resolvePlanweaveHome } from "../paths.js";
@@ -21,7 +26,11 @@ function graphCommandError(result: Awaited<ReturnType<typeof executePlanGraphCom
   return new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
 }
 
-export function selectTaskCanvas(projectRoot: string, canvasId: string): Promise<string> {
+export function selectTaskCanvas(
+  projectRoot: string,
+  canvasId: string,
+  expected?: ProjectIdentity
+): Promise<string> {
   const home = resolvePlanweaveHome();
   const root = resolve(projectRoot);
   let key: string;
@@ -38,6 +47,18 @@ export function selectTaskCanvas(projectRoot: string, canvasId: string): Promise
   const previous = selectionQueues.get(key) ?? Promise.resolve();
   const operation = previous.then(async () => {
     const projectWorkspace = await resolveProjectWorkspaceInHome(root, home);
+    if (
+      expected &&
+      !sameProjectInstance(expected, {
+        projectId: projectWorkspace.id,
+        kind: projectWorkspace.kind,
+        createdAt: admittedIdentity.projectCreatedAt,
+        workspaceRoot: projectWorkspace.workspaceRoot,
+        rootPath: projectRoot,
+        ...projectDirectoryFields(projectWorkspace.kind, admittedIdentity.rootIdentity)
+      })
+    )
+      throw new Error("The project workspace changed. Refresh projects and try again.");
     return selectTaskCanvasForWorkspace(projectWorkspace, canvasId, admittedIdentity);
   });
   const tail = operation.then(

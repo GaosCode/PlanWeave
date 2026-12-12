@@ -112,7 +112,7 @@ export async function harness(
         projects={local.projects.length ? local.projects : [project]}
         selectedProject={local.selectedProject}
         selectedCanvasId={local.selectedCanvasId}
-        loadProject={local.loadProject}
+        loadProject={actions.openLocalProject}
         setActiveView={vi.fn()}
         setError={setError}
         settings={{ ...defaultDesktopSettings, planweaveHome: home }}
@@ -168,10 +168,10 @@ export async function harness(
           triggeredAt: new Date().toISOString()
         });
     },
-    async openFromCatalog(id: string) {
+    async openFromCatalog(id: string, canvasId?: string) {
       const entry = current.projects.find((item) => item.projectId === id);
       if (!entry) throw new Error(`Missing project ${id}`);
-      await act(async () => actions.openLocalProject(entry));
+      await act(async () => actions.openLocalProject(entry, canvasId));
     },
     get error() {
       return currentError;

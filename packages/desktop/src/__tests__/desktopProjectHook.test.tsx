@@ -88,7 +88,11 @@ describe("refreshing the project catalog during a canvas selection", () => {
       await resolveList();
 
     expectScope(h, project, selected);
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      selected,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
     expect(snapshots).toHaveBeenCalledExactlyOnceWith(
       {
@@ -120,7 +124,11 @@ describe("refreshing the project catalog during a canvas selection", () => {
       project.rootPath,
       projectInstanceIdentity(project)
     );
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      selected,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ canvasId: selected })
     );
@@ -207,7 +215,11 @@ describe("refreshing the project catalog during a canvas selection", () => {
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ canvasId: replacement })
     );
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      selected,
+      projectInstanceIdentity(project)
+    );
   });
 });
 
@@ -387,7 +399,11 @@ describe("project catalog ownership during a newer navigation", () => {
       await navigation;
     });
     expectScope(h, bravo, "canvas-main");
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      selected,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ projectRoot: bravo.rootPath, canvasId: "canvas-main" })
     );
@@ -559,7 +575,8 @@ describe("opening a project's map while its canvas choices are settling", () => 
     );
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
       project.rootPath,
-      finalCanvas
+      finalCanvas,
+      projectInstanceIdentity(project)
     );
     expect(onOpened).toHaveBeenCalledOnce();
   });

@@ -1,6 +1,37 @@
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import {
+  findManagedRenameProject,
+  sameProjectInstance,
+  compareProjectInstances,
+  matchesProjectIdentity,
+  projectInstanceIdentity
+} from "@planweave-ai/runtime/browser";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
-import { findManagedRenameProject, sameProjectInstance } from "@planweave-ai/runtime/browser";
+
+export async function readProjectForOpen(
+  api: DesktopBridgeApi,
+  project: DesktopProjectSummary,
+  isCurrent: () => boolean,
+  canvasId?: string | null
+) {
+  let current = project;
+  if (project.managedDirectoryIdentity || project.workspaceDirectoryIdentity) {
+    current = await api.getProjectOverview({ projectId: project.projectId });
+    if (!isCurrent()) return null;
+    if (
+      !matchesProjectIdentity(project, current) ||
+      compareProjectInstances(project, current) === "unverified"
+    ) {
+      throw new Error("The project registration changed. Refresh projects and try again.");
+    }
+    if (canvasId && !current.taskCanvases.some((canvas) => canvas.canvasId === canvasId))
+      throw new Error("The selected canvas is no longer available.");
+  }
+  const activeCanvasId = await api.getActiveTaskCanvasId(
+    current.rootPath,
+    projectInstanceIdentity(current)
+  );
+  return isCurrent() ? { ...current, activeCanvasId } : null;
+}
 
 export function resolveProjectCanvasId(
   project: DesktopProjectSummary,

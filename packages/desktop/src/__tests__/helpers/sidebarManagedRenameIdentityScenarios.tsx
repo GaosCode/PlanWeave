@@ -7,7 +7,7 @@ import type {
   DesktopWatchRegistration
 } from "@planweave-ai/runtime";
 import { isActiveDesktopWatchEvent } from "../../renderer/desktopWatchRegistration";
-import { createDesktopBridgeMock } from "../desktopBridgeMock";
+import { createDesktopBridgeMock, projectOverviewMock } from "../desktopBridgeMock";
 import { deferred, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
 import { graph } from "./graphFixtures";
 import {
@@ -175,6 +175,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     let catalog = [thirdProject, secondProject, original];
     let failNextCatalog = false;
     const api = createDesktopBridgeMock({
+      getProjectOverview: projectOverviewMock(() => catalog),
       listProjects: vi.fn(async () => {
         if (failNextCatalog) {
           failNextCatalog = false;

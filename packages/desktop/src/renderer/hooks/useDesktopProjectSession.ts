@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
@@ -267,7 +268,11 @@ export function useDesktopProjectSession({
         ) {
           const write = {
             isCurrent: selection.isCurrent,
-            result: bridge.selectTaskCanvas(project.rootPath, nextCanvasId)
+            result: bridge.selectTaskCanvas(
+              project.rootPath,
+              nextCanvasId,
+              projectInstanceIdentity(project)
+            )
           };
           const finishWrite = trackCanvasWrite(project.workspaceRoot, write);
           try {

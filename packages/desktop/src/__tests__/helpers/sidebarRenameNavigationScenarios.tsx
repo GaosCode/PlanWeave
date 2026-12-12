@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DesktopPackageFileChangeEvent, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { desktopCommandBridge } from "../../renderer/desktopCommandBridge";
-import { createDesktopBridgeMock } from "../desktopBridgeMock";
+import { createDesktopBridgeMock, projectOverviewMock } from "../desktopBridgeMock";
 import { deferred, projectSnapshot } from "./desktopProjectFixtures";
 import { graph } from "./graphFixtures";
 import {
@@ -514,6 +514,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     let currentManaged = managed;
     let otherProject = thirdProject;
     const api = createDesktopBridgeMock({
+      getProjectOverview: projectOverviewMock(() => [otherProject, currentManaged, secondProject]),
       listProjects: vi.fn(async () => [otherProject, currentManaged, secondProject]),
       renameProject: vi.fn(async () => {
         if (destination === "local") await write.promise;

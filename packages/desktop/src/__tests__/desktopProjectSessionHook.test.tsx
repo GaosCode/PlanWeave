@@ -17,7 +17,7 @@ import { createTranslator } from "../renderer/i18n";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 import {
   expectScope,
-  harness as canvasSelectionHarness,
+  harness as selectApp,
   otherProject
 } from "./helpers/desktopCanvasSelectionHarness";
 import { harness, save, textbox } from "./helpers/settingsPromptHarness";
@@ -27,6 +27,7 @@ afterEach(cleanupRendererTestEnvironment);
 
 type DesktopProjectState = ReturnType<typeof useDesktopProject>;
 
+const owner = projectInstanceIdentity(project);
 describe("local project navigation while another project is reading", () => {
   const nextCanvas = "canvas-branch";
   const newerProject = otherProject();
@@ -36,8 +37,8 @@ describe("local project navigation while another project is reading", () => {
     "failed",
     "cancelled by settings",
     "adopted"
-  ] as const)("settles the current selection when the other project is %s", async (outcome) => {
-    const h = await canvasSelectionHarness();
+  ] as const)("settles the selection when navigation is %s", async (outcome) => {
+    const h = await selectApp();
     const write = deferred<string>();
     const read = deferred<string>();
     const openedA = vi.fn();
@@ -89,14 +90,18 @@ describe("local project navigation while another project is reading", () => {
     expect(openedA).not.toHaveBeenCalled();
     expect(h.setError.mock.lastCall).toBe(lastError);
     if (outcome === "failed") expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, nextCanvas);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      nextCanvas,
+      owner
+    );
   });
 
   it.each([
     "before the newer opening",
     "after the newer failure"
   ] as const)("recovers the current canvas when selection fails %s", async (timing) => {
-    const h = await canvasSelectionHarness();
+    const h = await selectApp();
     const write = deferred<string>();
     const restore = deferred<string>();
     const read = vi.mocked(h.bridge.getActiveTaskCanvasId);
@@ -111,9 +116,7 @@ describe("local project navigation while another project is reading", () => {
     });
     if (timing === "before the newer opening") {
       await act(async () => write.reject(new Error("old selection timed out")));
-      await waitFor(() =>
-        expect(read).toHaveBeenCalledWith(project.rootPath, projectInstanceIdentity(project))
-      );
+      await waitFor(() => expect(read).toHaveBeenCalledWith(project.rootPath, owner));
     }
     await act(async () => h.result.current.local.openLocalProject(newerProject));
     expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
@@ -130,7 +133,11 @@ describe("local project navigation while another project is reading", () => {
       })
     );
     expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, nextCanvas);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      nextCanvas,
+      owner
+    );
     expect(onOpened).not.toHaveBeenCalled();
   });
 });
@@ -279,7 +286,7 @@ describe("project prompt while selecting a canvas", () => {
     act(() => {
       opening = h.current.openProject(project, secondCanvasId);
     });
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, secondCanvasId);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, secondCanvasId, owner);
     expect(textbox("Project")).toHaveValue("");
     expect(read).not.toHaveBeenCalled();
     editPrompt("x");
@@ -293,7 +300,7 @@ describe("project prompt while selecting a canvas", () => {
     await act(async () => selection.resolve(secondCanvasId));
     expect(read).toHaveBeenCalledWith(
       { projectRoot: project.rootPath, canvasId: secondCanvasId },
-      projectInstanceIdentity(project)
+      owner
     );
     await act(async () => {
       snapshot.resolve(projectSnapshot({ projectPromptMarkdown: original }));
@@ -618,7 +625,7 @@ describe("desktop project session hook", () => {
 
     expect(bridge.duplicateTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-main");
     expect(refreshProjectSummary).toHaveBeenCalledWith(project.rootPath);
-    expect(bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-copy");
+    expect(bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-copy", owner);
     expect(loadProject).toHaveBeenCalledWith(
       refreshedProject,
       "canvas-copy",

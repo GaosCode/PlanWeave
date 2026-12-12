@@ -51,7 +51,8 @@ describe("failed local canvas selection", () => {
     expect(h.setError).toHaveBeenLastCalledWith(error.message);
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
       project.rootPath,
-      failedCanvas
+      failedCanvas,
+      projectInstanceIdentity(project)
     );
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ projectRoot: project.rootPath, canvasId: "canvas-main" })
@@ -580,7 +581,11 @@ describe("read-only current canvas reload", () => {
       project.rootPath,
       projectInstanceIdentity(project)
     );
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, "canvas-b");
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      "canvas-b",
+      projectInstanceIdentity(project)
+    );
   });
 
   it("does not start a retired event callback after returning to the same project and canvas", async () => {
@@ -973,7 +978,11 @@ describe("current mutation selection continuation", () => {
       if (operation === "delete")
         await h.result.current.session.deleteTaskCanvas(project, "canvas-main");
     });
-    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-new");
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledWith(
+      project.rootPath,
+      "canvas-new",
+      projectInstanceIdentity(project)
+    );
     expectScope(h, project, "canvas-new");
     h.unmount();
   });

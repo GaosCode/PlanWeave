@@ -6,6 +6,7 @@ import {
   duplicateTaskCanvas,
   readDesktopActiveTaskCanvasId,
   desktopProjectReadRequestSchema,
+  desktopProjectReferenceSchema,
   desktopCanvasReferenceSchema,
   getCanvasGraphViewModel,
   getCanvasMapLayout,
@@ -66,13 +67,23 @@ export const runtimeBridgeProjectHandlers = {
   renameTaskCanvas: (_event, projectRoot, canvasId, name) =>
     renameTaskCanvas(projectRoot, canvasId, name),
   removeTaskCanvas: (_event, projectRoot, canvasId) => removeTaskCanvas(projectRoot, canvasId),
-  selectTaskCanvas: (_event, projectRoot, canvasId) => selectTaskCanvas(projectRoot, canvasId),
+  selectTaskCanvas: (_event, projectRoot, canvasId, expectedIdentity) =>
+    selectTaskCanvas(
+      projectRoot,
+      canvasId,
+      desktopProjectReadRequestSchema.parse({ projectRoot, expectedIdentity }).expectedIdentity
+    ),
   getActiveTaskCanvasId: async (_event, projectRoot, expectedIdentity) =>
     readDesktopActiveTaskCanvasId(
       projectRoot,
       desktopProjectReadRequestSchema.parse({ projectRoot, expectedIdentity }).expectedIdentity
     ),
-  getProjectOverview: (_event, projectRoot) => getProjectOverview(projectRoot),
+  getProjectOverview: (_event, projectRoot) =>
+    getProjectOverview(
+      typeof projectRoot === "string"
+        ? projectRoot
+        : desktopProjectReferenceSchema.parse(projectRoot)
+    ),
   getCanvasGraphViewModel: (_event, projectRoot) => getCanvasGraphViewModel(projectRoot),
   getCanvasMapLayout: (_event, projectRoot) => getCanvasMapLayout(projectRoot),
   // IPC payload is untrusted; runtime saveCanvasMapLayout parses with Zod.

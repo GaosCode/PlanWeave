@@ -64,7 +64,10 @@ import type {
   ProjectMetadata,
   ProjectWorkspace
 } from "../types.js";
-import { desktopRegisteredProjectIdSchema } from "./types/desktopBridgeInputSchemas.js";
+import {
+  desktopRegisteredProjectIdSchema,
+  desktopProjectReferenceSchema
+} from "./types/desktopBridgeInputSchemas.js";
 import type {
   DesktopProjectReference,
   DesktopProjectRenameIdentity,
@@ -890,8 +893,18 @@ export async function openProject(input: {
 }
 
 export async function getProjectOverview(
-  projectRoot: PackageWorkspaceRef
+  projectRoot: PackageWorkspaceRef | DesktopProjectReference
 ): Promise<DesktopProjectSummary> {
+  if (typeof projectRoot !== "string" && "projectId" in projectRoot) {
+    const { projectId } = desktopProjectReferenceSchema.parse(projectRoot);
+    const home = resolvePlanweaveHome();
+    const project = await readProjectById(projectId, home);
+    if (!project || home !== resolvePlanweaveHome())
+      throw new Error(
+        `Registered project '${projectId}' is unavailable. Refresh projects and try again.`
+      );
+    return project;
+  }
   const workspace =
     typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
   return readProjectOverview(workspace, await captureProjectRootIdentity(workspace.workspaceRoot));

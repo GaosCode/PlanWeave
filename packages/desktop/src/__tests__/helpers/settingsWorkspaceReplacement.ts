@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { expect, it, vi } from "vitest";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
 import { harness, save, textbox } from "./settingsPromptHarness";
 
@@ -92,7 +93,152 @@ async function replaceWorkspace(
   return { h, previous, pending, finish };
 }
 
+async function staleCatalog() {
+  const h = await harness();
+  h.promptFiles.set(owner.rootPath, original);
+  vi.mocked(h.bridge.listProjects).mockResolvedValueOnce([owner, other]);
+  await act(async () => {
+    await h.current.refreshProjects({ selectProjectId: owner.projectId });
+  });
+  expect(h.current.selectedProject).toEqual(owner);
+  const previous = h.current;
+  vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(owner.activeCanvasId);
+  await h.openFromCatalog(other.projectId);
+  expect(h.current.selectedProject).toEqual(other);
+  h.promptFiles.set(copy.rootPath, backup);
+  vi.mocked(h.bridge.getProjectOverview).mockResolvedValue(copy);
+  vi.mocked(h.bridge.getActiveTaskCanvasId).mockClear();
+  vi.mocked(h.bridge.listProjects).mockClear();
+  vi.mocked(h.bridge.selectTaskCanvas).mockImplementation(async (_, canvasId) => canvasId);
+  vi.mocked(h.bridge.getDesktopProjectSnapshot)
+    .mockClear()
+    .mockResolvedValue(
+      projectSnapshot({
+        projectPromptMarkdown: backup,
+        projectPromptPolicy: { includeGlobalPrompt: true }
+      })
+    );
+  return { h, previous };
+}
+
 export function testWorkspaceReplacement() {
+  it.each([
+    "name",
+    "canvas"
+  ])("opens a restored workspace by %s without a catalog refresh and saves using the new owner", async (mode) => {
+    const { h, previous } = await staleCatalog();
+    await h.openFromCatalog(owner.projectId, mode === "canvas" ? "canvas-main" : undefined);
+    const identity = projectInstanceIdentity(copy);
+    expect(h.current.selectedProject).toEqual(copy);
+    expect(h.current.projects.filter((entry) => entry.projectId === copy.projectId)).toEqual([
+      copy
+    ]);
+    expect(h.bridge.listProjects).not.toHaveBeenCalled();
+    expect(h.bridge.getProjectOverview).toHaveBeenCalledExactlyOnceWith({
+      projectId: owner.projectId
+    });
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(copy.rootPath, identity);
+    if (mode === "name") expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    else
+      expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+        copy.rootPath,
+        "canvas-main",
+        identity
+      );
+    expect(h.bridge.getDesktopProjectSnapshot).toHaveBeenCalledExactlyOnceWith(
+      { projectRoot: copy.rootPath, canvasId: "canvas-main" },
+      identity
+    );
+    expect(textbox("Project")).toHaveValue(backup);
+    expect(await previous.updateProjectPrompt("old")).toBe(false);
+    const text = "Newly opened backup draft";
+    fireEvent.change(textbox("Project"), { target: { value: text } });
+    await act(async () => save("Project"));
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(
+      copy.rootPath,
+      text,
+      identity
+    );
+    expect(h.promptFiles.get(copy.rootPath)).toBe(text);
+    for (const flag of [false, true]) {
+      await act(async () => {
+        fireEvent.click(inheritance());
+      });
+      expect(h.bridge.updateProjectPromptPolicy).toHaveBeenLastCalledWith(
+        copy.rootPath,
+        { includeGlobalPrompt: flag },
+        identity
+      );
+      expect(inheritance()).toHaveAttribute("aria-checked", String(flag));
+    }
+  });
+
+  it.each([
+    "resolve",
+    "reject"
+  ])("discards a pending workspace overview on newer navigation before %s", async (outcome) => {
+    const { h } = await staleCatalog();
+    const pending = deferred<DesktopProjectSummary>();
+    vi.mocked(h.bridge.getProjectOverview).mockReturnValueOnce(pending.promise);
+    const opening = h.openFromCatalog(owner.projectId);
+    expect(h.bridge.getProjectOverview).toHaveBeenCalledOnce();
+    h.current.beginProjectNavigation();
+    if (outcome === "resolve") pending.resolve(copy);
+    else pending.reject(new Error("stale"));
+    await opening;
+    expect(h.current.selectedProject).toEqual(other);
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
+    expect(h.error).toBeNull();
+  });
+  it.each([
+    { ...copy, createdAt: "2026-11-01T12:34:56.000Z" },
+    { ...copy, workspaceDirectoryIdentity: undefined },
+    { ...copy, workspaceRoot: "/elsewhere/projects/registered" }
+  ])("refuses a recycled or unverifiable registry entry %#", async (replacement) => {
+    const { h } = await staleCatalog();
+    vi.mocked(h.bridge.getProjectOverview).mockResolvedValueOnce(replacement);
+    await h.openFromCatalog(owner.projectId, "canvas-main");
+    expect(h.current.selectedProject).toEqual(other);
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+    expect(h.error).toContain("registration changed");
+  });
+
+  it("waits for the requested workspace write before verifying a restored canvas", async () => {
+    const { h } = await staleCatalog();
+    const write = deferred<string>();
+    const finish = h.current.trackCanvasWrite(owner.workspaceRoot, {
+      isCurrent: () => true,
+      result: write.promise
+    });
+    const opening = h.openFromCatalog(owner.projectId, "canvas-main");
+    expect(h.bridge.getProjectOverview).not.toHaveBeenCalled();
+    expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
+    finish();
+    write.resolve("canvas-main");
+    await opening;
+    expect(h.current.selectedProject).toEqual(copy);
+    expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
+      copy.rootPath,
+      "canvas-main",
+      projectInstanceIdentity(copy)
+    );
+  });
+  it("does not adopt a second replacement when the overview is already stale", async () => {
+    const { h } = await staleCatalog();
+    vi.mocked(h.bridge.getActiveTaskCanvasId).mockRejectedValueOnce({
+      kind: "conflict",
+      code: "project_read_owner_changed",
+      message: "changed again",
+      retryable: false
+    });
+    await h.openFromCatalog(owner.projectId);
+    expect(h.bridge.getProjectOverview).toHaveBeenCalledOnce();
+    expect(h.current.selectedProject).toEqual(other);
+    expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
+    expect(h.error).toBe("changed again");
+  });
+
   it.each([
     "before",
     "after"
@@ -255,6 +401,7 @@ export function testWorkspaceReplacement() {
         projectPromptPolicy: { includeGlobalPrompt: true }
       })
     );
+    vi.mocked(h.bridge.getProjectOverview).mockResolvedValue(copy);
     await h.openFromCatalog(copy.projectId);
     expect(textbox("Project")).toHaveValue(backup);
     const identity = expect.objectContaining({

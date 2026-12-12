@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { defaultDesktopSettings, mergeDesktopSettings } from "../../shared/desktopSettings";
 import type { DesktopProjectPin } from "../../shared/desktopProjectPins";
-import { createDesktopBridgeMock } from "../desktopBridgeMock";
+import { createDesktopBridgeMock, projectOverviewMock } from "../desktopBridgeMock";
 import { deferred, projectSnapshot } from "./desktopProjectFixtures";
 import { graph } from "./graphFixtures";
 import {
@@ -383,6 +383,8 @@ export function sidebarProjectPinOwnershipScenarios(bridgeState: RenameBridgeSta
     const api = createDesktopBridgeMock({
       listProjects: vi.fn(async () => [secondProject]),
       chooseProjectFolder: vi.fn(async () => original.rootPath),
+      getProjectOverview: projectOverviewMock(() => [original, secondProject]),
+      getActiveTaskCanvasId: vi.fn(async () => original.activeCanvasId),
       initOrOpenProject: vi.fn(async () => original)
     });
     bridgeState.api = api;

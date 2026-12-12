@@ -1,4 +1,4 @@
-import type { DesktopBridgeApi } from "@planweave-ai/runtime";
+import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { vi } from "vitest";
 import { successfulFileSync } from "./helpers/desktopProjectFixtures";
 
@@ -52,4 +52,16 @@ export function createDesktopBridgeMock(
       return target[property];
     }
   }) as DesktopBridgeApi;
+}
+
+export function projectOverviewMock(catalog: () => DesktopProjectSummary[]) {
+  return vi.fn<DesktopBridgeApi["getProjectOverview"]>(async (reference) => {
+    const item = catalog().find((entry) =>
+      typeof reference === "string"
+        ? entry.rootPath === reference
+        : entry.projectId === reference.projectId
+    );
+    if (!item) throw new Error("Missing registered project");
+    return item;
+  });
 }
