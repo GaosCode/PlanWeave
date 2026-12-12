@@ -31,9 +31,10 @@ import {
 } from "../project.js";
 import { readProjectMetadataFile } from "../projectMetadata.js";
 import {
-  writeResolvedProjectPrompt,
+  projectPromptPolicyPath,
   writeResolvedProjectPromptPolicy
 } from "../projectPromptPolicy.js";
+import { projectPromptCommit } from "./projectPromptCommit.js";
 import type {
   DesktopProjectPromptRequest,
   DesktopProjectPromptPolicyRequest
@@ -232,11 +233,12 @@ async function readRegisteredProject(
 async function withRegisteredProjectMetadataMutation<T>(
   entry: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>,
   apply: (current: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>) => Promise<T>,
-  expectedRenameIdentity?: DesktopProjectRenameIdentity
+  expectedIdentity?: DesktopProjectRenameIdentity,
+  operation: "rename" | "prompt" | "policy" = "rename"
 ): Promise<T> {
   return withProjectMutationLock(entry.workspaceRoot, async () => {
     const current = await readRegisteredProject(entry.project.id, entry.workspace.planweaveHome);
-    assertExpectedProjectIdentity(current, entry.project.id, expectedRenameIdentity);
+    assertExpectedProjectIdentity(current, entry.project.id, expectedIdentity, operation);
     await assertProjectRootIdentity(entry.workspaceRoot, entry.rootIdentity);
     if (entry.project.kind === "managed") await assertCurrentProjectWorkspace(entry.workspace);
     if (!current) throw new Error(`Project '${entry.project.id}' does not exist.`);
@@ -277,48 +279,74 @@ function assertExpectedProjectIdentity(
         currentDirectory.ino !== expectedDirectory.ino ||
         currentDirectory.birthtimeMs !== expectedDirectory.birthtimeMs))
   ) {
-    if (operation !== "rename") throw new Error(promptConflict(projectId, operation));
+    if (operation !== "rename") throw promptConflict(projectId, operation);
     throw new Error(
       `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
     );
   }
 }
 
-function promptConflict(projectId: string, operation: "prompt" | "policy"): string {
-  if (operation === "policy")
-    return `Project '${projectId}' was moved, removed, or replaced. The prompt policy was not saved. Reopen the project to change its settings.`;
-  return `Project '${projectId}' was moved, removed, or replaced. The prompt was not saved. Copy your draft before reopening the project.`;
+function promptConflict(projectId: string, operation: "prompt" | "policy"): Error {
+  const reason =
+    operation === "policy"
+      ? "The prompt policy was not saved. Reopen the project to change its settings."
+      : "The prompt was not saved. Copy your draft before reopening the project.";
+  return Object.assign(
+    new Error(
+      `Project '${projectId}' was moved, removed, or replaced. Its workspace identity changed. ${reason}`
+    ),
+    {
+      code: "project_prompt_owner_changed",
+      kind: "conflict"
+    }
+  );
 }
 
 async function withDesktopProjectPromptOwner<T>(
   operation: "prompt" | "policy",
   expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"],
-  apply: (workspace: ProjectWorkspace) => Promise<T>
+  apply: (workspace: ProjectWorkspace, commit: ReturnType<typeof projectPromptCommit>) => Promise<T>
 ): Promise<T> {
   const { projectId } = expectedIdentity;
   const entry = await readRegisteredProject(projectId);
-  if (!entry) throw new Error(promptConflict(projectId, operation));
-  return withRegisteredProjectMetadataMutation(entry, async (current) => {
-    assertExpectedProjectIdentity(current, projectId, expectedIdentity, operation);
-    return apply(current.workspace);
-  });
+  if (!entry) throw promptConflict(projectId, operation);
+  return withRegisteredProjectMetadataMutation(
+    entry,
+    async (current) => {
+      const commit = projectPromptCommit(
+        operation === "prompt"
+          ? current.workspace.projectPromptFile
+          : projectPromptPolicyPath(current.workspace),
+        current.rootIdentity,
+        promptConflict(projectId, operation),
+        async () => {
+          const latest = await readRegisteredProject(projectId, current.workspace.planweaveHome);
+          assertExpectedProjectIdentity(latest, projectId, expectedIdentity, operation);
+        }
+      );
+      return apply(current.workspace, commit);
+    },
+    expectedIdentity,
+    operation
+  );
 }
 
 export async function updateDesktopProjectPrompt({
   expectedIdentity,
   markdown
 }: DesktopProjectPromptRequest): Promise<string> {
-  return withDesktopProjectPromptOwner("prompt", expectedIdentity, (workspace) =>
-    writeResolvedProjectPrompt(workspace, markdown)
-  );
+  return withDesktopProjectPromptOwner("prompt", expectedIdentity, async (workspace, commit) => {
+    await commit(workspace.projectPromptFile, markdown);
+    return markdown;
+  });
 }
 
 export async function updateDesktopProjectPromptPolicy({
   expectedIdentity,
   patch
 }: DesktopProjectPromptPolicyRequest) {
-  return withDesktopProjectPromptOwner("policy", expectedIdentity, (workspace) =>
-    writeResolvedProjectPromptPolicy(workspace, patch)
+  return withDesktopProjectPromptOwner("policy", expectedIdentity, (workspace, commit) =>
+    writeResolvedProjectPromptPolicy(workspace, patch, commit)
   );
 }
 

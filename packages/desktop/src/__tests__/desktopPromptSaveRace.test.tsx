@@ -215,6 +215,7 @@ it.each([
 it.each([
   ["resolve", "submitted", "new file body"],
   ["reject", "submitted", "submitted draft"],
+  ["conflict", "submitted", "submitted draft"],
   ["resolve", "edited again", "next draft"]
 ] as const)("handles an old %s for a %s form after a newer file value is published", async (outcome, form, expected) => {
   const h = await harness();
@@ -237,9 +238,17 @@ it.each([
   expect(h.current.projectPromptMarkdown).toBe("new file body");
   await act(async () => {
     if (outcome === "resolve") pending.resolve(submitted);
+    else if (outcome === "conflict")
+      pending.reject({
+        kind: "conflict",
+        code: "project_prompt_owner_changed",
+        message: "Owner changed",
+        retryable: false
+      });
     else pending.reject(new Error("old receipt failed"));
   });
-  expect(h.setError).not.toHaveBeenCalled();
+  if (outcome === "conflict") expect(h.setError).toHaveBeenCalledWith("Owner changed");
+  else expect(h.setError).not.toHaveBeenCalled();
   expect(h.current.projectPromptMarkdown).toBe("new file body");
   expect(textbox("Project")).toHaveValue(expected);
   save("Project");

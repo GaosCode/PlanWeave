@@ -15,6 +15,7 @@ import type {
   ValidationIssue,
   ProjectPromptPolicy
 } from "@planweave-ai/runtime";
+import { DesktopCommandError } from "../../shared/desktopCommandFailure";
 import { bridge, desktopCanvasReference } from "../bridge";
 import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
 import type { createTranslator } from "../i18n";
@@ -684,9 +685,7 @@ export function useDesktopProjectLoader({
 
   const updateProjectPrompt = useCallback(
     async (markdown: string): Promise<boolean> => {
-      if (!bridge || !selectedProject) {
-        return false;
-      }
+      if (!bridge || !selectedProject) return false;
       const request = beginProjectRequest(
         desktopCanvasReference(selectedProject, selectedCanvasId),
         "prompt"
@@ -713,7 +712,9 @@ export function useDesktopProjectLoader({
         if (promptPublication.current === publication) setProjectPromptMarkdown(updated);
         return true;
       } catch (caught) {
-        if (current() && promptPublication.current === publication) {
+        const conflict =
+          caught instanceof DesktopCommandError && caught.code === "project_prompt_owner_changed";
+        if (current() && (conflict || promptPublication.current === publication)) {
           setError(errorMessage(caught));
           throw caught;
         }

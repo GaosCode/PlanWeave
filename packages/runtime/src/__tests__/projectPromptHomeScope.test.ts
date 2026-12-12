@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as roots from "../fs/projectRootIdentity.js";
 import {
@@ -22,10 +23,17 @@ import {
 import { updateGlobalPrompt } from "../globalPrompt.js";
 import type { PackageWorkspaceRef } from "../types.js";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
   return {
     ...actual,
+    readFile: vi.fn(actual.readFile),
+    writeFile: vi.fn(actual.writeFile),
     realpath: vi.fn(actual.realpath),
     rename: vi.fn(actual.rename),
     mkdir: vi.fn(actual.mkdir)
@@ -36,6 +44,8 @@ let root: string;
 const originalHome = process.env.PLANWEAVE_HOME;
 beforeEach(async () => {
   actual = await vi.importActual<typeof fs>("node:fs/promises");
+  vi.mocked(fs.readFile).mockReset().mockImplementation(actual.readFile);
+  vi.mocked(fs.writeFile).mockReset().mockImplementation(actual.writeFile);
   vi.mocked(fs.realpath).mockReset().mockImplementation(actual.realpath);
   vi.mocked(fs.rename).mockReset().mockImplementation(actual.rename);
   vi.mocked(fs.mkdir).mockReset().mockImplementation(actual.mkdir);
@@ -293,4 +303,154 @@ it("rejects a catalog summary if the registered workspace changes during its rea
   } finally {
     read.mockRestore();
   }
+});
+
+for (const kind of ["managed", "external"] as const) {
+  it.each([
+    ["prompt", "mkdir"],
+    ["policy", "mkdir"],
+    ["policy", "read"],
+    ["prompt", "temporary"],
+    ["policy", "temporary"]
+  ] as const)(`keeps both ${kind} workspaces unchanged when a %s save loses ownership after %s`, async (field, stage) => {
+    process.env.PLANWEAVE_HOME = join(root, "home");
+    const owner =
+      kind === "managed" ? await initManagedProject("Commit owner") : await initOrOpenProject(root);
+    const {
+      projectId,
+      createdAt,
+      rootPath,
+      workspaceRoot,
+      managedDirectoryIdentity,
+      workspaceDirectoryIdentity
+    } = owner;
+    const policy = join(workspaceRoot, "policy");
+    const filename = field === "prompt" ? "project-prompt.md" : "prompt-policy.json";
+    const file = (base: string) => join(base, "policy", filename);
+    const moved = join(root, "moved");
+    const backup = join(root, "backup");
+    const original = Buffer.from(
+      field === "prompt" ? "original\n" : '{"includeGlobalPrompt":true,"owner":"original"}\n'
+    );
+    const replacement = Buffer.from(
+      field === "prompt" ? "keep backup\r\n" : '{"includeGlobalPrompt":true,"owner":"backup"}\n'
+    );
+    await actual.writeFile(file(workspaceRoot), original);
+    await actual.cp(workspaceRoot, backup, { recursive: true });
+    await actual.writeFile(file(backup), replacement);
+    let swapped = false;
+    let sentinel: string | undefined;
+    async function swap() {
+      if (swapped) return;
+      swapped = true;
+      await actual.rename(workspaceRoot, moved);
+      await actual.rename(backup, workspaceRoot);
+      if (stage === "temporary") {
+        const temp = (await actual.readdir(join(moved, "policy"))).find((name) =>
+          name.endsWith(".tmp")
+        );
+        if (!temp) throw new Error("temporary file was not created");
+        sentinel = join(policy, temp);
+        await actual.writeFile(sentinel, "unrelated");
+      }
+    }
+    vi.mocked(fs.mkdir).mockImplementation(async (...args) => {
+      const result = await actual.mkdir(...args);
+      if (stage === "mkdir" && args[0] === policy) await swap();
+      return result;
+    });
+    vi.mocked(fs.readFile).mockImplementation(async (...args) => {
+      const result = await actual.readFile(...args);
+      if (stage === "read" && args[0] === file(workspaceRoot)) await swap();
+      return result;
+    });
+    vi.mocked(fs.writeFile).mockImplementation(async (...args) => {
+      await actual.writeFile(...args);
+      if (stage === "temporary" && (typeof args[0] !== "string" || args[0].startsWith(policy)))
+        await swap();
+    });
+    const expectedIdentity = {
+      projectId,
+      createdAt,
+      kind,
+      rootPath,
+      workspaceRoot,
+      managedDirectoryIdentity,
+      workspaceDirectoryIdentity
+    };
+    const request = { projectRoot: rootPath, expectedIdentity };
+    const task =
+      field === "prompt"
+        ? updateDesktopProjectPrompt({ ...request, markdown: "draft" })
+        : updateDesktopProjectPromptPolicy({ ...request, patch: { includeGlobalPrompt: false } });
+    await expect(task).rejects.toMatchObject({ code: "project_prompt_owner_changed" });
+    expect(swapped).toBe(true);
+    expect(await actual.readFile(file(moved))).toEqual(original);
+    expect(await actual.readFile(file(workspaceRoot))).toEqual(replacement);
+    if (sentinel) {
+      expect(await actual.readFile(sentinel, "utf8")).toBe("unrelated");
+      expect((await actual.stat(join(moved, "policy", basename(sentinel)))).size).toBe(0);
+    }
+  });
+}
+
+it.each([
+  "prompt",
+  "policy"
+])("preserves %s mode and refuses a symbolic link target", async (field) => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const project = await initManagedProject("Mode");
+  const { workspaceRoot, rootPath } = project;
+  const file = join(
+    workspaceRoot,
+    "policy",
+    field === "prompt" ? "project-prompt.md" : "prompt-policy.json"
+  );
+  await actual.writeFile(file, field === "prompt" ? "old" : "{}");
+  await actual.chmod(file, 0o640);
+  const mode = (await actual.stat(file)).mode;
+  const request = { projectRoot: rootPath, expectedIdentity: project };
+  const save = () =>
+    field === "prompt"
+      ? updateDesktopProjectPrompt({ ...request, markdown: "saved" })
+      : updateDesktopProjectPromptPolicy({ ...request, patch: { includeGlobalPrompt: false } });
+  await save();
+  expect((await actual.stat(file)).mode).toBe(mode);
+  if (process.platform === "win32") return;
+  const other = join(root, "other");
+  await actual.rename(file, other);
+  const before = await actual.readFile(other);
+  await actual.symlink(other, file);
+  await expect(save()).rejects.toMatchObject({ code: "project_prompt_owner_changed" });
+  expect((await actual.lstat(file)).isSymbolicLink()).toBe(true);
+  expect(await actual.readFile(other)).toEqual(before);
+});
+
+it("checks ownership again when a transient rename error triggers a retry", async () => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const project = await initManagedProject("Retry");
+  const { workspaceRoot, rootPath } = project;
+  const path = join("policy", "project-prompt.md");
+  const backup = join(root, "backup");
+  const moved = join(root, "original");
+  const original = await actual.readFile(join(workspaceRoot, path));
+  await actual.cp(workspaceRoot, backup, { recursive: true });
+  await actual.writeFile(join(backup, path), "backup");
+  const real = await vi.importActual<typeof import("node:fs")>("node:fs");
+  vi.mocked(renameSync).mockImplementationOnce((temporary, destination) => {
+    expect(destination).toBe(join(workspaceRoot, path));
+    real.renameSync(workspaceRoot, moved);
+    real.renameSync(backup, workspaceRoot);
+    real.writeFileSync(temporary, "sentinel");
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  await expect(
+    updateDesktopProjectPrompt({
+      projectRoot: rootPath,
+      expectedIdentity: project,
+      markdown: "new"
+    })
+  ).rejects.toMatchObject({ code: "project_prompt_owner_changed" });
+  expect(await actual.readFile(join(moved, path))).toEqual(original);
+  expect(await actual.readFile(join(workspaceRoot, path), "utf8")).toBe("backup");
 });

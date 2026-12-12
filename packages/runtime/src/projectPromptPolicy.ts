@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isNodeFileNotFoundError } from "./fs/optionalFile.js";
-import { readJsonFile, writeJsonFile } from "./json.js";
+import { readJsonFile, jsonFileText, writeTextFileAtomically } from "./json.js";
 import { readDecodedUtf8Bytes } from "./package/decodedUtf8Bytes.js";
 import { resolveProjectWorkspaceInHome } from "./project.js";
 import { resolvePlanweaveHome } from "./paths.js";
@@ -21,7 +21,7 @@ async function resolvePolicyWorkspace(projectRoot: PackageWorkspaceRef): Promise
   return resolveProjectWorkspaceInHome(rootPath, home);
 }
 
-function projectPromptPolicyPath(workspace: ProjectWorkspace): string {
+export function projectPromptPolicyPath(workspace: ProjectWorkspace): string {
   return join(workspace.workspaceRoot, "policy", "prompt-policy.json");
 }
 
@@ -65,22 +65,30 @@ export async function updateProjectPromptPolicy(
   projectRoot: PackageWorkspaceRef,
   patch: Partial<ProjectPromptPolicy>
 ): Promise<ProjectPromptPolicy> {
-  return writeResolvedProjectPromptPolicy(await resolvePolicyWorkspace(projectRoot), patch);
+  return writeResolvedProjectPromptPolicy(
+    await resolvePolicyWorkspace(projectRoot),
+    patch,
+    writeTextFileAtomically
+  );
 }
 
 export async function writeResolvedProjectPromptPolicy(
   workspace: ProjectWorkspace,
-  patch: Partial<ProjectPromptPolicy>
+  patch: Partial<ProjectPromptPolicy>,
+  commit: (path: string, text: string) => Promise<void>
 ): Promise<ProjectPromptPolicy> {
   const document = await readPolicyDocument(workspace);
   const next = normalizeProjectPromptPolicy({
     ...normalizeProjectPromptPolicy(document),
     ...patch
   });
-  await writeJsonFile(projectPromptPolicyPath(workspace), {
-    ...(typeof document === "object" && document),
-    ...next
-  });
+  await commit(
+    projectPromptPolicyPath(workspace),
+    jsonFileText({
+      ...(typeof document === "object" && document),
+      ...next
+    })
+  );
   return next;
 }
 
@@ -110,13 +118,7 @@ export async function updateProjectPrompt(
   projectRoot: PackageWorkspaceRef,
   markdown: string
 ): Promise<string> {
-  return writeResolvedProjectPrompt(await resolvePolicyWorkspace(projectRoot), markdown);
-}
-
-export async function writeResolvedProjectPrompt(
-  workspace: ProjectWorkspace,
-  markdown: string
-): Promise<string> {
+  const workspace = await resolvePolicyWorkspace(projectRoot);
   await mkdir(dirname(workspace.projectPromptFile), { recursive: true });
   await writeFile(workspace.projectPromptFile, markdown, "utf8");
   return markdown;

@@ -28,7 +28,7 @@ function isRetryableRenameError(error: unknown): boolean {
   );
 }
 
-async function renameWithRetry(
+export async function renameWithRetry(
   renameFile: NonNullable<WriteJsonFileOptions["rename"]>,
   temporaryPath: string,
   targetPath: string,
@@ -46,12 +46,16 @@ async function renameWithRetry(
   }
 }
 
+export function jsonFileText(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
 export async function writeJsonFile(
   path: string,
   value: unknown,
   options?: WriteJsonFileOptions
 ): Promise<void> {
-  return writeTextFileAtomically(path, `${JSON.stringify(value, null, 2)}\n`, options);
+  return writeTextFileAtomically(path, jsonFileText(value), options);
 }
 
 export async function writeTextFileAtomically(
