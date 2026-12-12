@@ -8,7 +8,7 @@ import type {
 } from "@planweave-ai/runtime";
 import { isActiveDesktopWatchEvent } from "../../renderer/desktopWatchRegistration";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
-import { deferred, projectSnapshot } from "./desktopProjectFixtures";
+import { deferred, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
 import { graph } from "./graphFixtures";
 import {
   initialProject,
@@ -71,6 +71,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     "a newer catalog while the receipt target snapshot is pending",
     "an older active canvas read without a newer catalog",
     "a native registration pending during replacement",
+    "a file sync pending during replacement",
+    "a manual refresh after a completed rename and replacement",
     "a newer B navigation still reading then succeeds",
     "a newer B navigation still reading then fails"
   ] as const)("keeps a copied rename target from adopting the current selection with %s", async (order) => {
@@ -92,6 +94,11 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       navigationPending || order === "a newer catalog while the receipt target snapshot is pending";
     const activeReadPending = order === "an older active canvas read without a newer catalog";
     const nativeWatchPending = order === "a native registration pending during replacement";
+    const syncPending = order === "a file sync pending during replacement";
+    const completedRename = order === "a manual refresh after a completed rename and replacement";
+    let finalRead = false;
+    let genuineTitle = "Real before move";
+    let targetRegistration: DesktopWatchRegistration | undefined;
     const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
     const titles = new Map([
       [original.rootPath, "Original A"],
@@ -107,6 +114,10 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
           failNextCatalog = false;
           catalogFailure();
           throw new Error(catalogReadError);
+        }
+        if (completedRename && finalRead && targetRegistration) {
+          pendingWatch.resolve(targetRegistration);
+          await releaseWatch.promise;
         }
         return catalog;
       }),
@@ -130,17 +141,29 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         return result;
       }),
       watchPackageFiles: vi.fn(async (registration) => {
+        if (registration.projectRoot === receiptTarget.rootPath) targetRegistration = registration;
         if (nativeWatchPending && registration.projectRoot === receiptTarget.rootPath) {
           pendingWatch.resolve(registration);
           await releaseWatch.promise;
         }
       }),
+      refreshPackageFileChanges: vi.fn(async () => {
+        if (syncPending && targetRegistration) {
+          pendingWatch.resolve(targetRegistration);
+          await releaseWatch.promise;
+        }
+        return successfulFileSync;
+      }),
       getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) => {
-        const title = titles.get(projectRoot) ?? "Unexpected task";
+        const title =
+          projectRoot === receiptTarget.rootPath && catalog.includes(receiptTarget)
+            ? genuineTitle
+            : (titles.get(projectRoot) ?? "Unexpected task");
         if (snapshotPending && projectRoot === receiptTarget.rootPath) {
           snapshotStarted.resolve();
           await releaseSnapshot.promise;
         }
+        if (projectRoot === receiptTarget.rootPath && targetRegistration) finalRead = true;
         return projectSnapshot({
           graph: {
             ...graph,
@@ -177,7 +200,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     const catalogWithCopy = missingActual
       ? [thirdProject, secondProject, copiedTarget]
       : [thirdProject, secondProject, copiedTarget, authenticTarget];
-    const startsWithGenuineTarget = snapshotPending || activeReadPending || nativeWatchPending;
+    const startsWithGenuineTarget =
+      snapshotPending || activeReadPending || nativeWatchPending || syncPending || completedRename;
     catalog = startsWithGenuineTarget
       ? [thirdProject, secondProject, receiptTarget]
       : catalogWithCopy;
@@ -228,7 +252,26 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       await act(async () => releaseActiveRead.resolve());
     }
     let replacedWatch: DesktopWatchRegistration | undefined;
-    if (nativeWatchPending) {
+    if (completedRename) {
+      replacedWatch = await pendingWatch.promise;
+      const event = {
+        ...replacedWatch,
+        paths: ["package/manifest.json"],
+        triggeredAt: "2026-12-11T00:00:00Z"
+      };
+      expect(isActiveDesktopWatchEvent(event)).toBe(false);
+      genuineTitle = "External edit during directory check";
+      act(() => {
+        for (const listener of listeners) listener(event);
+      });
+      await act(async () => releaseWatch.resolve());
+      await waitFor(() => expect(output).toHaveTextContent(`"task":"${genuineTitle}"`));
+      expect(isActiveDesktopWatchEvent(event)).toBe(true);
+      catalog = catalogWithCopy;
+      await userEvent.click(refresh);
+      await waitFor(() => expect(refresh).toBeEnabled());
+    }
+    if (nativeWatchPending || syncPending) {
       replacedWatch = await pendingWatch.promise;
       catalog = catalogWithCopy;
       const event = {
@@ -237,11 +280,13 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         triggeredAt: "2026-12-11T00:00:00Z"
       };
       expect(isActiveDesktopWatchEvent(event)).toBe(false);
-      act(() => {
-        for (const listener of listeners) listener(event);
-      });
+      if (nativeWatchPending)
+        act(() => {
+          for (const listener of listeners) listener(event);
+        });
       expect(output).not.toHaveTextContent('"task":"Replacement copied A"');
       await act(async () => releaseWatch.resolve());
+      expect(output).not.toHaveTextContent('"task":"Replacement copied A"');
     }
     if (order === "retry after catalog error") {
       expect(catalogFailure).toHaveBeenCalledTimes(1);

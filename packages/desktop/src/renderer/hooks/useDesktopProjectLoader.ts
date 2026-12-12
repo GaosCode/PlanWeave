@@ -391,8 +391,7 @@ export function useDesktopProjectLoader({
                 if (packageWatch.current === registration) stopPackageWatch();
                 return;
               }
-              registration.registered = true;
-              registration.activate();
+              registration.registered = !deferSnapshot;
             } catch (caught) {
               if (packageWatch.current === registration) {
                 if (nativeRegistered) stopPackageWatch();
@@ -404,17 +403,26 @@ export function useDesktopProjectLoader({
               }
               throw caught;
             }
-            const latest = await readWatchedProjectSnapshot(
-              api,
-              canvasRef,
-              preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
-              fileRevision,
-              () => isCurrent() && request.isCurrent(),
-              (revision) => refreshPrompt(revision, registration)
-            );
+            let latest: Awaited<ReturnType<typeof readWatchedProjectSnapshot>>;
+            do {
+              latest = await readWatchedProjectSnapshot(
+                api,
+                canvasRef,
+                preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
+                fileRevision,
+                () => isCurrent() && request.isCurrent(),
+                (revision) => refreshPrompt(revision, registration)
+              );
+              if (!deferSnapshot || !latest) break;
+              if (!(await confirmRenameDirectory())) return;
+            } while (latest.revision !== fileRevision());
             if (!isCurrent()) return;
             if (latest && latest.revision === fileRevision() && request.isCurrent()) {
               if (request.graph.isCurrent()) requireDesktopSnapshotGraph(latest.snapshot);
+              if (deferSnapshot) {
+                registration.registered = true;
+                registration.activate();
+              }
               publishSnapshotDiagnostics = applySnapshot(latest.snapshot);
               if (request.writeScope().prompt)
                 confirmWatchedPrompt(registration, latest.snapshot.projectPromptMarkdown);
@@ -444,6 +452,7 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
+        if (watch && !watch.registered && watch === packageWatch.current) stopPackageWatch();
         if (
           renameLoadOwner.current?.selection === selection &&
           (!selection.isCurrent() || canvasId === null || (watch?.registered && watch.isCurrent()))
@@ -906,6 +915,16 @@ export function useDesktopProjectLoader({
         ) {
           if (!describesSelection) publishProjectCatalog(nextProjects);
           if (mayAdoptSelection() && recovery.accept?.()) clearInvalidRenameSelection();
+          return true;
+        }
+        if (
+          selectedAtRoot?.managedDirectoryIdentity &&
+          currentProject &&
+          !matchesProjectRenameIdentity(currentProject, selectedAtRoot) &&
+          !recovery
+        ) {
+          if (!describesSelection) publishProjectCatalog(nextProjects);
+          if (mayAdoptSelection()) clearInvalidRenameSelection();
           return true;
         }
         if (
