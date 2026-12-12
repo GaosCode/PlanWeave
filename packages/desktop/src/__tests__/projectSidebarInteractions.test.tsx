@@ -17,6 +17,7 @@ import { sidebarRenameNavigationScenarios } from "./helpers/sidebarRenameNavigat
 import { sidebarManagedRenameCanvasScenarios } from "./helpers/sidebarManagedRenameCanvasScenarios";
 import { sidebarManagedRenameRefreshScenarios } from "./helpers/sidebarManagedRenameRefreshScenarios";
 import { sidebarManagedRenamePinScenarios } from "./helpers/sidebarManagedRenamePinScenarios";
+import { sidebarManagedRenameIdentityScenarios } from "./helpers/sidebarManagedRenameIdentityScenarios";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 
 const renameBridge = vi.hoisted<RenameBridgeState>(() => ({ api: null }));
@@ -870,3 +871,6 @@ describe("sidebar managed rename refresh recovery", () =>
   sidebarManagedRenameRefreshScenarios(renameBridge));
 describe("sidebar managed rename pin recovery", () =>
   sidebarManagedRenamePinScenarios(renameBridge));
+
+describe("sidebar managed rename directory identity", () =>
+  sidebarManagedRenameIdentityScenarios(renameBridge));

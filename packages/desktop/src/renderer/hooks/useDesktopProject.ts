@@ -268,6 +268,7 @@ export function useDesktopProject({
   }, [clearProjectSelection, planweaveHome, resetRenamePublication]);
 
   const {
+    clearInvalidRenameSelection,
     promptReadPending,
     promptIsWatched,
     handleOpenProject,
@@ -334,7 +335,7 @@ export function useDesktopProject({
         getPendingProjectOpen,
         captureProjectNavigation,
         captureProjectSelection,
-        clearSelection: clearProjectSelection,
+        clearSelection: clearInvalidRenameSelection,
         load: (project, canvasId) => {
           if (project.rootPath === original.rootPath) clearProjectState();
           const activation = beginProjectSelection(project, canvasId, true, true);
@@ -350,7 +351,7 @@ export function useDesktopProject({
       captureProjectNavigation,
       captureProjectSelection,
       catalogReadPublication,
-      clearProjectSelection,
+      clearInvalidRenameSelection,
       clearProjectState,
       getPendingProjectOpen,
       getSelectedProject,

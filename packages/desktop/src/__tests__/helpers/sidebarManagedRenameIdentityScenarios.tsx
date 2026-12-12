@@ -1,0 +1,315 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type {
+  DesktopPackageFileChangeEvent,
+  DesktopProjectSummary,
+  DesktopWatchRegistration
+} from "@planweave-ai/runtime";
+import { isActiveDesktopWatchEvent } from "../../renderer/desktopWatchRegistration";
+import { createDesktopBridgeMock } from "../desktopBridgeMock";
+import { deferred, projectSnapshot } from "./desktopProjectFixtures";
+import { graph } from "./graphFixtures";
+import {
+  initialProject,
+  openRename,
+  RenameSidebar,
+  secondProject,
+  thirdProject
+} from "./sidebarRenameHarness";
+import type { RenameBridgeState } from "./sidebarRenameScenarios";
+
+const original: DesktopProjectSummary = {
+  ...initialProject,
+  kind: "managed",
+  sourceRoot: null,
+  rootPath: "/tmp/sidebar-rename-test/projects/P-001",
+  workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001",
+  managedDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 123 }
+};
+const receiptTarget: DesktopProjectSummary = {
+  ...original,
+  projectId: "managed-intermediate",
+  name: "Managed intermediate",
+  rootPath: "/tmp/sidebar-rename-test/projects/managed-intermediate",
+  workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-intermediate"
+};
+const copiedTarget: DesktopProjectSummary = {
+  ...receiptTarget,
+  managedDirectoryIdentity: { dev: 1, ino: 22, birthtimeMs: 456 }
+};
+const authenticTarget: DesktopProjectSummary = {
+  ...original,
+  projectId: "managed-final",
+  name: "Managed final",
+  rootPath: "/tmp/sidebar-rename-test/projects/managed-final",
+  workspaceRoot: "/tmp/sidebar-rename-test/projects/managed-final",
+  activeCanvasId: "canvas-other"
+};
+const bReadError = "Cannot read B's active task canvas";
+const catalogReadError = "EACCES: temporary catalog read failure";
+
+export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeState) {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+  });
+
+  it.each([
+    "catalog before receipt",
+    "receipt before catalog",
+    "retry after catalog error",
+    "B already open",
+    "copy explicitly open",
+    "no authentic project in the catalog",
+    "a newer catalog while the receipt target snapshot is pending",
+    "an older active canvas read without a newer catalog",
+    "a native registration pending during replacement",
+    "a newer B navigation still reading then succeeds",
+    "a newer B navigation still reading then fails"
+  ] as const)("keeps a copied rename target from adopting the current selection with %s", async (order) => {
+    const releaseReceipt = deferred<void>();
+    const snapshotStarted = deferred<void>();
+    const releaseSnapshot = deferred<void>();
+    const activeRead = deferred<void>();
+    const releaseActiveRead = deferred<void>();
+    const pendingWatch = deferred<DesktopWatchRegistration>();
+    const releaseWatch = deferred<void>();
+    const pendingB = deferred<void>();
+    const releaseB = deferred<void>();
+    const catalogFailure = vi.fn();
+    const explicitlyOpensCopy = order === "copy explicitly open";
+    const missingActual = order === "no authentic project in the catalog";
+    const navigationPending = order.startsWith("a newer B navigation");
+    const bFails = order.endsWith("then fails");
+    const snapshotPending =
+      navigationPending || order === "a newer catalog while the receipt target snapshot is pending";
+    const activeReadPending = order === "an older active canvas read without a newer catalog";
+    const nativeWatchPending = order === "a native registration pending during replacement";
+    const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
+    const titles = new Map([
+      [original.rootPath, "Original A"],
+      [copiedTarget.rootPath, "Replacement copied A"],
+      [authenticTarget.rootPath, "Authentic moved A"],
+      [secondProject.rootPath, "Current B"]
+    ]);
+    let catalog = [thirdProject, secondProject, original];
+    let failNextCatalog = false;
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => {
+        if (failNextCatalog) {
+          failNextCatalog = false;
+          catalogFailure();
+          throw new Error(catalogReadError);
+        }
+        return catalog;
+      }),
+      renameProject: vi.fn(async () => {
+        await releaseReceipt.promise;
+        return receiptTarget;
+      }),
+      getActiveTaskCanvasId: vi.fn(async (root) => {
+        if (navigationPending && root === secondProject.rootPath) {
+          pendingB.resolve();
+          await releaseB.promise;
+          if (bFails) throw new Error(bReadError);
+        }
+        if (root === secondProject.rootPath && order === "catalog before receipt")
+          throw new Error(bReadError);
+        const result = catalog.find((item) => item.rootPath === root)?.activeCanvasId ?? null;
+        if (activeReadPending && root === receiptTarget.rootPath) {
+          activeRead.resolve();
+          await releaseActiveRead.promise;
+        }
+        return result;
+      }),
+      watchPackageFiles: vi.fn(async (registration) => {
+        if (nativeWatchPending && registration.projectRoot === receiptTarget.rootPath) {
+          pendingWatch.resolve(registration);
+          await releaseWatch.promise;
+        }
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) => {
+        const title = titles.get(projectRoot) ?? "Unexpected task";
+        if (snapshotPending && projectRoot === receiptTarget.rootPath) {
+          snapshotStarted.resolve();
+          await releaseSnapshot.promise;
+        }
+        return projectSnapshot({
+          graph: {
+            ...graph,
+            tasks: [{ ...graph.tasks[0], title }]
+          }
+        });
+      }),
+      onPackageFileChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    });
+    bridgeState.api = api;
+    render(
+      <RenameSidebar
+        onError={vi.fn()}
+        initialSelection={original}
+        initialPinnedProjectIds={[original.projectId]}
+        syncFiles
+      />
+    );
+    const output = screen.getByTestId("rename-project-state");
+    const refresh = screen.getByRole("button", { name: "Refresh projects" });
+    await waitFor(() => expect(output).toHaveTextContent('"task":"Original A"'));
+    const originalWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(originalWatch).toMatchObject({
+      projectRoot: original.rootPath,
+      canvasId: "canvas-main"
+    });
+    const name = await openRename("project");
+    await userEvent.clear(name);
+    await userEvent.type(name, `${receiptTarget.name}{Enter}`);
+    await waitFor(() => expect(api.renameProject).toHaveBeenCalledTimes(1));
+    const catalogWithCopy = missingActual
+      ? [thirdProject, secondProject, copiedTarget]
+      : [thirdProject, secondProject, copiedTarget, authenticTarget];
+    const startsWithGenuineTarget = snapshotPending || activeReadPending || nativeWatchPending;
+    catalog = startsWithGenuineTarget
+      ? [thirdProject, secondProject, receiptTarget]
+      : catalogWithCopy;
+
+    if (order === "catalog before receipt" || order === "B already open") {
+      await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+      if (order === "catalog before receipt") {
+        expect(await screen.findByRole("alert")).toHaveTextContent(bReadError);
+        await userEvent.click(refresh);
+        await screen.findByRole("button", { name: authenticTarget.name });
+        await waitFor(() => expect(refresh).toBeEnabled());
+        expect(output).toHaveTextContent('"task":"Original A"');
+      } else {
+        await waitFor(() => expect(output).toHaveTextContent('"task":"Current B"'));
+      }
+    }
+    if (explicitlyOpensCopy) {
+      await userEvent.click(refresh);
+      await userEvent.click(await screen.findByRole("button", { name: copiedTarget.name }));
+      await waitFor(() => expect(output).toHaveTextContent('"task":"Replacement copied A"'));
+    }
+    if (order === "retry after catalog error") failNextCatalog = true;
+    await act(async () => releaseReceipt.resolve());
+    if (snapshotPending) {
+      await act(async () => snapshotStarted.promise);
+      if (navigationPending) {
+        await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+        await pendingB.promise;
+      }
+      catalog = catalogWithCopy;
+      if (!navigationPending) await userEvent.click(refresh);
+      await act(async () => releaseSnapshot.resolve());
+      if (navigationPending) {
+        expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
+          expect.objectContaining({ projectRoot: authenticTarget.rootPath })
+        );
+        await act(async () => releaseB.resolve());
+        if (!bFails) {
+          await waitFor(() => expect(output).toHaveTextContent('"task":"Current B"'));
+          expect(output).toHaveTextContent('"ino":11');
+          await userEvent.click(refresh);
+        }
+      }
+    }
+    if (activeReadPending) {
+      await act(async () => activeRead.promise);
+      catalog = catalogWithCopy;
+      await act(async () => releaseActiveRead.resolve());
+    }
+    let replacedWatch: DesktopWatchRegistration | undefined;
+    if (nativeWatchPending) {
+      replacedWatch = await pendingWatch.promise;
+      catalog = catalogWithCopy;
+      const event = {
+        ...replacedWatch,
+        paths: ["package/manifest.json"],
+        triggeredAt: "2026-12-11T00:00:00Z"
+      };
+      expect(isActiveDesktopWatchEvent(event)).toBe(false);
+      act(() => {
+        for (const listener of listeners) listener(event);
+      });
+      expect(output).not.toHaveTextContent('"task":"Replacement copied A"');
+      await act(async () => releaseWatch.resolve());
+    }
+    if (order === "retry after catalog error") {
+      expect(catalogFailure).toHaveBeenCalledTimes(1);
+      expect(output).toHaveTextContent('"task":"Original A"');
+      await userEvent.click(refresh);
+    }
+
+    const intermediateReads = vi
+      .mocked(api.getActiveTaskCanvasId)
+      .mock.calls.filter(([root]) => root === copiedTarget.rootPath);
+    expect(intermediateReads).toHaveLength(explicitlyOpensCopy || startsWithGenuineTarget ? 1 : 0);
+    const selected =
+      order === "B already open" || (navigationPending && !bFails)
+        ? secondProject
+        : explicitlyOpensCopy
+          ? copiedTarget
+          : null;
+    await waitFor(() => {
+      expect(output).toHaveTextContent(
+        missingActual ? '"pinned":[]' : `"pinned":["${authenticTarget.projectId}"]`
+      );
+      expect(api.unwatchPackageFiles).toHaveBeenCalledWith(originalWatch);
+    });
+    if (replacedWatch) expect(api.unwatchPackageFiles).toHaveBeenCalledWith(replacedWatch);
+    else if (!explicitlyOpensCopy)
+      expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
+        expect.objectContaining({ projectRoot: copiedTarget.rootPath })
+      );
+    if (!selected) {
+      await waitFor(() => {
+        expect(output).not.toHaveTextContent('"selected":');
+        expect(output).toHaveTextContent('"graph":null');
+      });
+      catalog = [copiedTarget, ...catalog.filter((item) => item !== copiedTarget)];
+      await userEvent.click(refresh);
+      await waitFor(() => expect(refresh).toBeEnabled());
+      expect(output).not.toHaveTextContent('"selected":');
+      expect(output).toHaveTextContent('"graph":null');
+      expect(api.watchPackageFiles).toHaveBeenCalledTimes(replacedWatch ? 2 : 1);
+      return;
+    }
+    await waitFor(() => {
+      expect(output).toHaveTextContent(`"selected":"${selected.projectId}"`);
+      expect(output).toHaveTextContent(`"task":"${titles.get(selected.rootPath)}"`);
+      expect(output).toHaveTextContent(`"canvas":"${selected.activeCanvasId}"`);
+      expect(output).toHaveTextContent(`"pinned":["${authenticTarget.projectId}"]`);
+    });
+    expect(screen.getByRole("button", { name: selected.name })).toHaveAttribute(
+      "data-variant",
+      "secondary"
+    );
+    const currentWatch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
+    expect(currentWatch).toMatchObject({
+      projectRoot: selected.rootPath,
+      workspaceRoot: selected.workspaceRoot,
+      canvasId: selected.activeCanvasId
+    });
+    if (!currentWatch) throw new Error("Expected the effective package watcher");
+    titles.set(selected.rootPath, "After one external edit");
+    act(() => {
+      for (const listener of listeners)
+        listener({
+          ...currentWatch,
+          paths: ["package/manifest.json"],
+          triggeredAt: "2026-12-11T00:00:00Z"
+        });
+    });
+    await waitFor(() => expect(output).toHaveTextContent('"task":"After one external edit"'));
+    expect(api.selectTaskCanvas).not.toHaveBeenCalled();
+  });
+}

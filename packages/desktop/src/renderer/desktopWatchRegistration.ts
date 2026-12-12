@@ -6,7 +6,8 @@ const watchEventIdentitySchema = desktopWatchRegistrationSchema.strip();
 
 export function beginDesktopWatchRegistration(
   project: Pick<DesktopProjectSummary, "rootPath" | "workspaceRoot">,
-  canvasId: string | null
+  canvasId: string | null,
+  activateImmediately = true
 ) {
   const reference: DesktopWatchRegistration = {
     projectRoot: project.rootPath,
@@ -14,10 +15,16 @@ export function beginDesktopWatchRegistration(
     canvasId,
     registrationId: crypto.randomUUID()
   };
-  registrations.set(reference.registrationId, reference);
+  let retired = false;
+  const activate = () => {
+    if (!retired) registrations.set(reference.registrationId, reference);
+  };
+  if (activateImmediately) activate();
   return {
     reference,
+    activate,
     retire() {
+      retired = true;
       registrations.delete(reference.registrationId);
     }
   };
