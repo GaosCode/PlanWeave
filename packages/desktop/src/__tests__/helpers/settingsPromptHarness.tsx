@@ -26,6 +26,7 @@ export async function harness(
       disconnect() {}
     }
   );
+  const policies = new Map<string, boolean>();
   const promptFiles = new Map<string, string>();
   const listeners = new Set<Parameters<DesktopBridgeApi["onPackageFileChanged"]>[0]>();
   const bridge = createDesktopBridgeMock({
@@ -46,8 +47,15 @@ export async function harness(
       return text;
     }),
     updateProjectPromptPolicy: vi.fn<DesktopBridgeApi["updateProjectPromptPolicy"]>(
-      async (_, patch) => ({ includeGlobalPrompt: patch.includeGlobalPrompt !== false })
+      async (root, patch) => {
+        const includeGlobalPrompt = patch.includeGlobalPrompt !== false;
+        policies.set(root, includeGlobalPrompt);
+        return { includeGlobalPrompt };
+      }
     ),
+    readProjectPromptPolicy: vi.fn<DesktopBridgeApi["readProjectPromptPolicy"]>(async (root) => ({
+      includeGlobalPrompt: policies.get(root) ?? true
+    })),
     getDesktopProjectSnapshot: vi.fn<DesktopBridgeApi["getDesktopProjectSnapshot"]>(async (ref) =>
       projectSnapshot({
         projectPromptMarkdown: `base-${ref.projectRoot}`,

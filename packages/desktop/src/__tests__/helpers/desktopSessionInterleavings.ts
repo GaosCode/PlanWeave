@@ -200,6 +200,9 @@ async function replay({ stage, next, reject, notifyFirst }: Trace, retry = false
     await submit(observedOwner(root, expected), text);
     return text;
   });
+  vi.mocked(bridge.readProjectPromptPolicy).mockImplementation(async (root, expected) => ({
+    includeGlobalPrompt: observedOwner(root, expected).policy
+  }));
   vi.mocked(bridge.updateProjectPromptPolicy).mockImplementation(async (root, patch, expected) => {
     const value = patch.includeGlobalPrompt;
     if (value === undefined) throw new Error("Missing policy");

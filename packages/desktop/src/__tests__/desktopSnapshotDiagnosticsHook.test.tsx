@@ -246,10 +246,11 @@ describe("publication order within one selection", () => {
   it.each([
     "resolve",
     "reject"
-  ])("ignores superseded policy %s after a newer snapshot", async (outcome) => {
+  ])("checks the last policy %s independently of a newer snapshot", async (outcome) => {
     const { result, api } = await mountOwnedSession();
     const pending = deferred<{ includeGlobalPrompt: boolean }>();
     vi.mocked(api.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.readProjectPromptPolicy).mockResolvedValueOnce({ includeGlobalPrompt: true });
     let save!: Promise<void>;
     act(() => {
       save = result.current.updateProjectPromptPolicy({ includeGlobalPrompt: false });
@@ -259,11 +260,11 @@ describe("publication order within one selection", () => {
     });
     await act(async () => {
       if (outcome === "resolve") pending.resolve({ includeGlobalPrompt: false });
-      else pending.reject(new Error("superseded policy failure"));
+      else pending.reject(new Error("policy failure"));
       await save;
     });
     expect(result.current.projectPromptPolicy).toEqual({ includeGlobalPrompt: true });
-    expect(result.current.error).toBeNull();
+    expect(result.current.error).toBe(outcome === "reject" ? "policy failure" : null);
   });
 
   it.each([

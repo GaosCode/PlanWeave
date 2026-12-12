@@ -45,25 +45,22 @@ export function useDesktopPromptWrites({
       if (!bridge || !selectedProject) {
         return;
       }
-      const request = beginProjectRequest(
-        desktopCanvasReference(selectedProject, selectedCanvasId),
-        "promptPolicy"
-      );
+      const canvas = desktopCanvasReference(selectedProject, selectedCanvasId);
+      const request = beginProjectRequest(canvas, "promptPolicy");
       if (!request.isSelectionCurrent()) return;
       const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
       const write = ++promptWrites.current.policy;
       const current = () => request.isSelectionCurrent() && promptWrites.current.policy === write;
+      const identity = projectInstanceIdentity(selectedProject);
+      let confirmation: typeof request | undefined;
       try {
-        const updated = await bridge.updateProjectPromptPolicy(
-          selectedProject.rootPath,
-          patch,
-          projectInstanceIdentity(selectedProject)
-        );
-        if (request.isCurrent()) setProjectPromptPolicy(updated);
-      } catch (caught) {
+        await bridge.updateProjectPromptPolicy(selectedProject.rootPath, patch, identity);
         if (!current()) return;
-        if (isOwnerConflict(caught)) setError(message(caught));
-        else if (request.isCurrent()) reportError(message(caught));
+        confirmation = beginProjectRequest(canvas, "promptPolicy");
+        const policy = await bridge.readProjectPromptPolicy(selectedProject.rootPath, identity);
+        if (confirmation.isCurrent()) setProjectPromptPolicy(policy);
+      } catch (caught) {
+        if (current() && (!confirmation || confirmation.isCurrent())) reportError(message(caught));
       }
     },
     [

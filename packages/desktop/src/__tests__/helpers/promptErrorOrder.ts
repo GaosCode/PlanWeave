@@ -1,7 +1,9 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { harness, save, textbox } from "./settingsPromptHarness";
-import { deferred, project } from "./desktopProjectFixtures";
+import type { ProjectPromptPolicy } from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
 
 export function testPromptErrorOrder() {
   for (const [earlier, later] of [
@@ -120,6 +122,9 @@ export function testPromptErrorOrder() {
         vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(saveResult.promise);
         vi.mocked(h.bridge.updateProjectPromptPolicy).mockReturnValueOnce(policy.promise);
         fireEvent.change(textbox("Project"), { target: { value: "draft" } });
+        vi.mocked(h.bridge.readProjectPromptPolicy).mockResolvedValueOnce({
+          includeGlobalPrompt: false
+        });
         const toggle = () =>
           fireEvent.click(screen.getByRole("switch", { name: "Inherit global prompt" }));
         await act(async () => {
@@ -167,4 +172,96 @@ export function testPromptErrorOrder() {
     await act(async () => pending.reject(new Error("stale save")));
     expect(h.error).toBe("navigation");
   });
+  for (const initial of [true, false]) {
+    it.each([
+      "commit",
+      "external",
+      "policy only",
+      "reject",
+      "newer error"
+    ] as const)(`reconciles a policy toggle from ${initial} across an intervening prompt snapshot and %s`, async (outcome) => {
+      const h = await harness();
+      const refresh = async (includeGlobalPrompt: boolean) => {
+        vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
+          projectSnapshot({
+            projectPromptMarkdown: "external body",
+            projectPromptPolicy: { includeGlobalPrompt }
+          })
+        );
+        await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+      };
+      await refresh(initial);
+      const toggle = screen.getByRole("switch", { name: "Inherit global prompt" });
+      const pending = deferred<ProjectPromptPolicy>();
+      vi.mocked(h.bridge.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+      fireEvent.click(toggle);
+      const identity = projectInstanceIdentity(project);
+      expect(h.bridge.updateProjectPromptPolicy).toHaveBeenCalledExactlyOnceWith(
+        project.rootPath,
+        { includeGlobalPrompt: !initial },
+        identity
+      );
+      if (outcome !== "policy only") await refresh(initial);
+      expect(toggle.getAttribute("aria-checked")).toBe(String(initial));
+      const target = outcome === "commit" ? !initial : initial;
+      const read = vi
+        .mocked(h.bridge.readProjectPromptPolicy)
+        .mockResolvedValueOnce({ includeGlobalPrompt: target });
+      if (outcome === "newer error") act(() => h.setError("newer"));
+      await act(async () => {
+        if (outcome === "reject" || outcome === "newer error")
+          pending.reject(new Error("policy invalid"));
+        else pending.resolve({ includeGlobalPrompt: !initial });
+      });
+      expect(h.error).toBe(
+        outcome === "reject" ? "policy invalid" : outcome === "newer error" ? "newer" : null
+      );
+      expect(toggle.getAttribute("aria-checked")).toBe(String(target));
+      expect(h.current.projectPromptMarkdown).toBe("external body");
+      if (outcome !== "newer error" && outcome !== "reject")
+        expect(read).toHaveBeenCalledExactlyOnceWith(project.rootPath, identity);
+      else expect(read).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const successor of ["snapshot", "toggle", "roundtrip", "none"] as const) {
+    it.each([
+      "resolve",
+      "reject"
+    ])(`guards policy confirmation after ${successor} on %s`, async (outcome) => {
+      const h = await harness();
+      const pending = deferred<ProjectPromptPolicy>();
+      const read = deferred<ProjectPromptPolicy>();
+      vi.mocked(h.bridge.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+      vi.mocked(h.bridge.readProjectPromptPolicy).mockReturnValueOnce(read.promise);
+      const write = h.current.updateProjectPromptPolicy({ includeGlobalPrompt: false });
+      await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+      await act(async () => pending.resolve({ includeGlobalPrompt: false }));
+      expect(h.bridge.readProjectPromptPolicy).toHaveBeenCalledOnce();
+      await act(async () => {
+        if (successor === "snapshot")
+          await h.current.refreshProjectDerivedState({ includePrompt: true });
+        if (successor === "toggle")
+          await h.current.updateProjectPromptPolicy({ includeGlobalPrompt: true });
+        if (successor === "roundtrip") {
+          await h.current.loadProject({
+            ...project,
+            projectId: "B",
+            rootPath: "/b",
+            workspaceRoot: "/b"
+          });
+          await h.current.loadProject(project);
+        }
+        if (outcome === "resolve") read.resolve({ includeGlobalPrompt: false });
+        else read.reject(new Error("confirmation failed"));
+        await write;
+      });
+      expect(h.current.projectPromptPolicy?.includeGlobalPrompt).toBe(
+        successor !== "none" || outcome === "reject"
+      );
+      expect(h.error).toBe(
+        successor === "none" && outcome === "reject" ? "confirmation failed" : null
+      );
+    });
+  }
 }
