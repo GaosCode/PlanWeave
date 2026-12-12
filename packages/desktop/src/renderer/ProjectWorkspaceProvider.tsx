@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import {
   createContext,
   useCallback,
@@ -371,6 +372,7 @@ export function ProjectWorkspaceProvider({
   const taskWorkspace = useTaskWorkspaceController({
     planweaveHome: settings.planweaveHome,
     promptAuthority: {
+      expectedIdentity: selectedProject ? projectInstanceIdentity(selectedProject) : null,
       canvasLocator,
       projectRoot: selectedProject?.rootPath ?? null,
       workspaceRoot: selectedProject?.workspaceRoot ?? null

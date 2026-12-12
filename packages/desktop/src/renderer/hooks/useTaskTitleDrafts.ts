@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DesktopCanvasReference } from "@planweave-ai/runtime";
+import type { DesktopCanvasWriteReference } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
 import { runDurablePackageWrite } from "../collaboration/packageWriteAdapter";
 import type { DesktopGraphRefreshOptions } from "./useDesktopProjectLoader";
@@ -7,7 +7,7 @@ import type { WorkspaceCanvasCommandsResult } from "./useWorkspaceCanvasCommands
 
 type TaskTitleDraftsArgs = {
   tasks: readonly { taskId: string; title: string }[] | null;
-  canvas: DesktopCanvasReference | null;
+  canvas: DesktopCanvasWriteReference | null;
   titleScopeId: string | object | null;
   graphReadSequence: number;
   refreshGraph: (options?: DesktopGraphRefreshOptions) => Promise<void>;

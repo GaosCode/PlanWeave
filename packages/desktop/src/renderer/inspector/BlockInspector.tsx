@@ -4,7 +4,7 @@ import type {
   DesktopAgentDetection,
   DesktopBlockDetail,
   DesktopBlockRunRecordSummary,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   DesktopFeedbackRecord,
   DesktopGraphViewModel,
   DesktopReviewAttemptSummary,
@@ -60,7 +60,7 @@ type BlockInspectorProps = {
   blockFeedbackRecords: DesktopFeedbackRecord[];
   blockReviewAttempts: DesktopReviewAttemptSummary[];
   blockRunRecords: DesktopBlockRunRecordSummary[];
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   executionLocator?: RemoteRunExecutionLocator | null;
   className?: string;
   error: string | null;

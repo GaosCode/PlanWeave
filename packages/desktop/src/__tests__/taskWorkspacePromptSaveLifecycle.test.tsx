@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { taskProjectOwner } from "./helpers/taskWorkspaceControllerHarness";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -149,6 +150,7 @@ async function harness(kind: "task" | "block", failure?: "second" | "conflict") 
       api,
       history: appHistory,
       promptAuthority: {
+        expectedIdentity: taskProjectOwner(selected.projectRoot, selected.projectId),
         workspaceRoot: null,
         projectRoot: selected.projectRoot,
         canvasLocator: { kind: "local", projectId: selected.projectId, canvasId: selected.canvasId }

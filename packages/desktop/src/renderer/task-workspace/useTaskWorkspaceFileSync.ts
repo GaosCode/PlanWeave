@@ -32,12 +32,22 @@ export function useTaskWorkspaceFileSync({
       : null;
   const projectId = canvasLocator?.kind === "local" ? canvasLocator.projectId : null;
   const taskId = local?.projectRoot === projectRoot ? local.taskId : null;
+  const instanceKey = JSON.stringify(authority.expectedIdentity);
   const scope = useMemo(
     () =>
       api && projectRoot && workspaceRoot && canvasId && projectId && taskId
-        ? { api, projectRoot, workspaceRoot, canvasId, projectId, taskId, planweaveHome }
+        ? {
+            api,
+            projectRoot,
+            workspaceRoot,
+            canvasId,
+            projectId,
+            taskId,
+            planweaveHome,
+            instanceKey
+          }
         : null,
-    [api, canvasId, planweaveHome, projectId, projectRoot, taskId, workspaceRoot]
+    [api, canvasId, planweaveHome, projectId, projectRoot, taskId, workspaceRoot, instanceKey]
   );
   const active = useRef({ scope, generation: 0 });
   useLayoutEffect(() => {

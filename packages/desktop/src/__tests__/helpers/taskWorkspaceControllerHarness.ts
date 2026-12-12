@@ -19,7 +19,7 @@ import {
   workspaceHeader
 } from "./taskWorkspaceControllerModelFixture";
 
-const agentEndpointCatalog: AvailableAgentEndpoint[] = [
+export const agentEndpointCatalog: AvailableAgentEndpoint[] = [
   {
     id: "local:manual",
     source: "local",
@@ -44,6 +44,21 @@ const agentEndpointCatalog: AvailableAgentEndpoint[] = [
   }
 ];
 const saveAgentEndpointPreference = vi.fn(async () => undefined);
+
+export function taskProjectOwner(
+  projectRoot = "/projects/demo",
+  projectId = "project-1",
+  workspaceRoot = "/registered/demo"
+) {
+  return {
+    projectId,
+    workspaceRoot,
+    rootPath: projectRoot,
+    kind: "external" as const,
+    createdAt: "2026-04-10T04:00:00.000Z",
+    workspaceDirectoryIdentity: { dev: 1, ino: 123, birthtimeMs: 2 }
+  };
+}
 
 function controllerApi(options: { readModel: (recordId: string) => RunnerRecordReadModel | null }) {
   const unsubscribes = new Map<string, ReturnType<typeof vi.fn>>();
@@ -222,6 +237,7 @@ function useControllerHarness(
   );
   return useTaskWorkspaceController({
     promptAuthority: {
+      expectedIdentity: taskProjectOwner(),
       workspaceRoot: null,
       projectRoot: "/projects/demo",
       canvasLocator: { kind: "local", projectId: "project-1", canvasId: "canvas-main" }
@@ -258,6 +274,7 @@ function useControlledNavigationHarness(
   );
   return useTaskWorkspaceController({
     promptAuthority: {
+      expectedIdentity: taskProjectOwner(),
       workspaceRoot: null,
       projectRoot: "/projects/demo",
       canvasLocator: { kind: "local", projectId: "project-1", canvasId: "canvas-main" }

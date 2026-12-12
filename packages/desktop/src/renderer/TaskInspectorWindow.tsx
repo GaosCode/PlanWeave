@@ -85,7 +85,10 @@ function TaskInspectorSession({
   taskId: string;
   language: Language;
 }) {
-  const canvas = useMemo(() => ({ projectRoot, canvasId }), [projectRoot, canvasId]);
+  const canvas = useMemo(
+    () => ({ projectRoot, canvasId, inspector: true as const }),
+    [projectRoot, canvasId]
+  );
   const t = useMemo(() => createTranslator(language), [language]);
   const [selectedTask, setSelectedTask] = useState<DesktopTaskDetail | null>(null);
   const graphScopeKey = JSON.stringify([projectRoot, canvasId]);
@@ -228,7 +231,7 @@ function TaskInspectorSession({
           localWrite: async () => {
             if (!bridge) return;
             const result = await bridge.updateTaskExecutor(
-              { projectRoot, canvasId },
+              { projectRoot, canvasId, inspector: true },
               targetTaskId,
               executorName
             );
@@ -291,7 +294,7 @@ function TaskInspectorSession({
     <TaskInspector
       agentEndpointCatalogErrorCode={agentEndpointCatalog.errorCode}
       agentEndpoints={agentEndpointCatalog.endpoints}
-      canvasRef={{ projectRoot, canvasId }}
+      canvasRef={{ projectRoot, canvasId, inspector: true }}
       className="inset-0 h-screen w-screen min-w-0 rounded-none border-0 shadow-none ring-0"
       error={
         error ??

@@ -1,6 +1,6 @@
 import type {
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   DesktopRunRecord,
   DesktopTerminalAppDetection,
   DesktopTerminalAppId
@@ -25,7 +25,7 @@ export function TaskWorkspaceCliRun({
   t
 }: {
   api?: Partial<TerminalApi> | null;
-  canvasRef: DesktopCanvasReference;
+  canvasRef: DesktopCanvasWriteReference;
   record: DesktopRunRecord;
   recordError?: string | null;
   t: ReturnType<typeof createTranslator>;

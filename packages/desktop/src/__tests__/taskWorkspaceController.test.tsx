@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { taskProjectOwner } from "./helpers/taskWorkspaceControllerHarness";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { TaskWorkspace } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -184,7 +185,11 @@ describe("Task Workspace selected run controller", () => {
     });
 
     expect(api.updateTaskExecutor).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001",
       "codex"
     );
@@ -202,7 +207,11 @@ describe("Task Workspace selected run controller", () => {
     });
 
     expect(api.updateBlockExecutor).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001#B-001",
       null
     );
@@ -237,11 +246,19 @@ describe("Task Workspace selected run controller", () => {
     });
 
     expect(api.getTaskDetail).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001"
     );
     expect(api.updateTaskPrompt).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001",
       "# Updated Task workspace",
       { baseGraphVersion: "pgv-1", basePromptHash: "task-prompt-hash" }
@@ -262,11 +279,19 @@ describe("Task Workspace selected run controller", () => {
     });
 
     expect(api.getBlockDetail).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001#B-001"
     );
     expect(api.updateBlockPrompt).toHaveBeenCalledWith(
-      { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+      {
+        projectRoot: "/projects/demo",
+        canvasId: "canvas-main",
+        expectedIdentity: taskProjectOwner()
+      },
       "T-001#B-001",
       "# Updated implementation",
       { baseGraphVersion: "pgv-1", basePromptHash: "block-prompt-hash" }

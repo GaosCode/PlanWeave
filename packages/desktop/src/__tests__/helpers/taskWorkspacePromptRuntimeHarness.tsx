@@ -1,3 +1,4 @@
+import { taskProjectOwner } from "./taskWorkspaceControllerHarness";
 import "@testing-library/jest-dom/vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -105,6 +106,11 @@ export async function runtimePromptHarness(
       api,
       history: appHistory,
       promptAuthority: {
+        expectedIdentity: taskProjectOwner(
+          selected.projectRoot,
+          selected.projectId,
+          original.init.workspace.workspaceRoot
+        ),
         workspaceRoot: watchPackage ? original.init.workspace.workspaceRoot : null,
         projectRoot: selected.projectRoot,
         canvasLocator: { kind: "local", projectId: selected.projectId, canvasId: selected.canvasId }

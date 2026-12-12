@@ -183,7 +183,12 @@ describe("Workspace command result retirement", () => {
         t
       });
       const { getPromptDraft, saveTaskPrompt } = useTaskWorkspacePromptActions({
-        authority: { workspaceRoot: null, projectRoot: null, canvasLocator: locator },
+        authority: {
+          expectedIdentity: null,
+          workspaceRoot: null,
+          projectRoot: null,
+          canvasLocator: locator
+        },
         api,
         navigation: {
           authority: "workspace",
@@ -445,6 +450,13 @@ describe("Workspace command result retirement", () => {
           t
         });
         return useTaskWorkspaceExecutorActions({
+          isCurrent: () => true,
+          authority: {
+            expectedIdentity: null,
+            projectRoot: null,
+            workspaceRoot: null,
+            canvasLocator: locator
+          },
           api,
           navigation: {
             authority: "workspace",
@@ -461,14 +473,14 @@ describe("Workspace command result retirement", () => {
       },
       { initialProps: { locator: locatorA } }
     );
-    let pending!: Promise<void>;
+    let pending!: Promise<boolean>;
     act(() => {
       pending = hook.result.current.saveTaskExecutor("codex");
     });
     hook.rerender({ locator: locatorB });
     await act(async () => {
       settle(port.submission, settlement);
-      await expect(pending).resolves.toBeUndefined();
+      await expect(pending).resolves.toBe(false);
     });
     expect(onSaved).not.toHaveBeenCalled();
     expect(api.updateTaskExecutor).not.toHaveBeenCalled();

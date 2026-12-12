@@ -541,6 +541,8 @@ vi.mock("electron", () => ({
   ipcMain: electronMock.ipcMain,
   contextBridge: electronMock.contextBridge,
   ipcRenderer: {
+    on: vi.fn(),
+    off: vi.fn(),
     invoke: async (channel: string, ...args: unknown[]) => {
       const handler = registeredHandler(channel);
       try {

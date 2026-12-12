@@ -1,6 +1,6 @@
 import type {
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   RunnerRecordReadModel
 } from "@planweave-ai/runtime";
 import { SquareIcon } from "lucide-react";
@@ -34,7 +34,7 @@ export function TaskWorkspaceCancelRunControllerScope({
   selectedRun
 }: {
   api: CancelRunApi | null;
-  canvasRef: DesktopCanvasReference | null;
+  canvasRef: DesktopCanvasWriteReference | null;
   children: (controller: TaskWorkspaceCancelRunController) => ReactNode;
   model: RunnerRecordReadModel | null;
   selectedRun: TaskWorkspaceSelectedRun | null;

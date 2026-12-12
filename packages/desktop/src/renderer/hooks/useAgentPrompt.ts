@@ -1,8 +1,8 @@
+import type { BoundTaskWorkspaceBridge } from "../bridge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   DesktopAgentPromptIdentity,
-  DesktopAgentPromptTurnIdentity,
-  DesktopBridgeApi
+  DesktopAgentPromptTurnIdentity
 } from "@planweave-ai/runtime";
 import {
   promptIdentityKey,
@@ -24,7 +24,7 @@ type RecoveredTurn = {
 export function useAgentPrompt(options: {
   api: Partial<
     Pick<
-      DesktopBridgeApi,
+      BoundTaskWorkspaceBridge,
       "sendAgentPrompt" | "cancelAgentPromptTurn" | "getCurrentAgentPromptTurn"
     >
   > | null;

@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import {
+  localTaskWorkspaceCanvas,
   useTaskWorkspacePromptDrafts,
   type TaskWorkspacePromptAuthority
 } from "./useTaskWorkspacePromptDrafts";
@@ -7,10 +8,7 @@ import type { TaskWorkspacePromptWorkspace } from "./taskWorkspaceHeaderProjecti
 import type { DesktopBridgeApi } from "@planweave-ai/runtime";
 import { runDurablePackageWrite } from "../collaboration/packageWriteAdapter";
 import type { WorkspaceCanvasCommandsResult } from "../hooks/useWorkspaceCanvasCommands";
-import {
-  isWorkspaceTaskWorkspaceNavigation,
-  type TaskWorkspaceNavigationIdentity
-} from "../taskWorkspaceNavigation";
+import { type TaskWorkspaceNavigationIdentity } from "../taskWorkspaceNavigation";
 import type { TaskWorkspaceController } from "./contracts";
 import { TaskWorkspacePromptConflict } from "./taskWorkspacePromptDraft";
 import {
@@ -70,11 +68,7 @@ export function useTaskWorkspacePromptActions(options: {
     workspace,
     workspaceCanvas
   });
-  const localNavigation =
-    navigation && !isWorkspaceTaskWorkspaceNavigation(navigation) ? navigation : null;
-  const localCanvasRef = localNavigation
-    ? { projectRoot: localNavigation.projectRoot, canvasId: localNavigation.canvasId }
-    : null;
+  const localCanvasRef = localTaskWorkspaceCanvas(options.authority, navigation);
 
   const saveTaskPrompt = useCallback<TaskWorkspaceController["saveTaskPrompt"]>(
     async ({ baseMarkdown, markdown }) => {

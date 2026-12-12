@@ -368,6 +368,13 @@ describe("shared-mode package write gate", () => {
     );
     const { result } = renderHook(() =>
       useTaskWorkspaceExecutorActions({
+        isCurrent: () => true,
+        authority: {
+          expectedIdentity: null,
+          projectRoot: null,
+          workspaceRoot: null,
+          canvasLocator: null
+        },
         api: api as never,
         navigation: {
           projectRoot: project.rootPath,

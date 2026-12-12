@@ -614,7 +614,7 @@ it("keeps a dirty prompt conflict baseline when runtime refresh accepts a newer 
     await inspector.saveSelectedBlockPrompt();
   });
   expect(bridge.updateBlockPrompt).toHaveBeenCalledWith(
-    { projectRoot: "/tmp/demo", canvasId: "canvas-main" },
+    { projectRoot: "/tmp/demo", canvasId: "canvas-main", inspector: true },
     alpha.ref,
     "# My unsaved draft",
     { baseGraphVersion: "pgv-before", basePromptHash: "hash-before" }

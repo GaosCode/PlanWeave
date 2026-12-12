@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { taskProjectOwner } from "./helpers/taskWorkspaceControllerHarness";
 import "@testing-library/jest-dom/vitest";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -426,6 +427,7 @@ function useControllerHarness(api: ReturnType<typeof controllerApi>) {
   );
   return useTaskWorkspaceController({
     promptAuthority: {
+      expectedIdentity: taskProjectOwner(),
       workspaceRoot: null,
       projectRoot: "/projects/demo",
       canvasLocator: { kind: "local", projectId: "project-1", canvasId: "canvas-main" }

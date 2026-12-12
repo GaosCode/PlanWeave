@@ -315,7 +315,8 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       expect(api.getDesktopProjectSnapshot).toHaveBeenLastCalledWith(
         {
           projectRoot: secondProject.rootPath,
-          canvasId: "canvas-main"
+          canvasId: "canvas-main",
+          expectedIdentity: projectInstanceIdentity(secondProject)
         },
         projectInstanceIdentity(secondProject)
       );

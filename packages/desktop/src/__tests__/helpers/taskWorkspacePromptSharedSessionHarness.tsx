@@ -150,7 +150,12 @@ export async function sharedPromptSessionHarness(
     };
     current = useTaskWorkspacePromptActions({
       api: controllerApi({ readModel: () => null }).api,
-      authority: { canvasLocator: locator, projectRoot: null, workspaceRoot: null },
+      authority: {
+        expectedIdentity: null,
+        canvasLocator: locator,
+        projectRoot: null,
+        workspaceRoot: null
+      },
       navigation: {
         authority: "workspace",
         connectionProfileId: locator.connectionProfileId,

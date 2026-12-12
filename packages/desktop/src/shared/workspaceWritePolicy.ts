@@ -1,4 +1,19 @@
+import type {
+  DesktopBridgeApi,
+  DesktopCanvasWriteReference,
+  DesktopProjectRenameIdentity
+} from "@planweave-ai/runtime";
 import type { DesktopBridgeInvokeMethod } from "./ipcChannels.js";
+
+type Owner = NonNullable<DesktopCanvasWriteReference["expectedIdentity"]>;
+type WorkspaceWriteRule<Args extends unknown[]> =
+  | (Args[0] extends DesktopCanvasWriteReference ? "canvas" : never)
+  | (Args[0] extends { canvas: DesktopCanvasWriteReference } ? "inspector" : never)
+  | (Args extends [...unknown[], Owner] ? "root" | "task" | "id" | "reference" | "run" : never)
+  | (Args extends [...unknown[], Owner | "inspector"] ? "agent" : never)
+  | (Args extends [...unknown[], DesktopProjectRenameIdentity] ? "explicit" : never)
+  | "creation"
+  | "readOrIndependent";
 
 export const workspaceWritePolicy = {
   addBlock: "canvas",
@@ -131,20 +146,9 @@ export const workspaceWritePolicy = {
   validateGraphEdit: "readOrIndependent",
   watchPackageFiles: "readOrIndependent",
   watchRuntimeState: "readOrIndependent"
-} as const satisfies Record<
-  DesktopBridgeInvokeMethod,
-  | "canvas"
-  | "inspector"
-  | "root"
-  | "task"
-  | "id"
-  | "reference"
-  | "agent"
-  | "run"
-  | "explicit"
-  | "creation"
-  | "readOrIndependent"
->;
+} as const satisfies {
+  [M in DesktopBridgeInvokeMethod]: WorkspaceWriteRule<Parameters<DesktopBridgeApi[M]>>;
+};
 
 export function needsWorkspaceOwner(method: DesktopBridgeInvokeMethod) {
   const rule = workspaceWritePolicy[method];

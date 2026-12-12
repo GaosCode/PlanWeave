@@ -117,10 +117,11 @@ export function desktopCommandBridge<T extends object>(
             Reflect.get(workspaceWritePolicy, property) !== "canvas" &&
             first &&
             typeof first === "object" &&
-            "expectedIdentity" in first &&
+            ("expectedIdentity" in first || "inspector" in first) &&
             "projectRoot" in first
           ) {
-            const { expectedIdentity, ...ref } = first;
+            const reference: Record<string, unknown> = { ...first };
+            const { expectedIdentity, inspector, ...ref } = reference;
             args[0] = ref;
           }
           const result: unknown = Reflect.apply(value, api, args);

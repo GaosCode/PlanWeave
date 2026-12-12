@@ -414,7 +414,7 @@ describe("inspector auto-run event refresh", () => {
 
     await waitFor(() => expect(bridge.updateTaskPrompt).toHaveBeenCalled());
     expect(bridge.updateTaskPrompt).toHaveBeenCalledWith(
-      { projectRoot: "/tmp/demo", canvasId: "canvas-main" },
+      { projectRoot: "/tmp/demo", canvasId: "canvas-main", inspector: true },
       "T-ALPHA",
       "# Local task prompt",
       { baseGraphVersion: "pgv-task", basePromptHash: "hash-task" }
@@ -449,7 +449,7 @@ describe("inspector auto-run event refresh", () => {
 
     await waitFor(() => expect(bridge.updateBlockPrompt).toHaveBeenCalled());
     expect(bridge.updateBlockPrompt).toHaveBeenCalledWith(
-      { projectRoot: "/tmp/demo", canvasId: "canvas-main" },
+      { projectRoot: "/tmp/demo", canvasId: "canvas-main", inspector: true },
       "T-ALPHA#B-001",
       "# Local block prompt",
       { baseGraphVersion: "pgv-block", basePromptHash: "hash-block" }
@@ -624,10 +624,15 @@ describe("independent inspector title editing", () => {
     expect(updateTaskPrompt).toHaveBeenCalledTimes(1);
     getTaskDetail.mockResolvedValue({ ...peer, promptMarkdown: "Revised draft" });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Prompt" })));
-    expect(updateTaskPrompt).toHaveBeenLastCalledWith(canvas, initialTask.taskId, "Revised draft", {
-      baseGraphVersion: peer.graphVersion,
-      basePromptHash: peer.promptHash
-    });
+    expect(updateTaskPrompt).toHaveBeenLastCalledWith(
+      { ...canvas, inspector: true },
+      initialTask.taskId,
+      "Revised draft",
+      {
+        baseGraphVersion: peer.graphVersion,
+        basePromptHash: peer.promptHash
+      }
+    );
     expect(screen.queryByText("Prompt not saved")).toBeNull();
     expect(screen.getByDisplayValue("Revised draft")).toBe(prompt);
   });
@@ -646,7 +651,7 @@ describe("independent inspector title editing", () => {
     getTaskDetail.mockResolvedValue({ ...initialTask, title: "Inspector draft" });
     await act(async () => fireEvent.blur(input));
     expect(updateTaskTitle).toHaveBeenCalledExactlyOnceWith(
-      canvas,
+      { ...canvas, inspector: true },
       initialTask.taskId,
       "  Inspector draft  ",
       { baseTitle: initialTask.title }
@@ -667,7 +672,7 @@ describe("independent inspector title editing", () => {
     });
     await act(async () => fireEvent.blur(input));
     expect(updateTaskTitle).toHaveBeenCalledExactlyOnceWith(
-      canvas,
+      { ...canvas, inspector: true },
       initialTask.taskId,
       "Inspector draft",
       { baseTitle: initialTask.title }
@@ -684,7 +689,7 @@ describe("independent inspector title editing", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
     expect(updateTaskTitle).toHaveBeenCalledTimes(2);
     expect(updateTaskTitle).toHaveBeenLastCalledWith(
-      canvas,
+      { ...canvas, inspector: true },
       initialTask.taskId,
       "Inspector draft",
       { baseTitle: peerTitle }
@@ -712,7 +717,7 @@ describe("independent inspector title editing", () => {
     await user.click(save);
     await waitFor(() => expect(updateTaskTitle).toHaveBeenCalledTimes(2));
     expect(updateTaskTitle).toHaveBeenLastCalledWith(
-      canvas,
+      { ...canvas, inspector: true },
       initialTask.taskId,
       "Inspector revised",
       { baseTitle: peerTitle }
@@ -756,10 +761,15 @@ describe("independent inspector title editing", () => {
       });
     else getTaskDetail.mockResolvedValue({ ...peer, promptMarkdown: markdown });
     await act(async () => fireEvent.blur(prompt));
-    expect(updateTaskPrompt).toHaveBeenCalledExactlyOnceWith(canvas, initialTask.taskId, markdown, {
-      baseGraphVersion: base.graphVersion,
-      basePromptHash: base.promptHash
-    });
+    expect(updateTaskPrompt).toHaveBeenCalledExactlyOnceWith(
+      { ...canvas, inspector: true },
+      initialTask.taskId,
+      markdown,
+      {
+        baseGraphVersion: base.graphVersion,
+        basePromptHash: base.promptHash
+      }
+    );
     expect(screen.getByDisplayValue(markdown)).toBe(prompt);
     if (dirty && changed) expect(screen.getByText("Prompt changed elsewhere")).toBeTruthy();
   });

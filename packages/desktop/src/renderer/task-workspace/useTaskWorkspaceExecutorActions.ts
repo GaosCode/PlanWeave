@@ -1,11 +1,12 @@
+import {
+  localTaskWorkspaceCanvas,
+  type TaskWorkspacePromptAuthority
+} from "./useTaskWorkspacePromptDrafts";
 import { useCallback } from "react";
 import type { DesktopBridgeApi } from "@planweave-ai/runtime";
 import { runDurablePackageWrite } from "../collaboration/packageWriteAdapter";
 import type { WorkspaceCanvasCommandsResult } from "../hooks/useWorkspaceCanvasCommands";
-import {
-  isWorkspaceTaskWorkspaceNavigation,
-  type TaskWorkspaceNavigationIdentity
-} from "../taskWorkspaceNavigation";
+import { type TaskWorkspaceNavigationIdentity } from "../taskWorkspaceNavigation";
 
 type TaskWorkspaceExecutorApi = Pick<
   DesktopBridgeApi,
@@ -22,16 +23,20 @@ function graphEditError(
 }
 
 export function useTaskWorkspaceExecutorActions(options: {
+  authority: TaskWorkspacePromptAuthority;
+  isCurrent: () => boolean;
   api: TaskWorkspaceExecutorApi | null | undefined;
   navigation: TaskWorkspaceNavigationIdentity | null;
   onSaved: () => void;
   workspaceCanvas?: WorkspaceCanvasCommandsResult | null;
 }): {
-  saveBlockExecutor: (blockRef: string, executorName: string | null) => Promise<void>;
-  saveTaskExecutor: (executorName: string | null) => Promise<void>;
+  saveBlockExecutor: (blockRef: string, executorName: string | null) => Promise<boolean>;
+  saveTaskExecutor: (executorName: string | null) => Promise<boolean>;
 } {
   const { api, navigation, onSaved, workspaceCanvas = null } = options;
 
+  const canvasRef = localTaskWorkspaceCanvas(options.authority, navigation);
+  const { isCurrent } = options;
   const saveTaskExecutor = useCallback(
     async (executorName: string | null) => {
       if (!api || !navigation) {
@@ -39,11 +44,9 @@ export function useTaskWorkspaceExecutorActions(options: {
           "Cannot save a Task executor without a Task Workspace bridge and identity."
         );
       }
-      const localNavigation = isWorkspaceTaskWorkspaceNavigation(navigation) ? null : navigation;
-      const canvasRef = localNavigation
-        ? { projectRoot: localNavigation.projectRoot, canvasId: localNavigation.canvasId }
-        : null;
+      if (!isCurrent()) return false;
       const current = canvasRef ? await api.getTaskDetail(canvasRef, navigation.taskId) : null;
+      if (!isCurrent()) return false;
       if (current && current.taskId !== navigation.taskId) {
         throw new Error("The loaded Task does not match this Task Workspace.");
       }
@@ -59,6 +62,7 @@ export function useTaskWorkspaceExecutorActions(options: {
           sharedError = message;
         },
         localWrite: async () => {
+          if (!isCurrent()) return;
           if (!canvasRef) {
             throw new Error("The local Task executor authority is unavailable.");
           }
@@ -68,13 +72,14 @@ export function useTaskWorkspaceExecutorActions(options: {
           }
         }
       });
-      if (mode === "retired") return;
+      if (mode === "retired" || !isCurrent()) return false;
       if (mode === "failed") {
         throw new Error(sharedError ?? "Shared canvas command failed.");
       }
       onSaved();
+      return true;
     },
-    [api, navigation, onSaved, workspaceCanvas]
+    [api, canvasRef, isCurrent, navigation, onSaved, workspaceCanvas]
   );
 
   const saveBlockExecutor = useCallback(
@@ -84,11 +89,9 @@ export function useTaskWorkspaceExecutorActions(options: {
           "Cannot save a Block executor without a Task Workspace bridge and identity."
         );
       }
-      const localNavigation = isWorkspaceTaskWorkspaceNavigation(navigation) ? null : navigation;
-      const canvasRef = localNavigation
-        ? { projectRoot: localNavigation.projectRoot, canvasId: localNavigation.canvasId }
-        : null;
+      if (!isCurrent()) return false;
       const current = canvasRef ? await api.getBlockDetail(canvasRef, blockRef) : null;
+      if (!isCurrent()) return false;
       if (current && (current.ref !== blockRef || current.taskId !== navigation.taskId)) {
         throw new Error("The loaded Block does not belong to this Task Workspace.");
       }
@@ -104,6 +107,7 @@ export function useTaskWorkspaceExecutorActions(options: {
           sharedError = message;
         },
         localWrite: async () => {
+          if (!isCurrent()) return;
           if (!canvasRef) {
             throw new Error("The local Block executor authority is unavailable.");
           }
@@ -113,13 +117,14 @@ export function useTaskWorkspaceExecutorActions(options: {
           }
         }
       });
-      if (mode === "retired") return;
+      if (mode === "retired" || !isCurrent()) return false;
       if (mode === "failed") {
         throw new Error(sharedError ?? "Shared canvas command failed.");
       }
       onSaved();
+      return true;
     },
-    [api, navigation, onSaved, workspaceCanvas]
+    [api, canvasRef, isCurrent, navigation, onSaved, workspaceCanvas]
   );
 
   return { saveBlockExecutor, saveTaskExecutor };

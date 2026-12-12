@@ -1,7 +1,7 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import type {
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
 import { readRenameStage } from "./projectRenameIdentity";
@@ -11,7 +11,7 @@ import { packageFileSyncErrorMessage } from "./usePackageFileSync";
 export async function readWatchedProjectSnapshot(
   api: DesktopBridgeApi,
   project: DesktopProjectSummary,
-  ref: DesktopCanvasReference,
+  ref: DesktopCanvasWriteReference,
   observedPackageFingerprint: string | undefined,
   currentRevision: () => number,
   isCurrent: () => boolean,

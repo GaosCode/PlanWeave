@@ -279,7 +279,12 @@ async function harness(kind: Kind, publication: Publication) {
       gate,
       actions: useTaskWorkspacePromptActions({
         api,
-        authority: { canvasLocator: locator, projectRoot: null, workspaceRoot: null },
+        authority: {
+          expectedIdentity: null,
+          canvasLocator: locator,
+          projectRoot: null,
+          workspaceRoot: null
+        },
         navigation: {
           authority: "workspace",
           ...locator,
@@ -448,7 +453,12 @@ it.each([
     const projected = projectSharedTaskWorkspace(workspace, gate.projection);
     const actions = useTaskWorkspacePromptActions({
       api,
-      authority: { canvasLocator: locator, projectRoot: null, workspaceRoot: null },
+      authority: {
+        expectedIdentity: null,
+        canvasLocator: locator,
+        projectRoot: null,
+        workspaceRoot: null
+      },
       navigation: {
         authority: "workspace",
         ...locator,

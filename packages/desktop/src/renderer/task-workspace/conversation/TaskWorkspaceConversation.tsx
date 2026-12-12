@@ -3,7 +3,7 @@ import { RemoteAcpRunConversation } from "./RemoteAcpRunConversation";
 import type {
   ArtifactReference,
   DesktopBridgeApi,
-  DesktopCanvasReference
+  DesktopCanvasWriteReference
 } from "@planweave-ai/runtime";
 import { ArrowDownIcon, AtomIcon, FileIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -36,7 +36,7 @@ type ConversationApi = Partial<
 export function TaskWorkspaceConversation(
   props: TaskWorkspaceConversationSlotProps & {
     api?: ConversationApi | null;
-    canvasRef: DesktopCanvasReference | null;
+    canvasRef: DesktopCanvasWriteReference | null;
     t: ReturnType<typeof createTranslator>;
   }
 ) {
@@ -204,7 +204,7 @@ function AcpRunConversation({
   t
 }: {
   api: ConversationApi | null;
-  canvasRef: DesktopCanvasReference;
+  canvasRef: DesktopCanvasWriteReference;
   model: NonNullable<TaskWorkspaceConversationSlotProps["runnerModel"]>;
   props: TaskWorkspaceConversationSlotProps;
   selectedRun: NonNullable<TaskWorkspaceConversationSlotProps["selectedRun"]>;

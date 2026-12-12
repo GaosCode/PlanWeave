@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { taskProjectOwner } from "./helpers/taskWorkspaceControllerHarness";
 import "@testing-library/jest-dom/vitest";
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -53,6 +54,7 @@ it("ignores a workspace load that settles after unmount", async () => {
       api,
       history,
       promptAuthority: {
+        expectedIdentity: taskProjectOwner(root, init.workspace.id),
         workspaceRoot: null,
         projectRoot: root,
         canvasLocator: { kind: "local", projectId: init.workspace.id, canvasId: "default" }

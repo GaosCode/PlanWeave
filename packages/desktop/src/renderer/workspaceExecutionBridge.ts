@@ -21,3 +21,17 @@ export function createWorkspaceExecutionRendererApi(
     }
   };
 }
+
+export function bindWorkspaceExecutionOwner(
+  api: PlanWeaveWorkspaceExecutionApi,
+  owner: NonNullable<Parameters<PlanWeaveWorkspaceExecutionApi["startWorkspaceExecution"]>[1]>
+) {
+  return {
+    ...api,
+    startWorkspaceExecution: (request) => api.startWorkspaceExecution(request, owner),
+    followWorkspaceExecution: (request) => api.followWorkspaceExecution(request, owner),
+    cancelWorkspaceExecution: (request) => api.cancelWorkspaceExecution(request, owner),
+    cancelWorkspaceExecutionStart: (request) => api.cancelWorkspaceExecutionStart(request, owner),
+    respondWorkspaceExecution: (request) => api.respondWorkspaceExecution(request, owner)
+  } satisfies PlanWeaveWorkspaceExecutionApi;
+}

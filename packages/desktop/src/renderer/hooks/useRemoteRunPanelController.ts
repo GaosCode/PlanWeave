@@ -5,7 +5,7 @@ import type {
 import type { WorkItemRef } from "@planweave-ai/collaboration-protocol/core/primitives";
 import type { RemoteAgentEndpoint } from "@planweave-ai/collaboration-protocol/agent-endpoint";
 import {
-  type DesktopCanvasReference,
+  type DesktopCanvasWriteReference,
   type ProjectedRemoteAcpEvent,
   type RemoteBlockExecutionReadModel
 } from "@planweave-ai/runtime";
@@ -32,6 +32,7 @@ import {
   type DesktopWorkspaceExecutionStartInput,
   type PlanWeaveWorkspaceExecutionApi
 } from "../../shared/workspaceExecution.js";
+import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
 import { bridge, workspaceExecutionBridge } from "../bridge";
 import {
   buildAvailableAgentEndpoints,
@@ -88,7 +89,7 @@ export type UseRemoteRunPanelControllerArgs = {
   refreshRuntimeRemoteExecution?: () => Promise<RemoteBlockExecutionReadModel | null>;
   localAutoRunActivity?: LocalAutoRunActivity;
   runtimeDispatchable?: boolean;
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   executionLocator?: RemoteRunExecutionLocator | null;
   localAgentEndpoints?: readonly LocalAgentEndpointInput[];
   logicalExecutors?: readonly LogicalAgentEndpointInput[];
@@ -245,8 +246,12 @@ function projectedRemoteEventsFor(
 export function useRemoteRunPanelController(
   args: UseRemoteRunPanelControllerArgs
 ): UseRemoteRunPanelControllerResult {
-  const executionApi =
-    args.executionApi === undefined ? workspaceExecutionBridge : args.executionApi;
+  const owner =
+    args.executionLocator?.kind === "owner_canvas" ? args.canvasRef?.expectedIdentity : null;
+  const executionApi = useMemo(() => {
+    const api = args.executionApi === undefined ? workspaceExecutionBridge : args.executionApi;
+    return api && owner ? bindWorkspaceExecutionOwner(api, owner) : api;
+  }, [args.executionApi, owner]);
   const [view, setView] = useState<DesktopWorkspaceExecutionResponse | null>(null);
   const [selectedState, setSelectedState] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -257,6 +262,7 @@ export function useRemoteRunPanelController(
   const [confirmKind, setConfirmKind] = useState<"cancel" | null>(null);
   const existingOperationId = args.runtimeRemoteExecution?.identity.operationId ?? null;
   const executionScopeKey = JSON.stringify([
+    owner,
     args.executionLocator?.kind ?? null,
     args.executionLocator?.kind === "owner_canvas"
       ? [

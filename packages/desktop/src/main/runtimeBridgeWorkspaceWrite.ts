@@ -14,8 +14,13 @@ export function invokeWorkspaceCommand<T>(
   const first = args[0];
   const input = isRecord(first) ? first : null;
   const rule = workspaceWritePolicy[method];
-  if (rule !== "inspector" && input && "expectedIdentity" in input && "projectRoot" in input) {
-    const { expectedIdentity, ...ref } = input;
+  if (
+    rule !== "inspector" &&
+    input &&
+    ("expectedIdentity" in input || "inspector" in input) &&
+    "projectRoot" in input
+  ) {
+    const { expectedIdentity, inspector, ...ref } = input;
     args[0] = ref;
   }
   if (!needsWorkspaceOwner(method)) return invoke();

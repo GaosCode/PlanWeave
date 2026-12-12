@@ -154,6 +154,7 @@ export function useTaskWorkspaceController(options: {
     saveAgentEndpointPreference,
     workspaceCanvas = null
   } = options;
+  const authority = { ...options.promptAuthority, planweaveHome: options.planweaveHome };
   const navigation = history.taskWorkspaceNavigation;
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [detailVersion, setDetailVersion] = useState(0);
@@ -180,7 +181,16 @@ export function useTaskWorkspaceController(options: {
   const loadingMoreRef = useRef(false);
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
-  const key = navigation ? taskWorkspaceAuthorityKey(navigation) : "";
+  const navigationKey = navigation ? taskWorkspaceAuthorityKey(navigation) : "";
+  const instanceKey = JSON.stringify([
+    selectedWorkspaceRoot,
+    options.planweaveHome,
+    authority.expectedIdentity
+  ]);
+  const key =
+    navigation && !isWorkspaceTaskWorkspaceNavigation(navigation)
+      ? JSON.stringify([navigationKey, instanceKey])
+      : navigationKey;
   const localNavigation =
     navigation && !isWorkspaceTaskWorkspaceNavigation(navigation) ? navigation : null;
   const workspaceNavigation =
@@ -192,7 +202,7 @@ export function useTaskWorkspaceController(options: {
     navigationProjectRoot,
     navigationCanvasId,
     null,
-    selectedWorkspaceRoot
+    instanceKey
   );
 
   useEffect(() => {
@@ -276,7 +286,7 @@ export function useTaskWorkspaceController(options: {
           if (
             !currentNavigation ||
             !isWorkspaceTaskWorkspaceNavigation(currentNavigation) ||
-            taskWorkspaceAuthorityKey(currentNavigation) !== key
+            taskWorkspaceAuthorityKey(currentNavigation) !== navigationKey
           ) {
             return;
           }
@@ -353,7 +363,7 @@ export function useTaskWorkspaceController(options: {
         if (
           !currentNavigation ||
           isWorkspaceTaskWorkspaceNavigation(currentNavigation) ||
-          taskWorkspaceAuthorityKey(currentNavigation) !== key
+          taskWorkspaceAuthorityKey(currentNavigation) !== navigationKey
         ) {
           return;
         }
@@ -461,6 +471,7 @@ export function useTaskWorkspaceController(options: {
     collaborationApi,
     history.replaceTaskWorkspaceTarget,
     key,
+    navigationKey,
     nextLocalSourceGeneration,
     refreshVersion,
     runFreshness.replace,
@@ -470,7 +481,7 @@ export function useTaskWorkspaceController(options: {
 
   const { promptHeader, refreshLocalPrompts } = useTaskWorkspaceFileSync({
     api,
-    authority: options.promptAuthority,
+    authority,
     navigation,
     nextGeneration: nextLocalSourceGeneration,
     planweaveHome: options.planweaveHome,
@@ -876,20 +887,21 @@ export function useTaskWorkspaceController(options: {
     [externalHeader, loadedPromptWorkspace]
   );
   const { getPromptDraft, saveBlockPrompt, saveTaskPrompt } = useTaskWorkspacePromptActions({
-    authority: options.promptAuthority,
+    authority,
     api,
     navigation,
     nextLocalSourceGeneration,
     onLocalSaved: refresh,
     workspace:
-      promptWorkspace &&
-      promptWorkspace.project.projectId === options.promptAuthority.canvasLocator?.projectId
+      promptWorkspace && promptWorkspace.project.projectId === authority.canvasLocator?.projectId
         ? promptWorkspace
         : null,
     workspaceCanvas
   });
 
   const { saveBlockExecutor, saveTaskExecutor } = useTaskWorkspaceExecutorActions({
+    authority,
+    isCurrent: () => captureSelection().isCurrent() && navigationRef.current === navigation,
     api,
     navigation,
     onSaved: refresh,
@@ -973,8 +985,7 @@ export function useTaskWorkspaceController(options: {
         preferenceKey: taskEndpointPreferenceKey,
         changeLogicalExecutor: async (executorName) => {
           if (executorName === null) return false;
-          await saveTaskExecutor(executorName);
-          return true;
+          return saveTaskExecutor(executorName);
         },
         savePreference: saveAgentEndpointPreference,
         setError: (message) => {
@@ -1008,10 +1019,7 @@ export function useTaskWorkspaceController(options: {
         endpoints: agentEndpointsForBlock(blockRef),
         preferenceKey,
         allowInherit: true,
-        changeLogicalExecutor: async (executorName) => {
-          await saveBlockExecutor(blockRef, executorName);
-          return true;
-        },
+        changeLogicalExecutor: (executorName) => saveBlockExecutor(blockRef, executorName),
         savePreference: saveAgentEndpointPreference,
         setError: (message) => {
           selectionError = message;

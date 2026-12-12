@@ -1,8 +1,9 @@
+import type { BoundTaskWorkspaceBridge } from "../../bridge";
 import { AcpComposerSurface } from "./AcpComposerSurface";
 import { RemoteAcpComposer } from "./RemoteAcpComposer";
-import type { DesktopBridgeApi } from "@planweave-ai/runtime";
+
 import type { ReactNode } from "react";
-import { bridge } from "../../bridge";
+
 import type { createTranslator } from "../../i18n";
 import {
   useTaskWorkspaceComposerController,
@@ -20,7 +21,7 @@ import { TaskWorkspaceActivity } from "./TaskWorkspaceActivity";
 
 type ComposerApi = Partial<
   Pick<
-    DesktopBridgeApi,
+    BoundTaskWorkspaceBridge,
     | "cancelAgentRun"
     | "cancelAgentPromptTurn"
     | "getCurrentAgentPromptTurn"
@@ -33,7 +34,7 @@ type ComposerApi = Partial<
 
 export function TaskWorkspaceComposer({
   accessory,
-  api = bridge,
+  api = null,
   canvasRef = null,
   cancelController,
   composerController,
@@ -46,7 +47,7 @@ export function TaskWorkspaceComposer({
 }: Omit<TaskWorkspaceComposerSlotProps, "workspace"> & {
   accessory?: ReactNode;
   api?: ComposerApi | null;
-  canvasRef?: import("@planweave-ai/runtime").DesktopCanvasReference | null;
+  canvasRef?: import("@planweave-ai/runtime").DesktopCanvasWriteReference | null;
   cancelController?: TaskWorkspaceCancelRunController;
   composerController?: TaskWorkspaceComposerController;
   t: ReturnType<typeof createTranslator>;

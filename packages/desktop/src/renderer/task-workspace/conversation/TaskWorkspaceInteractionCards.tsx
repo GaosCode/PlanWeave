@@ -3,7 +3,7 @@ import type {
   AgentRunControlRespondOutcome,
   DesktopAgentSessionActionIdentity,
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   RunnerRecordReadModel
 } from "@planweave-ai/runtime";
 import { isRunnerRecordLiveActionIdentity } from "@planweave-ai/runtime/browser";
@@ -36,7 +36,7 @@ export function TaskWorkspaceInteractionCards({
       | "respondToRunnerInteraction"
     >
   > | null;
-  canvasRef: DesktopCanvasReference;
+  canvasRef: DesktopCanvasWriteReference;
   model: RunnerRecordReadModel;
   recordId: string;
   sessionIdentity: DesktopAgentSessionActionIdentity | null;

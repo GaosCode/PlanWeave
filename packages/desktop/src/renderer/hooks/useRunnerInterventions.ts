@@ -8,7 +8,7 @@ import type {
   DesktopAgentActionIdentity,
   DesktopAgentSessionActionIdentity,
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   RunnerInteractionIpcError,
   RunnerInteractionAvailabilityReason,
   RunnerInteractionIdentity,
@@ -88,7 +88,7 @@ function transientAvailabilityReason(
 
 export function useRunnerInterventions(options: {
   api: Partial<RunnerInterventionApi> | null;
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   model: RunnerRecordReadModel | null;
   recordId?: string | null;
 }) {

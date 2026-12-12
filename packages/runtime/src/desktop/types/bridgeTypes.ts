@@ -259,6 +259,9 @@ export type DesktopRunTerminalAvailability = {
 
 type DesktopWriteOwner = DesktopProjectPromptRequest["expectedIdentity"];
 
+export type DesktopCanvasWriteReference = DesktopCanvasReference &
+  ({ expectedIdentity: DesktopWriteOwner } | { inspector: true });
+
 export type DesktopCanvasReference = {
   expectedIdentity?: DesktopWriteOwner;
   projectRoot: string;
@@ -315,12 +318,12 @@ export type DesktopBridgeApi = {
   ): Promise<DesktopAgentCapabilityProbeResult>;
   openBlockInspectorWindow(input: {
     blockRef: string;
-    canvas: DesktopCanvasReference;
+    canvas: DesktopCanvasWriteReference;
     language: string;
   }): Promise<void>;
   openTaskInspectorWindow(input: {
     taskId: string;
-    canvas: DesktopCanvasReference;
+    canvas: DesktopCanvasWriteReference;
     language: string;
   }): Promise<void>;
   openProject(input: { projectId?: string; rootPath?: string }): Promise<DesktopProjectSummary>;
@@ -405,12 +408,12 @@ export type DesktopBridgeApi = {
   getTaskWorkspaceRunDetail(input: TaskWorkspaceRunDetailInput): Promise<TaskWorkspaceRunDetail>;
   retryTaskWorkspaceRun(
     identity: TaskWorkspaceRetryIdentity,
-    expectedIdentity?: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner
   ): Promise<DesktopAutoRunState>;
   recoverTaskWorkspaceAcpRun(
     identity: TaskWorkspaceAcpRecoveryIdentity,
     audit: { source: string; reason: string },
-    expectedIdentity?: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner
   ): Promise<TaskWorkspaceAcpRecoveryActionResult>;
   getBlockDetail(ref: DesktopCanvasReference, blockRef: string): Promise<DesktopBlockDetail>;
   getTaskExecutionOrder(
@@ -460,77 +463,77 @@ export type DesktopBridgeApi = {
   ): Promise<DesktopFeedbackRecord[]>;
   getReviewPipeline(ref: DesktopCanvasReference, taskId: string): Promise<DesktopReviewPipeline>;
   updateReviewPipeline(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     taskId: string,
     input: DesktopUpdateReviewPipelineInput
   ): Promise<DesktopGraphEditResult>;
   updateCanvasExecutionPolicy(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     input: CanvasExecutionPolicyInput
   ): Promise<DesktopGraphEditResult>;
   addTaskNode(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     input: DesktopAddTaskInput
   ): Promise<DesktopGraphEditResult>;
   addBlock(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     input: DesktopAddBlockInput
   ): Promise<DesktopGraphEditResult>;
-  removeTaskNode(ref: DesktopCanvasReference, taskId: string): Promise<DesktopGraphEditResult>;
-  removeBlock(ref: DesktopCanvasReference, blockRef: string): Promise<DesktopGraphEditResult>;
+  removeTaskNode(ref: DesktopCanvasWriteReference, taskId: string): Promise<DesktopGraphEditResult>;
+  removeBlock(ref: DesktopCanvasWriteReference, blockRef: string): Promise<DesktopGraphEditResult>;
   validateGraphEdit(
     ref: DesktopCanvasReference,
     input: DesktopGraphEditValidationInput
   ): Promise<DesktopGraphEditResult>;
   updateTaskTitle(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     taskId: string,
     title: string,
     options?: DesktopTaskTitleSaveOptions
   ): Promise<DesktopGraphEditResult>;
   updateTaskPrompt(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     taskId: string,
     markdown: string,
     options?: DesktopPromptSaveOptions
   ): Promise<DesktopGraphEditResult>;
   updateBlockTitle(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     blockRef: string,
     title: string
   ): Promise<DesktopGraphEditResult>;
   updateBlockPrompt(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     blockRef: string,
     markdown: string,
     options?: DesktopPromptSaveOptions
   ): Promise<DesktopGraphEditResult>;
   updateTaskExecutor(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     taskId: string,
     executorName: string | null
   ): Promise<DesktopGraphEditResult>;
   updateBlockExecutor(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     blockRef: string,
     executorName: string | null
   ): Promise<DesktopGraphEditResult>;
   addDependencyEdge(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     fromTaskId: string,
     toTaskId: string,
     baseGraphVersion?: string,
     layoutSnapshot?: DesktopLayout
   ): Promise<DesktopGraphEditResult>;
   removeDependencyEdge(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     fromTaskId: string,
     toTaskId: string,
     baseGraphVersion?: string,
     layoutSnapshot?: DesktopLayout
   ): Promise<DesktopGraphEditResult>;
   reconnectDependencyEdge(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     fromTaskId: string,
     oldToTaskId: string,
     newFromTaskId: string,
@@ -547,20 +550,23 @@ export type DesktopBridgeApi = {
     expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
   ): Promise<DesktopGraphEditResult>;
   getDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
-  saveDesktopLayout(ref: DesktopCanvasReference, layout: DesktopLayout): Promise<DesktopLayout>;
-  resetDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
-  applyCanvasLaneLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
+  saveDesktopLayout(
+    ref: DesktopCanvasWriteReference,
+    layout: DesktopLayout
+  ): Promise<DesktopLayout>;
+  resetDesktopLayout(ref: DesktopCanvasWriteReference): Promise<DesktopLayout>;
+  applyCanvasLaneLayout(ref: DesktopCanvasWriteReference): Promise<DesktopLayout>;
   createPackageFileSnapshot(ref: DesktopCanvasReference): Promise<DesktopPackageFileSnapshotRef>;
   detectPackageFileChanges(
     ref: DesktopCanvasReference,
     snapshotId?: string | null
   ): Promise<DesktopPackageFileSyncResult>;
   refreshChangedPackagePrompts(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     snapshotId?: string | null
   ): Promise<DesktopPackageFileSyncResult>;
   refreshPackageFileChanges(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     options?: DesktopPackageFileRefreshOptions
   ): Promise<DesktopPackageFileSyncResult>;
   getDirtyPromptRefs(ref: DesktopCanvasReference): Promise<string[]>;
@@ -585,7 +591,7 @@ export type DesktopBridgeApi = {
     identity: DesktopAgentActionIdentity
   ): Promise<DesktopPendingAgentRequest[]>;
   respondToAgentRequest(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     recordId: string,
     identity: DesktopAgentActionIdentity,
     outcome: AgentRunControlRespondOutcome
@@ -598,19 +604,19 @@ export type DesktopBridgeApi = {
     ref: RunnerInteractionCanvasRef
   ): Promise<ListPendingRunnerInteractionsResult>;
   respondToRunnerInteraction(
-    ref: RunnerInteractionCanvasRef,
+    ref: RunnerInteractionCanvasRef & DesktopCanvasWriteReference,
     action: RunnerInteractionActionIdentity,
     decision: RunnerPermissionInteractionDecision,
     audit: RunnerInteractionAudit
   ): Promise<RespondToRunnerInteractionResult>;
   cancelAgentRun(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     recordId: string,
     identity: DesktopAgentSessionActionIdentity
   ): Promise<void>;
   sendAgentPrompt(
     request: DesktopSendAgentPromptRequest,
-    expectedIdentity?: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner | "inspector"
   ): Promise<DesktopAgentPromptTurnState>;
   getAgentPromptTurn(
     identity: DesktopAgentPromptTurnIdentity
@@ -620,10 +626,10 @@ export type DesktopBridgeApi = {
   ): Promise<DesktopAgentPromptTurnQueryResult>;
   cancelAgentPromptTurn(
     identity: DesktopAgentPromptTurnIdentity,
-    expectedIdentity?: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner | "inspector"
   ): Promise<DesktopAgentPromptTurnCancelResult>;
   startAutoRun(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     scope: DesktopAutoRunScope,
     stepLimit?: number,
     options?: DesktopAutoRunOptions
@@ -638,19 +644,23 @@ export type DesktopBridgeApi = {
     options?: { parallel?: boolean }
   ): Promise<ClaimResult>;
   resetRuntimeState(
-    ref: DesktopCanvasReference,
+    ref: DesktopCanvasWriteReference,
     options?: DesktopRuntimeResetOptions
   ): Promise<DesktopRuntimeResetResult>;
-  unblockBlock(ref: DesktopCanvasReference, blockRef: string, reason: string): Promise<void>;
+  unblockBlock(ref: DesktopCanvasWriteReference, blockRef: string, reason: string): Promise<void>;
   /**
    * Mark an in-progress block blocked and remove it from currentRefs with a non-empty reason.
    */
-  markBlockedBlock(ref: DesktopCanvasReference, blockRef: string, reason: string): Promise<void>;
+  markBlockedBlock(
+    ref: DesktopCanvasWriteReference,
+    blockRef: string,
+    reason: string
+  ): Promise<void>;
   /**
    * Dispatch-claim a ready implementation block when dependencies allow.
    * Returns ClaimResult so the UI can surface refused dispatch reasons.
    */
-  dispatchBlock(ref: DesktopCanvasReference, blockRef: string): Promise<ClaimResult>;
+  dispatchBlock(ref: DesktopCanvasWriteReference, blockRef: string): Promise<ClaimResult>;
   pauseAutoRun(
     runId: string,
     expectedStatePath: string | undefined,

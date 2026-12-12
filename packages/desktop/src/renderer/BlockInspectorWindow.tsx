@@ -636,7 +636,7 @@ export function BlockInspectorWindow() {
         localWrite: async () => {
           if (!bridge) return;
           const result = await bridge.updateBlockTitle(
-            { projectRoot, canvasId },
+            { projectRoot, canvasId, inspector: true },
             selectedBlock.ref,
             selectedBlock.title
           );
@@ -682,7 +682,7 @@ export function BlockInspectorWindow() {
           localWrite: async () => {
             if (!bridge) return;
             const result = await bridge.updateBlockExecutor(
-              { projectRoot, canvasId },
+              { projectRoot, canvasId, inspector: true },
               selectedBlock.ref,
               executorName
             );
@@ -753,7 +753,7 @@ export function BlockInspectorWindow() {
         localWrite: async () => {
           if (!bridge) return;
           const result = await bridge.updateBlockPrompt(
-            { projectRoot, canvasId },
+            { projectRoot, canvasId, inspector: true },
             selectedBlock.ref,
             selectedBlock.promptMarkdown,
             {
@@ -784,7 +784,7 @@ export function BlockInspectorWindow() {
       blockReviewAttempts={blockReviewAttempts}
       blockRunRecords={blockRunRecords}
       agentDetections={agentDetections}
-      canvasRef={{ projectRoot, canvasId }}
+      canvasRef={{ projectRoot, canvasId, inspector: true }}
       executionLocator={executionLocator}
       localAutoRunActivity={selectedBlock?.ref === blockRef ? localAutoRunActivity : "checking"}
       runtimeDispatchable={selectedBlock?.ref === blockRef && selectedBlock.remoteDispatchable}

@@ -1,3 +1,4 @@
+import type { DesktopCanvasWriteReference, DesktopBridgeApi } from "@planweave-ai/runtime";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { CollaborationCanvasBindingReplicaProjection } from "../../shared/canvasReplicaIpc";
 import type { CanvasLocator } from "../../shared/canvasLocator";
@@ -19,10 +20,32 @@ import {
 } from "./taskWorkspacePromptDraft";
 
 export type TaskWorkspacePromptAuthority = {
+  planweaveHome?: string | null;
+  expectedIdentity: Parameters<DesktopBridgeApi["updateProjectPrompt"]>[2] | null;
   canvasLocator: CanvasLocator | null;
   projectRoot: string | null;
   workspaceRoot: string | null;
 };
+
+export function localTaskWorkspaceCanvas(
+  authority: TaskWorkspacePromptAuthority,
+  navigation: TaskWorkspaceNavigationIdentity | null
+): DesktopCanvasWriteReference | null {
+  const { expectedIdentity, canvasLocator } = authority;
+  if (
+    !navigation ||
+    isWorkspaceTaskWorkspaceNavigation(navigation) ||
+    canvasLocator?.kind !== "local" ||
+    !expectedIdentity ||
+    expectedIdentity.projectId !== canvasLocator.projectId ||
+    expectedIdentity.rootPath !== navigation.projectRoot ||
+    authority.projectRoot !== navigation.projectRoot ||
+    canvasLocator.canvasId !== navigation.canvasId ||
+    (authority.workspaceRoot !== null && authority.workspaceRoot !== expectedIdentity.workspaceRoot)
+  )
+    return null;
+  return { projectRoot: navigation.projectRoot, canvasId: navigation.canvasId, expectedIdentity };
+}
 
 export function useTaskWorkspacePromptDrafts({
   authority,
@@ -37,6 +60,8 @@ export function useTaskWorkspacePromptDrafts({
 }) {
   const locator = authority.canvasLocator;
   const authorityKey = JSON.stringify([
+    authority.planweaveHome,
+    authority.expectedIdentity,
     authority.projectRoot,
     authority.workspaceRoot,
     locator?.kind,

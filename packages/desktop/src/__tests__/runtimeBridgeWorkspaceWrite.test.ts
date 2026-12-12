@@ -1,6 +1,6 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, realpath, rename, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -151,6 +151,12 @@ it("classifies every bridge method and refuses missing workspace credentials", a
     if (!handler) throw new Error(method);
     const request = { projectRoot: project.rootPath, canvasId: "default" };
     const rule = workspaceWritePolicy[method];
+    if (rule === "canvas") {
+      await expect(
+        Promise.resolve().then(() => handler(null, { ...request, inspector: true })),
+        method
+      ).rejects.toThrow(/expected object|invalid input/i);
+    }
     const first =
       rule === "root"
         ? project.rootPath
@@ -348,3 +354,151 @@ describe.each(["managed", "external"] as const)("workspace write owners for %s",
     );
   });
 });
+
+it.each([
+  "managed",
+  "external"
+] as const)("binds Task Workspace edits through IPC to the opened %s instance", async (kind) => {
+  process.env.PLANWEAVE_HOME = join(
+    await realpath(getRuntimeBridgeMocks().electronMock.userDataDir),
+    "planweave-home"
+  );
+  const { project, root, bridge, runtime, original, replace, electronMock } = await start(kind);
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<body/>", { url: "https://localhost/" });
+  vi.stubGlobal("window", dom.window);
+  vi.stubGlobal("Event", dom.window.Event);
+  vi.stubGlobal("document", dom.window.document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { renderHook, act, waitFor } = await import("@testing-library/react/pure");
+  const { useTaskWorkspaceController } = await import(
+    "../renderer/task-workspace/useTaskWorkspaceController"
+  );
+  const { useAppViewHistory } = await import("../renderer/hooks/useAppViewHistory");
+  const { agentEndpointCatalog } = await import("./helpers/taskWorkspaceControllerHarness");
+  const projectRoot = project.rootPath;
+  const taskId = "T-ORIGINAL-TASK";
+  const block = `${taskId}#B-001`;
+  const canvasId = "default";
+  const methods = [
+    "updateTaskPrompt",
+    "updateBlockPrompt",
+    "updateTaskExecutor",
+    "updateBlockExecutor"
+  ] as const;
+  const writes: unknown[] = [];
+  for (const method of methods) {
+    const channel = desktopBridgeInvokeChannels[method];
+    const handler = electronMock.handlers.get(channel);
+    if (!handler) throw new Error(method);
+    electronMock.handlers.set(channel, (event, ...args) => {
+      writes.push([method, args[0]]);
+      return handler(event, ...args);
+    });
+  }
+  const saveAgentEndpointPreference = vi.fn(async () => undefined);
+  const { result, rerender, unmount } = renderHook(
+    ({ owner, home }) => {
+      const [, , history] = useAppViewHistory("graph");
+      const controller = useTaskWorkspaceController({
+        agentEndpointCatalog,
+        agentEndpointPreferences: {},
+        api: bridge,
+        history,
+        planweaveHome: home,
+        promptAuthority: {
+          expectedIdentity: owner,
+          workspaceRoot: root,
+          projectRoot,
+          canvasLocator: { kind: "local", projectId: project.projectId, canvasId }
+        },
+        selectedWorkspaceRoot: root,
+        saveAgentEndpointPreference
+      });
+      return { history, controller };
+    },
+    { initialProps: { owner: projectInstanceIdentity(project), home: electronMock.userDataDir } }
+  );
+  try {
+    act(() =>
+      result.current.history.openTaskWorkspace({ projectRoot, canvasId, taskId }, { view: "graph" })
+    );
+    const ready = () =>
+      waitFor(() =>
+        expect(result.current.controller.status, result.current.controller.error ?? "").toBe(
+          "ready"
+        )
+      );
+    await ready();
+    const controller = result.current.controller;
+    const ref = { projectRoot, canvasId, expectedIdentity: projectInstanceIdentity(project) };
+    const body = (await bridge.getTaskDetail(ref, taskId)).promptMarkdown;
+    const blockBody = (await bridge.getBlockDetail(ref, block)).promptMarkdown;
+    const draft = controller.getPromptDraft(null, body, controller.saveTaskPrompt);
+    draft.edit("Draft for original");
+    await replace();
+    const copies = await Promise.all([disk(root), disk(original)]);
+    await act(async () => {
+      await draft.save();
+    });
+    expect(draft.getSnapshot()).toMatchObject({ draft: "Draft for original", status: "error" });
+    await expect(
+      controller.saveBlockPrompt(block, { baseMarkdown: blockBody, markdown: "Original block" })
+    ).rejects.toThrow();
+    await expect(controller.saveTaskAgentEndpoint("local:codex")).rejects.toThrow();
+    await expect(controller.saveBlockAgentEndpoint(block, "local:codex")).rejects.toThrow();
+    expect(writes).toEqual(methods.map((method) => [method, ref]));
+    expect(await Promise.all([disk(root), disk(original)])).toEqual(copies);
+    const replacement = (await runtime.listProjects()).find(
+      (p) => p.projectId === project.projectId
+    );
+    if (!replacement) throw new Error("Missing restored project");
+    const owner = projectInstanceIdentity(replacement);
+    expect(owner).not.toEqual(ref.expectedIdentity);
+    rerender({ owner, home: electronMock.userDataDir });
+    await ready();
+    expect(draft.getSnapshot()).toMatchObject({ draft: "Draft for original", status: "retired" });
+    await draft.save();
+    await controller.saveTaskAgentEndpoint("local:codex");
+    expect(await controller.saveTaskPrompt({ baseMarkdown: body, markdown: "Late" })).toBe(
+      "retired"
+    );
+    expect(saveAgentEndpointPreference).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(4);
+    const next = { ...ref, expectedIdentity: owner };
+    await act(async () => {
+      expect(
+        await result.current.controller.saveTaskPrompt({ baseMarkdown: body, markdown: "New task" })
+      ).toBe("saved");
+      expect(
+        await result.current.controller.saveBlockPrompt(block, {
+          baseMarkdown: blockBody,
+          markdown: "New block"
+        })
+      ).toBe("saved");
+      await result.current.controller.saveTaskAgentEndpoint("local:codex");
+      await result.current.controller.saveBlockAgentEndpoint(block, "local:codex");
+    });
+    expect(writes.slice(4)).toEqual(methods.map((method) => [method, next]));
+    expect(await bridge.getTaskDetail(next, taskId)).toMatchObject({
+      promptMarkdown: "New task",
+      executor: "codex"
+    });
+    expect(await bridge.getBlockDetail(next, block)).toMatchObject({
+      promptMarkdown: "New block",
+      executor: "codex"
+    });
+    expect(await disk(original)).toEqual(copies[1]);
+    const previous = result.current.controller;
+    rerender({ owner, home: `${electronMock.userDataDir}-other` });
+    await previous.saveBlockAgentEndpoint(block, "local:manual");
+    expect(await previous.saveTaskPrompt({ baseMarkdown: "New task", markdown: "Late" })).toBe(
+      "retired"
+    );
+    expect(saveAgentEndpointPreference).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveLength(8);
+  } finally {
+    unmount();
+    dom.window.close();
+  }
+}, 20000);

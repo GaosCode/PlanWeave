@@ -2,7 +2,7 @@ import { useId, useMemo, useRef } from "react";
 import type { CSSProperties } from "react";
 import type {
   DesktopBlockPreview,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   DesktopGraphViewModel,
   DesktopTaskDetail
 } from "@planweave-ai/runtime";
@@ -35,7 +35,7 @@ import { statusVariant } from "../viewHelpers";
 type TaskInspectorProps = {
   agentEndpointCatalogErrorCode?: string | null;
   agentEndpoints?: readonly AvailableAgentEndpoint[];
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   className?: string;
   error: string | null;
   graph: DesktopGraphViewModel | null;

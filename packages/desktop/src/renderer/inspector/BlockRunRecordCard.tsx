@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import type {
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   DesktopRunRecord,
   DesktopRunTerminalAvailability,
   DesktopTerminalAppDetection,
@@ -23,7 +23,7 @@ import { TerminalOpenButton } from "./TerminalOpenButton";
 import { RunnerRecordMonitor } from "./RunnerRecordMonitor";
 
 type BlockRunRecordCardProps = {
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   defaultTerminalAppId?: DesktopTerminalAppId | null;
   onOpenTerminal?: (recordId: string | null, appId: DesktopTerminalAppId) => Promise<void>;
   onOpenRunTerminal?: (recordId: string, appId: DesktopTerminalAppId) => Promise<void>;

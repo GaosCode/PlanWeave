@@ -1,15 +1,15 @@
 import type {
   DesktopBridgeApi,
-  DesktopCanvasReference,
+  DesktopCanvasWriteReference,
   RunnerRecordReadModel
 } from "@planweave-ai/runtime";
 import { isRunnerRecordLiveActionIdentity } from "@planweave-ai/runtime/browser";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { SendIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { bridge } from "../bridge";
+import { bridge, type BoundTaskWorkspaceBridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import { useRunnerRecordMonitor } from "../hooks/useRunnerRecordMonitor";
 import { useRunnerInterventions } from "../hooks/useRunnerInterventions";
@@ -25,7 +25,7 @@ type RunnerRecordMonitorProps = {
     | (Pick<DesktopBridgeApi, "subscribeRunnerRecord" | "revealRunnerRecordArtifact"> &
         Partial<
           Pick<
-            DesktopBridgeApi,
+            BoundTaskWorkspaceBridge,
             | "cancelAgentRun"
             | "cancelAgentPromptTurn"
             | "getCurrentAgentPromptTurn"
@@ -36,7 +36,7 @@ type RunnerRecordMonitorProps = {
           >
         >)
     | null;
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   initialModel: RunnerRecordReadModel;
   recordId: string;
   t: ReturnType<typeof createTranslator>;
@@ -56,7 +56,18 @@ export function RunnerRecordMonitor({
     initialModel,
     recordId
   });
-  const actionApi = api === undefined ? bridge : api;
+  const owner =
+    canvasRef?.expectedIdentity ?? (canvasRef && "inspector" in canvasRef ? "inspector" : null);
+  const actionApi = useMemo(() => {
+    if (api !== undefined) return api;
+    const desktop = bridge;
+    if (!desktop || !owner) return null;
+    return {
+      ...desktop,
+      sendAgentPrompt: (request) => desktop.sendAgentPrompt(request, owner),
+      cancelAgentPromptTurn: (identity) => desktop.cancelAgentPromptTurn(identity, owner)
+    } satisfies Pick<BoundTaskWorkspaceBridge, "sendAgentPrompt" | "cancelAgentPromptTurn">;
+  }, [api, owner]);
   const interventions = useRunnerInterventions({
     api: actionApi,
     canvasRef,

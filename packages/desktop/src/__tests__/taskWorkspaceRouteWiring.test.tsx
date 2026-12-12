@@ -14,12 +14,17 @@ import { taskWorkspaceInspectorFixture } from "./helpers/taskWorkspaceInspectorF
 import type { TaskWorkspaceController } from "../renderer/task-workspace/contracts";
 import { readModel, record, selection } from "./helpers/taskWorkspaceConversationFixture";
 
+import { taskProjectOwner } from "./helpers/taskWorkspaceControllerHarness";
+const selectedProject = taskProjectOwner();
 const useProjectWorkspace = vi.hoisted(() => vi.fn());
 const cancelAgentRun = vi.hoisted(() => vi.fn(async () => undefined));
 const detectDevelopmentTools = vi.hoisted(() => vi.fn(async () => []));
 
 vi.mock("../renderer/ProjectWorkspaceProvider", () => ({ useProjectWorkspace }));
-vi.mock("../renderer/bridge", () => ({ bridge: { cancelAgentRun, detectDevelopmentTools } }));
+vi.mock("../renderer/bridge", async (original) => ({
+  ...(await original<typeof import("../renderer/bridge")>()),
+  bridge: { cancelAgentRun, detectDevelopmentTools }
+}));
 vi.mock("../renderer/views/GraphView", () => ({
   GraphView: () => <div data-testid="graph-route">Graph route</div>
 }));
@@ -88,10 +93,7 @@ function readyTaskWorkspace(
 describe("Task Workspace route wiring", () => {
   it("renders the explicit Task Workspace route without falling back to Graph chrome", async () => {
     useProjectWorkspace.mockReturnValue({
-      shell: {
-        activeView: "task-workspace",
-        t: (key: string) => key
-      },
+      shell: { selectedProject, activeView: "task-workspace", t: (key: string) => key },
       taskWorkspace: {
         error: null,
         navigation: {
@@ -122,10 +124,7 @@ describe("Task Workspace route wiring", () => {
     const fixture = taskWorkspaceInspectorFixture();
     const returnToCanvas = vi.fn();
     useProjectWorkspace.mockReturnValue({
-      shell: {
-        activeView: "task-workspace",
-        t: createTranslator("en")
-      },
+      shell: { selectedProject, activeView: "task-workspace", t: createTranslator("en") },
       taskWorkspace: readyTaskWorkspace(fixture, { returnToCanvas })
     });
 
@@ -173,10 +172,7 @@ describe("Task Workspace route wiring", () => {
   it("shows Task Overview when its explicit selection supersedes a retained run route", async () => {
     const fixture = taskWorkspaceInspectorFixture();
     useProjectWorkspace.mockReturnValue({
-      shell: {
-        activeView: "task-workspace",
-        t: createTranslator("en")
-      },
+      shell: { selectedProject, activeView: "task-workspace", t: createTranslator("en") },
       taskWorkspace: readyTaskWorkspace(fixture, {
         liveStatus: "idle",
         navigation: {
@@ -206,7 +202,7 @@ describe("Task Workspace route wiring", () => {
     const fixture = taskWorkspaceInspectorFixture();
     cancelAgentRun.mockClear();
     useProjectWorkspace.mockReturnValue({
-      shell: { activeView: "task-workspace", t: createTranslator("en") },
+      shell: { selectedProject, activeView: "task-workspace", t: createTranslator("en") },
       taskWorkspace: readyTaskWorkspace(fixture, {
         runnerModel: model,
         selectedRecord: record(model),
@@ -227,7 +223,11 @@ describe("Task Workspace route wiring", () => {
     await userEvent.click(cancel);
     await waitFor(() =>
       expect(cancelAgentRun).toHaveBeenCalledWith(
-        { projectRoot: "/projects/demo", canvasId: "canvas-main" },
+        {
+          projectRoot: "/projects/demo",
+          canvasId: "canvas-main",
+          expectedIdentity: selectedProject
+        },
         selectedRun.item.run.record.recordId,
         model.intervention.cancel.identity
       )
@@ -242,7 +242,7 @@ describe("Task Workspace route wiring", () => {
     cancelAgentRun.mockClear();
     cancelAgentRun.mockImplementation(() => pendingCancel.promise);
     useProjectWorkspace.mockReturnValue({
-      shell: { activeView: "task-workspace", t: createTranslator("en") },
+      shell: { selectedProject, activeView: "task-workspace", t: createTranslator("en") },
       taskWorkspace: readyTaskWorkspace(fixture, {
         runnerModel: model,
         selectedRecord: record(model),
@@ -290,7 +290,7 @@ describe("Task Workspace route wiring", () => {
     const fixture = taskWorkspaceInspectorFixture();
     cancelAgentRun.mockClear();
     useProjectWorkspace.mockReturnValue({
-      shell: { activeView: "task-workspace", t: createTranslator("en") },
+      shell: { selectedProject, activeView: "task-workspace", t: createTranslator("en") },
       taskWorkspace: readyTaskWorkspace(fixture, {
         runnerModel: liveModel,
         selectedRecord: record(liveModel),

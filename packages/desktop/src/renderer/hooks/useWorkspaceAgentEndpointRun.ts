@@ -1,3 +1,4 @@
+import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceScopeCancellation } from "../collaboration/workspaceScopeCancellation";
 import {
@@ -230,14 +231,7 @@ export function useWorkspaceAgentEndpointRun(
     const api = workspaceExecutionBridge;
     if (!api || input.canvasBinding || !input.selectedProject) return api;
     const owner = projectInstanceIdentity(input.selectedProject);
-    return {
-      ...api,
-      startWorkspaceExecution: (request) => api.startWorkspaceExecution(request, owner),
-      followWorkspaceExecution: (request) => api.followWorkspaceExecution(request, owner),
-      cancelWorkspaceExecution: (request) => api.cancelWorkspaceExecution(request, owner),
-      cancelWorkspaceExecutionStart: (request) => api.cancelWorkspaceExecutionStart(request, owner),
-      respondWorkspaceExecution: (request) => api.respondWorkspaceExecution(request, owner)
-    } satisfies PlanWeaveWorkspaceExecutionApi;
+    return bindWorkspaceExecutionOwner(api, owner);
   }, [input.workspaceExecutionApi, input.selectedProject, input.canvasBinding]);
   const createId = input.createId ?? createDispatchId;
   const activeEndpointScopeRun = useRef<ActiveEndpointScopeRun | null>(null);

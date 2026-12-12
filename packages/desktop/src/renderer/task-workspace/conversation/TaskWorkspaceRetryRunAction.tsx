@@ -1,10 +1,11 @@
-import type { DesktopBridgeApi } from "@planweave-ai/runtime";
+import type { BoundTaskWorkspaceBridge } from "../../bridge";
+
 import { RotateCcwIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { TaskWorkspaceSelectedRun } from "../contracts";
 
-type RetryRunApi = Partial<Pick<DesktopBridgeApi, "retryTaskWorkspaceRun">>;
+type RetryRunApi = Partial<Pick<BoundTaskWorkspaceBridge, "retryTaskWorkspaceRun">>;
 
 function retryIdentityKey(
   identity: NonNullable<

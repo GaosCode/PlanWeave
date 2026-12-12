@@ -1,6 +1,9 @@
 import type { RemoteAgentEndpoint } from "@planweave-ai/collaboration-protocol/agent-endpoint";
 import type { WorkItemRef } from "@planweave-ai/collaboration-protocol/core/primitives";
-import type { DesktopCanvasReference, RemoteBlockExecutionReadModel } from "@planweave-ai/runtime";
+import type {
+  DesktopCanvasWriteReference,
+  RemoteBlockExecutionReadModel
+} from "@planweave-ai/runtime";
 import { useMemo, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,7 +46,7 @@ export type RemoteRunPanelProps = {
   refreshRuntimeRemoteExecution?: () => Promise<RemoteBlockExecutionReadModel | null>;
   localAutoRunActivity?: LocalAutoRunActivity;
   runtimeDispatchable?: boolean;
-  canvasRef?: DesktopCanvasReference | null;
+  canvasRef?: DesktopCanvasWriteReference | null;
   executionLocator?: RemoteRunExecutionLocator | null;
   localAgentEndpoints?: readonly LocalAgentEndpointInput[];
   logicalExecutors?: readonly LogicalAgentEndpointInput[];

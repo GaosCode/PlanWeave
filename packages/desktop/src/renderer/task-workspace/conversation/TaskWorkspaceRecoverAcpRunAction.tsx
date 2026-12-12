@@ -1,10 +1,11 @@
-import type { DesktopBridgeApi } from "@planweave-ai/runtime";
+import type { BoundTaskWorkspaceBridge } from "../../bridge";
+
 import { HistoryIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { TaskWorkspaceSelectedRun } from "../contracts";
 
-type RecoverAcpRunApi = Partial<Pick<DesktopBridgeApi, "recoverTaskWorkspaceAcpRun">>;
+type RecoverAcpRunApi = Partial<Pick<BoundTaskWorkspaceBridge, "recoverTaskWorkspaceAcpRun">>;
 
 function recoveryIdentityKey(
   identity: NonNullable<
