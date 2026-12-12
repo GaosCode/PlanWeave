@@ -4,6 +4,8 @@ import type {
   DesktopCanvasReference,
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
+import { readRenameStage } from "./projectRenameIdentity";
+import { checkProjectReadAttempt } from "./projectActiveCanvas";
 import { packageFileSyncErrorMessage } from "./usePackageFileSync";
 
 export async function readWatchedProjectSnapshot(
@@ -16,15 +18,23 @@ export async function readWatchedProjectSnapshot(
   refreshPrompt: (revision: number) => Promise<void>,
   confirmDirectory?: () => Promise<boolean>
 ) {
-  while (isCurrent()) {
+  for (let attempt = 0; isCurrent(); attempt++) {
+    if (confirmDirectory) checkProjectReadAttempt(attempt);
     const revision = currentRevision();
+    const confirm = confirmDirectory
+      ? async () => isCurrent() && revision === currentRevision() && confirmDirectory()
+      : undefined;
     try {
-      const synced =
-        observedPackageFingerprint === undefined
-          ? await api.refreshPackageFileChanges(ref)
-          : await api.refreshPackageFileChanges(ref, { observedPackageFingerprint });
+      const synced = await readRenameStage(
+        () =>
+          observedPackageFingerprint === undefined
+            ? api.refreshPackageFileChanges(ref)
+            : api.refreshPackageFileChanges(ref, { observedPackageFingerprint }),
+        confirm
+      );
       if (!isCurrent()) return;
       if (revision !== currentRevision()) continue;
+      if (!synced) return;
       if (!synced.ok) throw new Error(packageFileSyncErrorMessage(synced));
       if (
         observedPackageFingerprint !== undefined &&
@@ -38,12 +48,15 @@ export async function readWatchedProjectSnapshot(
         if (revision === currentRevision()) return;
         continue;
       }
-      const latest = await api.getDesktopProjectSnapshot(ref, projectInstanceIdentity(project));
-      if (isCurrent() && revision === currentRevision()) return { snapshot: latest, revision };
+      const latest = await readRenameStage(
+        () => api.getDesktopProjectSnapshot(ref, projectInstanceIdentity(project)),
+        confirm
+      );
+      if (isCurrent() && revision === currentRevision())
+        return latest ? { snapshot: latest, revision } : undefined;
     } catch (caught) {
       if (!isCurrent() || revision !== currentRevision()) continue;
-      if (confirmDirectory && !(await confirmDirectory())) return;
-      if (isCurrent() && revision === currentRevision()) throw caught;
+      throw caught;
     }
   }
 }

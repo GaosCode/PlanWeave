@@ -1,6 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
-import { readProjectActiveCanvas, type CaptureRenameCatalog } from "./projectActiveCanvas";
+import {
+  checkProjectReadAttempt,
+  readProjectActiveCanvas,
+  type CaptureRenameCatalog
+} from "./projectActiveCanvas";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
@@ -79,16 +83,18 @@ export function useDesktopProjectRenamePublication({
     const session = catalogSession.current;
     const version = catalogPublication.current;
     const catalog = catalogReadPublication.current;
-    return (projects) => {
-      if (
-        !session ||
-        catalogSession.current !== session ||
-        catalogPublication.current !== version ||
-        catalogReadPublication.current !== catalog
-      )
-        return false;
-      publishProjectCatalog(projects);
-      return true;
+    const isCurrent = () =>
+      session !== null &&
+      catalogSession.current === session &&
+      catalogPublication.current === version &&
+      catalogReadPublication.current === catalog;
+    return {
+      isCurrent,
+      publish: (projects) => {
+        if (!isCurrent()) return false;
+        publishProjectCatalog(projects);
+        return true;
+      }
     };
   }, [publishProjectCatalog]);
   useLayoutEffect(() => {
@@ -183,12 +189,13 @@ export function useDesktopProjectRenamePublication({
         let confirmed = updated;
         let confirmedCatalog: DesktopProjectSummary[] | undefined;
         if (reconcile) {
-          while (isRenameCurrent()) {
+          for (let attempt = 0; isRenameCurrent(); attempt++) {
             const catalogReadAtConfirmation = catalogReadPublication.current;
             const catalogVersionAtConfirmation = catalogPublication.current;
             const isConfirmationCurrent = () =>
               isRenameCurrent() && catalogReadPublication.current === catalogReadAtConfirmation;
             try {
+              checkProjectReadAttempt(attempt);
               const catalog = await api.listProjects();
               if (isConfirmationCurrent()) {
                 if (managedMove && catalogPublication.current !== catalogVersionAtConfirmation)
@@ -342,7 +349,14 @@ export async function recoverManagedProjectSelection({
   };
   let catalog = recovery.catalog;
   let target = recovery.project;
-  while (stillShowsOriginal()) {
+  for (let attempt = 0; stillShowsOriginal(); attempt++) {
+    try {
+      checkProjectReadAttempt(attempt);
+    } catch (caught) {
+      recovery.deferSelectionRecovery();
+      reportError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
     const pending = getPendingProjectOpen();
     if (pending) {
       await pending;
@@ -361,7 +375,12 @@ export async function recoverManagedProjectSelection({
       navigation.isCurrent() && catalog === catalogReadPublication.current;
     let read: Awaited<ReturnType<typeof readProjectActiveCanvas>>;
     try {
-      read = await readProjectActiveCanvas(api, target, captureRenameCatalog);
+      read = await readProjectActiveCanvas(
+        api,
+        target,
+        captureRenameCatalog,
+        () => readIsCurrent() && stillShowsOriginal()
+      );
     } catch (caught) {
       if (!readIsCurrent()) continue;
       if (!stillShowsOriginal()) return;
@@ -451,7 +470,8 @@ export function useDesktopRenameActions({
           const { projectId, ...identity } = projectInstanceIdentity(project);
           const updated = await api.renameProject(projectId, name.trim(), identity);
           let confirmManagedMove = !saveRequest.isCurrent();
-          while (true) {
+          for (let attempt = 0; ; attempt++) {
+            checkProjectReadAttempt(attempt);
             const publication = await rename.publish(updated, confirmManagedMove);
             if (!publication) return;
             if (publication.targetMissing) {

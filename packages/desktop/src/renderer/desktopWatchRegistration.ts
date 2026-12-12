@@ -1,13 +1,26 @@
-import type { DesktopProjectSummary, DesktopWatchRegistration } from "@planweave-ai/runtime";
+import type {
+  DesktopProjectSummary,
+  DesktopWatchRegistration,
+  DesktopPackageFileChangeEvent
+} from "@planweave-ai/runtime";
 import { desktopWatchRegistrationSchema } from "@planweave-ai/runtime/browser";
 
-const registrations = new Map<string, DesktopWatchRegistration>();
+type PendingPackageWatch = {
+  isCurrent: () => boolean;
+  observe: (event: DesktopPackageFileChangeEvent) => void;
+};
+type Registration = {
+  reference: DesktopWatchRegistration;
+  phase: "pending" | "established" | "active" | "retired";
+  owner?: PendingPackageWatch;
+};
+const registrations = new Map<string, Registration>();
 const watchEventIdentitySchema = desktopWatchRegistrationSchema.strip();
 
 export function beginDesktopWatchRegistration(
   project: Pick<DesktopProjectSummary, "rootPath" | "workspaceRoot">,
   canvasId: string | null,
-  activateImmediately = true
+  owner?: PendingPackageWatch
 ) {
   const reference: DesktopWatchRegistration = {
     projectRoot: project.rootPath,
@@ -15,30 +28,36 @@ export function beginDesktopWatchRegistration(
     canvasId,
     registrationId: crypto.randomUUID()
   };
-  let retired = false;
-  const activate = () => {
-    if (!retired) registrations.set(reference.registrationId, reference);
-  };
-  if (activateImmediately) activate();
+  const state: Registration = { reference, phase: owner ? "pending" : "active", owner };
+  registrations.set(reference.registrationId, state);
   return {
     reference,
-    activate,
+    establish() {
+      if (state.phase !== "pending" || !owner?.isCurrent()) return false;
+      state.phase = "established";
+      return true;
+    },
+    activate() {
+      if (state.phase === "established" && owner?.isCurrent()) state.phase = "active";
+    },
+    isActive: () => state.phase === "active",
     retire() {
-      retired = true;
+      state.phase = "retired";
       registrations.delete(reference.registrationId);
     }
   };
 }
 
-/** Every consumer receives only events belonging to a live registration in this renderer. */
-export function isActiveDesktopWatchEvent(event: unknown): boolean {
+export function isActiveDesktopWatchEvent(event: unknown, listener?: unknown): boolean {
   const parsed = watchEventIdentitySchema.safeParse(event);
   if (!parsed.success) return false;
-  const reference = registrations.get(parsed.data.registrationId);
-  return Boolean(
-    reference &&
-      reference.projectRoot === parsed.data.projectRoot &&
-      reference.workspaceRoot === parsed.data.workspaceRoot &&
-      (reference.canvasId ?? null) === (parsed.data.canvasId ?? null)
+  const state = registrations.get(parsed.data.registrationId);
+  if (!state || state.owner?.isCurrent() === false) return false;
+  if (state.phase !== "active" && state.owner?.observe !== listener) return false;
+  const { reference } = state;
+  return (
+    reference.projectRoot === parsed.data.projectRoot &&
+    reference.workspaceRoot === parsed.data.workspaceRoot &&
+    (reference.canvasId ?? null) === (parsed.data.canvasId ?? null)
   );
 }

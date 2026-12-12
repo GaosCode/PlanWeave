@@ -1,6 +1,8 @@
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { useCallback, type MutableRefObject } from "react";
 
+import { checkProjectReadAttempt } from "./projectActiveCanvas";
+
 export const retryProjectCatalog = Symbol("retryProjectCatalog");
 
 export function useProjectCatalogReader(catalogPublication: MutableRefObject<number>) {
@@ -13,7 +15,8 @@ export function useProjectCatalogReader(catalogPublication: MutableRefObject<num
         isCatalogCurrent: () => boolean
       ) => T | typeof retryProjectCatalog | Promise<T | typeof retryProjectCatalog>
     ) => {
-      while (isOwnerCurrent()) {
+      for (let attempt = 0; isOwnerCurrent(); attempt++) {
+        checkProjectReadAttempt(attempt);
         const publication = catalogPublication.current;
         const projects = await api.listProjects();
         if (!isOwnerCurrent()) return;

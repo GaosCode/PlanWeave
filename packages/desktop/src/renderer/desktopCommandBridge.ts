@@ -17,7 +17,8 @@ function watchSubscription<
 >(
   subscribe: (listener: (event: Event) => void) => unknown,
   callback: (event: Event) => void,
-  merge: (previous: Event, next: Event) => Event
+  merge: (previous: Event, next: Event) => Event,
+  listener?: unknown
 ): () => void {
   let active = true;
   const pending = new Map<string, Event>();
@@ -25,15 +26,15 @@ function watchSubscription<
     for (const [registrationId, event] of pending) {
       if (!active || isDesktopHomeTransitionPending()) return;
       pending.delete(registrationId);
-      if (isActiveDesktopWatchEvent(event)) callback(event);
+      if (isActiveDesktopWatchEvent(event, listener)) callback(event);
     }
   };
   const unsubscribe: unknown = subscribe((event) => {
     if (!active) return;
     for (const [registrationId, queued] of pending) {
-      if (!isActiveDesktopWatchEvent(queued)) pending.delete(registrationId);
+      if (!isActiveDesktopWatchEvent(queued, listener)) pending.delete(registrationId);
     }
-    if (!isActiveDesktopWatchEvent(event)) return;
+    if (!isActiveDesktopWatchEvent(event, listener)) return;
     if (isDesktopHomeTransitionPending() || pending.size > 0) {
       const previous = pending.get(event.registrationId);
       pending.set(event.registrationId, previous ? merge(previous, event) : event);
@@ -98,7 +99,8 @@ export function desktopCommandBridge<T extends object>(
                 return watchSubscription<DesktopPackageFileChangeEvent>(
                   (listener) => Reflect.apply(value, api, [listener, ...args.slice(1)]),
                   (event) => Reflect.apply(callback, undefined, [event]),
-                  mergePackageChanges
+                  mergePackageChanges,
+                  callback
                 );
               return watchSubscription<DesktopRuntimeStateChangeEvent>(
                 (listener) => Reflect.apply(value, api, [listener, ...args.slice(1)]),

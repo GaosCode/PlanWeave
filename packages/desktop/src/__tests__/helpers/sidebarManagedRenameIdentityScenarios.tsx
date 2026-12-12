@@ -62,6 +62,69 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
   });
 
   it.each([
+    "active",
+    "snapshot"
+  ] as const)("stops a continuously moving %s recovery and resumes from a healthy refresh", async (stage) => {
+    let current = original;
+    let moves = 0;
+    let stable = false;
+    const move = () => {
+      const projectId = `move-${++moves}`;
+      const rootPath = `/tmp/sidebar-rename-test/projects/${projectId}`;
+      current = { ...original, projectId, name: projectId, rootPath, workspaceRoot: rootPath };
+    };
+    const api = createDesktopBridgeMock({
+      listProjects: vi.fn(async () => [thirdProject, current]),
+      renameProject: vi.fn(async () => {
+        current = receiptTarget;
+        return receiptTarget;
+      }),
+      getActiveTaskCanvasId: vi.fn(async () => {
+        if (current !== original && stage === "active" && !stable && moves < 12) move();
+        return current.activeCanvasId;
+      }),
+      getDesktopProjectSnapshot: vi.fn(async ({ projectRoot }) => {
+        if (current !== original && stage === "snapshot" && !stable && moves < 12) move();
+        return projectSnapshot({
+          graph: { ...graph, tasks: [{ ...graph.tasks[0], title: projectRoot }] }
+        });
+      }),
+      refreshPackageFileChanges: vi.fn(async () => successfulFileSync)
+    });
+    bridgeState.api = api;
+    render(
+      <RenameSidebar
+        onError={vi.fn()}
+        initialSelection={original}
+        initialPinnedProjectIds={[original.projectId]}
+        syncFiles
+      />
+    );
+    const output = screen.getByTestId("rename-project-state");
+    await waitFor(() => expect(output).toHaveTextContent(original.rootPath));
+    const name = await openRename("project");
+    await userEvent.clear(name);
+    await userEvent.type(name, `${receiptTarget.name}{Enter}`);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh projects to try again");
+    expect(moves).toBeGreaterThan(1);
+    expect(moves).toBeLessThan(12);
+    expect(api.watchPackageFiles).toHaveBeenCalledTimes(1);
+    stable = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
+    await waitFor(() => {
+      expect(output).toHaveTextContent(`"selected":"${current.projectId}"`);
+      expect(output).toHaveTextContent(`"task":"${current.rootPath}"`);
+      expect(output).toHaveTextContent(`"pinned":["${current.projectId}"]`);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    expect(vi.mocked(api.watchPackageFiles).mock.lastCall?.[0]).toMatchObject({
+      projectRoot: current.rootPath,
+      workspaceRoot: current.workspaceRoot,
+      canvasId: current.activeCanvasId
+    });
+  });
+
+  it.each([
     "catalog before receipt",
     "receipt before catalog",
     "retry after catalog error",
@@ -98,6 +161,12 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     "watch failure after explicitly opening the copy",
     "watch success after explicitly opening the copy",
     "initial snapshot failure after a move",
+    "initial snapshot failure with unchanged identity",
+    "final snapshot success during replacement",
+    "final snapshot failure during replacement",
+    "final snapshot failure with unchanged identity",
+    "final snapshot success while B opens then succeeds",
+    "final snapshot failure while B opens then fails",
     "a file sync pending during replacement",
     "a rejected sync after ENOENT",
     "a rejected sync after invalid manifest",
@@ -130,7 +199,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       order.endsWith("without an owner");
     const navigationPending = order.startsWith("a newer B navigation");
     const bFails = order.endsWith("then fails");
-    const rejectedSnapshot = order === "initial snapshot failure after a move";
+    const rejectedSnapshot = order.startsWith("initial snapshot failure");
     const snapshotPending =
       rejectedSnapshot ||
       navigationPending ||
@@ -149,6 +218,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     const watchError = "ENOENT: watchPackageFiles could not resolve project";
     const bAlreadyOpened = order.endsWith("after B opens");
     const rejectedSync = order.startsWith("a rejected sync");
+    const supplemental = order.startsWith("final snapshot");
     const syncPending = rejectedSync || order === "a file sync pending during replacement";
     const missingRoot = order.endsWith("after ENOENT");
     const syncNavigation = order.includes("while B opens") && !activeNavigation;
@@ -258,7 +328,14 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
           await releaseSnapshot.promise;
           if (rejectedSnapshot) throw new Error("ENOENT: initial snapshot");
         }
-        if (projectRoot === receiptTarget.rootPath && targetRegistration) finalRead = true;
+        if (projectRoot === receiptTarget.rootPath && targetRegistration) {
+          finalRead = true;
+          if (supplemental) {
+            pendingWatch.resolve(targetRegistration);
+            await releaseWatch.promise;
+            if (order.startsWith("final snapshot failure")) throw syncError;
+          }
+        }
         return projectSnapshot({
           graph: {
             ...graph,
@@ -309,7 +386,12 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       catalogWithCopy.push({ ...authenticTarget, rootPath: root, workspaceRoot: root });
     }
     const startsWithGenuineTarget =
-      snapshotPending || activeReadPending || nativeWatchPending || syncPending || completedRename;
+      snapshotPending ||
+      activeReadPending ||
+      nativeWatchPending ||
+      supplemental ||
+      syncPending ||
+      completedRename;
     catalog = startsWithGenuineTarget
       ? [thirdProject, secondProject, receiptTarget]
       : catalogWithCopy;
@@ -343,9 +425,15 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
         await pendingB.promise;
       }
-      catalog = catalogWithCopy;
+      if (!sameDirectory) catalog = catalogWithCopy;
       if (!navigationPending && !rejectedSnapshot) await userEvent.click(refresh);
       await act(async () => releaseSnapshot.resolve());
+      if (sameDirectory) {
+        expect(await screen.findByRole("alert")).toHaveTextContent("ENOENT: initial snapshot");
+        expect(api.watchPackageFiles).toHaveBeenCalledTimes(1);
+        expect(liveRegistrations.size).toBe(0);
+        return;
+      }
       if (navigationPending) {
         expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
           expect.objectContaining({ projectRoot: authenticTarget.rootPath }),
@@ -414,7 +502,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       await userEvent.click(refresh);
       await waitFor(() => expect(refresh).toBeEnabled());
     }
-    if (nativeWatchPending || syncPending) {
+    if (nativeWatchPending || supplemental || syncPending) {
       replacedWatch = await pendingWatch.promise;
       if (!sameDirectory)
         catalog = missingRoot ? [thirdProject, secondProject, authenticTarget] : catalogWithCopy;
@@ -530,6 +618,18 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       expect(output).toHaveTextContent(`"canvas":"${selected.activeCanvasId}"`);
       expect(output).toHaveTextContent(`"pinned":["${authenticTarget.projectId}"]`);
     });
+    if (selected === authenticTarget && !completedRename) {
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledWith(
+        authenticTarget.rootPath,
+        expect.objectContaining({ managedDirectoryIdentity: original.managedDirectoryIdentity })
+      );
+      if (order === "a file sync pending during replacement")
+        expect(
+          vi
+            .mocked(api.getDesktopProjectSnapshot)
+            .mock.calls.filter(([ref]) => ref.projectRoot === receiptTarget.rootPath)
+        ).toHaveLength(1);
+    }
     expect(screen.getByRole("button", { name: selected.name })).toHaveAttribute(
       "data-variant",
       "secondary"

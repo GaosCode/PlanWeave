@@ -49,26 +49,45 @@ export function resolveProjectCanvasId(
   return project.taskCanvases[0]?.canvasId ?? null;
 }
 
-export type CaptureRenameCatalog = () => (catalog: DesktopProjectSummary[]) => boolean;
+export type CaptureRenameCatalog = () => {
+  publish: (catalog: DesktopProjectSummary[]) => boolean;
+  isCurrent: () => boolean;
+};
+
+export function checkProjectReadAttempt(attempt: number) {
+  if (attempt >= 8)
+    throw new Error("The project changed repeatedly. Refresh projects to try again.");
+}
 
 export async function readProjectActiveCanvas(
   api: DesktopBridgeApi,
   project: DesktopProjectSummary,
-  captureRenameCatalog?: CaptureRenameCatalog
+  captureRenameCatalog?: CaptureRenameCatalog,
+  canFollow = () => true
 ) {
-  const publish = project.managedDirectoryIdentity && captureRenameCatalog?.();
-  const read = await api
-    .getActiveTaskCanvasId(project.rootPath, projectInstanceIdentity(project))
-    .then(
-      (activeCanvasId) => ({ activeCanvasId }),
-      (error: unknown) => ({ error })
-    );
-  if (!publish) {
-    if ("error" in read) throw read.error;
-    return { project: { ...project, activeCanvasId: read.activeCanvasId } };
+  const publication = project.managedDirectoryIdentity && captureRenameCatalog?.();
+  let current = project;
+  for (let attempt = 0; ; attempt++) {
+    checkProjectReadAttempt(attempt);
+    const read = await api
+      .getActiveTaskCanvasId(current.rootPath, projectInstanceIdentity(current))
+      .then(
+        (activeCanvasId) => ({ activeCanvasId }),
+        (error: unknown) => ({ error })
+      );
+    if (!publication) {
+      if ("error" in read) throw read.error;
+      return { project: { ...current, activeCanvasId: read.activeCanvasId } };
+    }
+    const catalog = await api.listProjects();
+    const owner = findManagedRenameProject(catalog, project, current);
+    if (owner && publication.isCurrent() && canFollow()) {
+      if (!sameProjectInstance(owner, current)) {
+        current = owner;
+        continue;
+      }
+      if ("error" in read) throw read.error;
+    }
+    return { project: owner, publish: () => publication.publish(catalog) };
   }
-  const catalog = await api.listProjects();
-  const owner = findManagedRenameProject(catalog, project, project);
-  if (owner && sameProjectInstance(owner, project) && "error" in read) throw read.error;
-  return { project: owner, publish: () => publish(catalog) };
 }

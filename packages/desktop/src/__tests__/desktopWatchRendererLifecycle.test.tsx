@@ -96,7 +96,11 @@ async function setup() {
     if (!ref) throw new Error("Expected an admitted watch registration.");
     return ref;
   };
-  const emit = (kind: "runtime" | "package", ref: DesktopWatchRegistration) => {
+  const emit = (
+    kind: "runtime" | "package",
+    ref: DesktopWatchRegistration,
+    backendKind: "polling" | "native" = "native"
+  ) => {
     if (kind === "runtime") {
       const event = {
         ...ref,
@@ -109,6 +113,7 @@ async function setup() {
       const event = {
         ...ref,
         paths: ["package/manifest.json"],
+        backendKind,
         triggeredAt: "2026-10-13T00:00:00Z"
       };
       for (const listener of packageListeners) listener(event);
@@ -132,6 +137,82 @@ async function setup() {
 }
 
 describe("renderer watch registration lifecycle", () => {
+  it.each([
+    "native",
+    "polling"
+  ] as const)("records a %s revision before the renamed graph can handle events", async (backendKind) => {
+    const h = await setup();
+    const moved = {
+      ...projectA,
+      projectId: "shared",
+      kind: "managed" as const,
+      sourceRoot: null,
+      rootPath: projectA.workspaceRoot,
+      managedDirectoryIdentity: { dev: 1, ino: 42, birthtimeMs: 299 }
+    };
+    vi.mocked(h.api.listProjects).mockResolvedValue([moved]);
+    const late = deferred<ReturnType<typeof projectSnapshot>>();
+    const read = vi.mocked(h.api.getDesktopProjectSnapshot);
+    read
+      .mockClear()
+      .mockResolvedValueOnce(projectSnapshot())
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue(projectSnapshot({ graph: { ...graph, projectTitle: "only revision" } }));
+    const loading = h.result.current.loadProject(moved, moved.activeCanvasId, undefined, {
+      afterProjectRename: true
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    const registration = h.registration("package");
+    h.setFileSyncResult.mockClear();
+    await act(async () => {
+      h.emit("package", registration, backendKind);
+      expect(h.setFileSyncResult).not.toHaveBeenCalled();
+      late.resolve(projectSnapshot({ graph: { ...graph, projectTitle: "stale" } }));
+      await loading;
+    });
+    expect(h.result.current.graph?.projectTitle).toBe("only revision");
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(h.registration("package")).toEqual(registration);
+    expect(h.api.unwatchPackageFiles).not.toHaveBeenCalledWith(registration);
+    expect(h.setFileSyncResult).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "success",
+    "failure"
+  ] as const)("retires only a pending subscription on late %s", async (outcome) => {
+    const h = await setup();
+    const pending = deferred<void>();
+    vi.mocked(h.api.watchPackageFiles).mockReturnValueOnce(pending.promise);
+    const loading = h.result.current.loadProject(projectA, "default");
+    await waitFor(() => expect(h.registration("package").canvasId).toBe("default"));
+    const retired = h.registration("package");
+    h.setFileSyncResult.mockClear();
+    await act(async () => h.emit("package", retired));
+    const pendingEvents = h.setFileSyncResult.mock.calls.length;
+    await h.switchHome("/home-b");
+    const active = h.registration("package");
+    const unwatch = vi.mocked(h.api.unwatchPackageFiles);
+    expect(unwatch).toHaveBeenCalledWith(retired);
+    unwatch.mockClear();
+    h.setError.mockClear();
+    await act(async () => {
+      if (outcome === "success") pending.resolve();
+      else pending.reject(new Error("retired watch failure"));
+      await loading;
+    });
+    if (outcome === "success") expect(unwatch).toHaveBeenCalledWith(retired);
+    expect(unwatch).not.toHaveBeenCalledWith(active);
+    expect(h.setError).not.toHaveBeenCalledWith("retired watch failure");
+    expect(pendingEvents).toBe(0);
+    expect(h.registration("package")).toEqual(active);
+    h.setFileSyncResult.mockClear();
+    await act(async () => h.emit("package", retired));
+    expect(h.setFileSyncResult).not.toHaveBeenCalled();
+    await act(async () => h.emit("package", active));
+    expect(h.setFileSyncResult).toHaveBeenCalledOnce();
+  });
+
   it.each([
     "runtime",
     "package"

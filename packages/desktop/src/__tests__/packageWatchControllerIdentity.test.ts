@@ -11,6 +11,8 @@ import {
   createWorkspace,
   emitNativeWatcherErrors,
   flushDebounce,
+  forcePollingBackend,
+  waitForPollAndDebounce,
   getWatchRuntimeTestDriver,
   getPackageWatchMocks,
   registerAndWatch,
@@ -28,6 +30,31 @@ describe("package file watcher: controller identity", () => {
 
   afterEach(async () => {
     await cleanupPackageWatchTestResources();
+  });
+
+  it("keeps the shared poller running only for the surviving page on reload", async () => {
+    forcePollingBackend();
+    const workspace = await createWorkspace();
+    const old = createWebContents(5);
+    const live = createWebContents(6);
+    await registerAndWatch(old, workspace);
+    await registerAndWatch(live, workspace);
+    const loaded = old.once.mock.calls.find(([name]) => name === "did-navigate");
+    expect(loaded).toBeDefined();
+    loaded?.[1]();
+    await writeFile(join(workspace.packageDir, "manifest.json"), "one polling edit\n", "utf8");
+    await waitForPollAndDebounce();
+    expect(old.send).not.toHaveBeenCalled();
+    expect(live.send).toHaveBeenCalledExactlyOnceWith(
+      packageFileChangedChannel,
+      expect.objectContaining({
+        registrationId: "test-6",
+        backendKind: "polling",
+        paths: ["package/manifest.json"]
+      })
+    );
+    await unwatch(live, workspace);
+    expect(getWatchRuntimeTestDriver().pendingTimerCount()).toBe(0);
   });
 
   it("does not let a closed controller publish or install its pending poller into a replacement", async () => {

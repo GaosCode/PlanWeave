@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import type {
   DesktopGraphViewModel,
+  DesktopPackageFileChangeEvent,
   DesktopProjectSnapshot,
   DesktopProjectSummary,
   ValidationIssue,
@@ -30,7 +32,11 @@ import {
   sameProjectInstance,
   projectInstanceIdentity
 } from "@planweave-ai/runtime/browser";
-import { captureManagedRenameDirectory } from "./projectRenameIdentity";
+import {
+  captureManagedRenameDirectory,
+  readRenameStage,
+  withManagedRelocation
+} from "./projectRenameIdentity";
 import type {
   ApplyDesktopProjectSnapshotOptions,
   CurrentDesktopCanvasRef,
@@ -175,7 +181,6 @@ export function useDesktopProjectLoader({
     });
   type PackageWatch = ReturnType<typeof beginDesktopWatchRegistration> & {
     isCurrent: () => boolean;
-    registered: boolean;
     fileRevision: number;
     promptRevision: number;
     promptNeedsConfirmation: boolean;
@@ -194,7 +199,7 @@ export function useDesktopProjectLoader({
   const [verifiedPromptWatch, setVerifiedPromptWatch] = useState<PackageWatch | null>(null);
   const confirmWatchedPrompt = useCallback(
     (watch: PackageWatch | null, markdown: string | null) => {
-      if (watch?.registered && watch === packageWatch.current && watch.isCurrent()) {
+      if (watch?.isActive() && watch === packageWatch.current && watch.isCurrent()) {
         watch.promptNeedsConfirmation = markdown === null;
         setVerifiedPromptWatch(markdown === null ? null : watch);
       }
@@ -227,25 +232,20 @@ export function useDesktopProjectLoader({
     autoSelectInitialProjectRef.current = autoSelectInitialProject;
   }
 
-  const loadProject = useCallback(
-    async function load(
-      project: DesktopProjectSummary,
-      requestedCanvasId?: string | null,
-      existingSelection?: DesktopSelectionReceipt & { finishLoading: () => void },
+  const loadInstance = useCallback<Parameters<typeof withManagedRelocation>[0]>(
+    async (
+      relocate,
+      project,
+      requestedCanvasId,
+      existingSelection,
       {
         afterProjectRename,
         isOwnerCurrent,
         throwOnErrors,
         reportError: publishError = setError,
         preparedSnapshot
-      }: {
-        afterProjectRename?: boolean;
-        isOwnerCurrent?: () => boolean;
-        throwOnErrors?: boolean;
-        reportError?: (message: string) => void;
-        preparedSnapshot?: DesktopProjectSnapshot;
       } = {}
-    ): Promise<void> {
+    ) => {
       if (isOwnerCurrent?.() === false) return;
       const api = bridge;
       const canvasId = resolveProjectCanvasId(project, requestedCanvasId);
@@ -327,34 +327,35 @@ export function useDesktopProjectLoader({
           canvasRef,
           () => isCurrent() && request.graph.isCurrent() && revision === fileRevision()
         );
+      const reportRelocationError = captureDesktopErrorPublisher(captureErrorClear, setError);
       const confirmRenameDirectory = captureManagedRenameDirectory(
         project,
-        () => api.listProjects(),
+        api,
         isCurrent,
         getPendingProjectOpen,
         captureProjectNavigation,
         captureRenameCatalog,
-        async (owner) => {
+        (owner) => {
           stopPackageWatch();
           if (!owner) return clearInvalidRenameSelection();
-          const next = beginProjectSelection(owner, owner.activeCanvasId, true);
-          await load(owner, owner.activeCanvasId, next, { afterProjectRename: true });
+          relocate(() => [
+            owner,
+            owner.activeCanvasId,
+            beginProjectSelection(owner, owner.activeCanvasId, true),
+            { afterProjectRename: true, reportError: reportRelocationError }
+          ]);
         }
       );
       const finishPromptRead = beginPromptRead(() => isCurrent() && request.writeScope().prompt);
       try {
         try {
-          let initial: DesktopProjectSnapshot;
-          try {
-            initial =
-              preparedSnapshot ??
-              (await api.getDesktopProjectSnapshot(canvasRef, projectInstanceIdentity(project)));
-          } catch (caught) {
-            if (verifyRenameDirectory && !(await confirmRenameDirectory())) return;
-            throw caught;
-          }
-          if (verifyRenameDirectory && !(await confirmRenameDirectory())) return;
-          if (!isCurrent()) return;
+          const initial =
+            preparedSnapshot ??
+            (await readRenameStage(
+              () => api.getDesktopProjectSnapshot(canvasRef, projectInstanceIdentity(project)),
+              verifyRenameDirectory ? confirmRenameDirectory : undefined
+            ));
+          if (!initial || !isCurrent()) return;
           const deferSnapshot = verifyRenameDirectory && initial.graph && canvasId !== null;
           if (!deferSnapshot && request.isCurrent())
             publishSnapshotDiagnostics = applySnapshot(initial);
@@ -363,9 +364,28 @@ export function useDesktopProjectLoader({
               await refreshDiagnostics(fileRevision());
             if (!isCurrent()) return;
             stopPackageWatch();
+            const observe = (event: DesktopPackageFileChangeEvent) => {
+              if (
+                packageWatch.current !== registration ||
+                event.registrationId !== registration.reference.registrationId ||
+                event.projectRoot !== project.rootPath ||
+                event.workspaceRoot !== project.workspaceRoot ||
+                event.canvasId !== canvasId ||
+                !registration.isCurrent()
+              )
+                return;
+              registration.fileRevision += 1;
+              if (event.paths.includes("policy/project-prompt.md")) {
+                registration.promptRevision += 1;
+                registration.promptNeedsConfirmation = true;
+                setVerifiedPromptWatch(null);
+              }
+            };
             const registration: PackageWatch = {
-              ...beginDesktopWatchRegistration(project, canvasId, !deferSnapshot),
-              registered: false,
+              ...beginDesktopWatchRegistration(project, canvasId, {
+                isCurrent: loadRequest.isSelectionCurrent,
+                observe
+              }),
               fileRevision: 0,
               promptRevision: 0,
               promptNeedsConfirmation: false,
@@ -375,29 +395,19 @@ export function useDesktopProjectLoader({
             packageWatch.current = registration;
             let nativeRegistered = false;
             try {
-              registration.stopObserving = api.onPackageFileChanged((event) => {
-                if (
-                  packageWatch.current !== registration ||
-                  event.registrationId !== registration.reference.registrationId ||
-                  !registration.isCurrent()
-                )
-                  return;
-                registration.fileRevision += 1;
-                if (event.paths.includes("policy/project-prompt.md")) {
-                  registration.promptRevision += 1;
-                  registration.promptNeedsConfirmation = true;
-                  setVerifiedPromptWatch(null);
-                }
-              });
+              registration.stopObserving = api.onPackageFileChanged(observe);
               await api.watchPackageFiles(registration.reference);
               nativeRegistered = true;
-              if (deferSnapshot && packageWatch.current !== registration)
+              if (packageWatch.current !== registration || !registration.establish()) {
                 await api.unwatchPackageFiles(registration.reference);
+                if (deferSnapshot) await confirmRenameDirectory();
+                return;
+              }
               if (deferSnapshot && !(await confirmRenameDirectory())) {
                 if (packageWatch.current === registration) stopPackageWatch();
                 return;
               }
-              registration.registered = !deferSnapshot;
+              if (!deferSnapshot) registration.activate();
             } catch (caught) {
               if (packageWatch.current === registration) {
                 if (nativeRegistered || deferSnapshot) stopPackageWatch();
@@ -410,26 +420,20 @@ export function useDesktopProjectLoader({
               if (deferSnapshot && !nativeRegistered && !(await confirmRenameDirectory())) return;
               throw caught;
             }
-            let latest: Awaited<ReturnType<typeof readWatchedProjectSnapshot>>;
-            do {
-              latest = await readWatchedProjectSnapshot(
-                api,
-                project,
-                canvasRef,
-                preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
-                fileRevision,
-                () => isCurrent() && request.isCurrent(),
-                (revision) => refreshPrompt(revision, registration),
-                deferSnapshot ? confirmRenameDirectory : undefined
-              );
-              if (!deferSnapshot || !latest) break;
-              if (!(await confirmRenameDirectory())) return;
-            } while (latest.revision !== fileRevision());
+            const latest = await readWatchedProjectSnapshot(
+              api,
+              project,
+              canvasRef,
+              preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
+              fileRevision,
+              () => isCurrent() && request.isCurrent(),
+              (revision) => refreshPrompt(revision, registration),
+              deferSnapshot ? confirmRenameDirectory : undefined
+            );
             if (!isCurrent()) return;
             if (latest && latest.revision === fileRevision() && request.isCurrent()) {
               if (request.graph.isCurrent()) requireDesktopSnapshotGraph(latest.snapshot);
               if (deferSnapshot) {
-                registration.registered = true;
                 registration.activate();
               }
               publishSnapshotDiagnostics = applySnapshot(latest.snapshot);
@@ -461,10 +465,10 @@ export function useDesktopProjectLoader({
         }
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
-        if (watch && !watch.registered && watch === packageWatch.current) stopPackageWatch();
+        if (watch && !watch.isActive() && watch === packageWatch.current) stopPackageWatch();
         if (
           renameLoadOwner.current?.selection === selection &&
-          (!selection.isCurrent() || canvasId === null || (watch?.registered && watch.isCurrent()))
+          (!selection.isCurrent() || canvasId === null || (watch?.isActive() && watch.isCurrent()))
         )
           renameLoadOwner.current = null;
         finishPromptRead();
@@ -492,6 +496,7 @@ export function useDesktopProjectLoader({
     ]
   );
 
+  const loadProject = useMemo(() => withManagedRelocation(loadInstance), [loadInstance]);
   const readProjectCatalog = useProjectCatalogReader(catalogPublication);
 
   useEffect(() => {
@@ -600,7 +605,7 @@ export function useDesktopProjectLoader({
         return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
       const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
-      const watch = packageWatch.current?.registered ? packageWatch.current : null;
+      const watch = packageWatch.current?.isActive() ? packageWatch.current : null;
       const request = beginSnapshotRequest(
         canvasRef,
         options,
@@ -808,7 +813,8 @@ export function useDesktopProjectLoader({
             read = await readProjectActiveCanvas(
               api,
               project,
-              recoveringRename ? captureRenameCatalog : undefined
+              recoveringRename ? captureRenameCatalog : undefined,
+              mayAdoptSelection
             );
           } catch (caught) {
             if (!isCatalogCurrent()) return retryProjectCatalog;
