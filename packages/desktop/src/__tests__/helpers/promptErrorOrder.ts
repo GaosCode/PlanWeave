@@ -1,3 +1,4 @@
+import { testPolicyOverlap } from "./promptPolicyOverlap";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { harness, save, textbox } from "./settingsPromptHarness";
@@ -6,6 +7,7 @@ import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
 
 export function testPromptErrorOrder() {
+  testPolicyOverlap();
   for (const [earlier, later] of [
     ["Project", "Policy"],
     ["Policy", "Project"],

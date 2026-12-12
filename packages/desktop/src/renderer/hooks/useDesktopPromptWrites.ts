@@ -17,6 +17,12 @@ function samePolicyOwner(left: DesktopSelection, right: DesktopSelection) {
   return relation === "same" || relation === "moved";
 }
 
+type PolicyWriteBatch = {
+  latest: { selection: DesktopSelection; writing: boolean };
+  active: number;
+  needsRead: boolean;
+};
+
 function isOwnerConflict(error: unknown) {
   return error instanceof DesktopCommandError && error.code === "project_prompt_owner_changed";
 }
@@ -47,7 +53,7 @@ export function useDesktopPromptWrites({
   setError: (message: string) => void;
 }) {
   const markdownWrite = useRef(0);
-  const policyWrites = useRef(new Set<{ selection: DesktopSelection }>());
+  const policyWrites = useRef(new Set<PolicyWriteBatch>());
   const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
     null
   );
@@ -60,40 +66,56 @@ export function useDesktopPromptWrites({
       const request = beginProjectRequest(canvas, "promptPolicy");
       if (!request.isSelectionCurrent()) return;
       const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
-      const write = captureProjectSelection();
+      const write = { selection: captureProjectSelection().selection, writing: true };
       const pending = policyWrites.current;
-      for (const previous of pending) {
-        if (samePolicyOwner(previous.selection, write.selection)) pending.delete(previous);
-      }
-      pending.add(write);
-      let confirmation: typeof request | undefined;
+      const batch = Array.from(pending).find((item) =>
+        samePolicyOwner(item.latest.selection, write.selection)
+      ) ?? {
+        latest: write,
+        active: 0,
+        needsRead: false
+      };
+      batch.latest = write;
+      batch.active++;
+      pending.add(batch);
       try {
-        await bridge.updateProjectPromptPolicy(
-          selectedProject.rootPath,
-          patch,
-          projectInstanceIdentity(selectedProject)
-        );
-        if (!pending.has(write)) return;
+        let committed = false;
+        try {
+          await bridge.updateProjectPromptPolicy(
+            selectedProject.rootPath,
+            patch,
+            projectInstanceIdentity(selectedProject)
+          );
+          committed = true;
+          batch.needsRead = true;
+        } catch (caught) {
+          if (batch.latest !== write) return;
+          if (request.isSelectionCurrent()) reportError(message(caught));
+        }
+        write.writing = false;
+        if (!batch.needsRead || batch.latest.writing) return;
         const { selection } = captureProjectSelection();
         const owner = selection.project;
         if (!owner || !samePolicyOwner(write.selection, selection)) return;
-        confirmation = beginProjectRequest(
+        const confirmation = beginProjectRequest(
           { projectRoot: owner.rootPath, canvasId: selection.canvasId },
           "promptPolicy"
         );
-        const policy = await bridge.readProjectPromptPolicy(
-          owner.rootPath,
-          projectInstanceIdentity(owner)
-        );
-        if (confirmation.isCurrent()) setProjectPromptPolicy(policy);
-      } catch (caught) {
-        if (
-          pending.has(write) &&
-          (confirmation ? confirmation.isCurrent() : request.isSelectionCurrent())
-        )
-          reportError(message(caught));
+        try {
+          const policy = await bridge.readProjectPromptPolicy(
+            owner.rootPath,
+            projectInstanceIdentity(owner)
+          );
+          if (confirmation.isCurrent()) {
+            batch.needsRead = false;
+            setProjectPromptPolicy(policy);
+          }
+        } catch (caught) {
+          if (committed && batch.latest === write && confirmation.isCurrent())
+            reportError(message(caught));
+        }
       } finally {
-        pending.delete(write);
+        if (--batch.active === 0) pending.delete(batch);
       }
     },
     [
