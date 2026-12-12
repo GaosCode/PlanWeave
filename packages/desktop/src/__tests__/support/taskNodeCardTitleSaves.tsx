@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEdgesState } from "@xyflow/react";
 import userEvent from "@testing-library/user-event";
@@ -316,7 +317,11 @@ describe("TaskNodeCard title saves", () => {
 
     expect(updateTaskTitle).toHaveBeenNthCalledWith(
       1,
-      { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+      {
+        projectRoot: project.rootPath,
+        canvasId: project.activeCanvasId,
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       "T-001",
       "B",
       { baseTitle: "A" }
@@ -330,7 +335,11 @@ describe("TaskNodeCard title saves", () => {
 
     expect(updateTaskTitle).toHaveBeenNthCalledWith(
       2,
-      { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+      {
+        projectRoot: project.rootPath,
+        canvasId: project.activeCanvasId,
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       "T-001",
       "A",
       { baseTitle: "A" }

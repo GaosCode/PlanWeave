@@ -18,6 +18,7 @@ import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironmen
 import { deferred } from "./helpers/desktopProjectFixtures";
 import {
   controllerApi,
+  taskProjectOwner,
   useControlledNavigationHarness
 } from "./helpers/taskWorkspaceControllerHarness";
 import { navigation, runnerModel } from "./helpers/taskWorkspaceControllerModelFixture";
@@ -30,7 +31,8 @@ const getCurrentAgentPromptTurn = vi.hoisted(() =>
   vi.fn<DesktopBridgeApi["getCurrentAgentPromptTurn"]>()
 );
 vi.mock("../renderer/ProjectWorkspaceProvider", () => ({ useProjectWorkspace }));
-vi.mock("../renderer/bridge", () => ({
+vi.mock("../renderer/bridge", async (original) => ({
+  ...(await original<typeof import("../renderer/bridge")>()),
   bridge: {
     sendAgentPrompt,
     cancelAgentPromptTurn,
@@ -141,8 +143,9 @@ function Harness({
     );
   }, [recordId, canvas]);
   const controller = useControlledNavigationHarness(api, currentNavigation);
+  const selectedProject = useMemo(() => taskProjectOwner("/projects/demo", scope), [scope]);
   useProjectWorkspace.mockReturnValue({
-    shell: { t: createTranslator("en"), selectedProject: { projectId: scope } },
+    shell: { t: createTranslator("en"), selectedProject },
     taskWorkspace: controller
   });
   return (
@@ -273,6 +276,7 @@ describe("cached Task Workspace composer through the production controller and r
     edit("A sent");
     send();
     expect(sendAgentPrompt).toHaveBeenCalledOnce();
+    expect(sendAgentPrompt.mock.calls[0][1]).toEqual(taskProjectOwner());
     await choose(b);
     edit("B must survive");
     await act(async () => pending.resolve(terminal(sendAgentPrompt.mock.calls[0][0])));
@@ -356,6 +360,7 @@ describe("cached Task Workspace composer through the production controller and r
     send();
     fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
     expect(cancelAgentPromptTurn).toHaveBeenCalledOnce();
+    expect(cancelAgentPromptTurn.mock.calls[0][1]).toEqual(taskProjectOwner());
     await choose(b);
     edit("B retained");
     await act(async () => cancel.reject(new Error("A late cancel")));
