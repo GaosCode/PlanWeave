@@ -219,3 +219,151 @@ it("does not publish a retired B derived-refresh rejection into active A", async
   expect(setError).not.toHaveBeenCalled();
   expect(hook.result.current.fileSyncResult).toBeNull();
 });
+
+it.each([
+  "restored",
+  "home"
+])("isolates diagnostics and pending synchronization after a %s workspace change", async (change) => {
+  const first = deferred<DesktopPackageFileSyncResult>();
+  const refresh = vi
+    .fn()
+    .mockResolvedValueOnce(syncResult({ diagnostics: [{ code: "notice", message: "original" }] }))
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(syncResult({ dirtyPromptRefs: ["new"] }));
+  let listener: ((event: DesktopPackageFileChangeEvent) => void) | undefined;
+  const mock = createDesktopBridgeMock({
+    refreshPackageFileChanges: refresh,
+    onPackageFileChanged: (callback) => {
+      listener = callback;
+      return () => {
+        listener = undefined;
+      };
+    }
+  });
+  vi.stubGlobal("planweave", mock);
+  vi.resetModules();
+  const { useFileSyncController } = await import("../renderer/controllers/AutoRunController");
+  const { beginDesktopWatchRegistration } = await import("../renderer/desktopWatchRegistration");
+  const lease = beginDesktopWatchRegistration(project, "A");
+  watchLeases.push(lease);
+  const setError = vi.fn();
+  const refreshDerived = vi.fn().mockResolvedValue(undefined);
+  const hook = renderHook(
+    ({ replaced }) =>
+      useFileSyncController({
+        projectDiagnostics: [],
+        selectedCanvasId: "A",
+        planweaveHome: replaced && change === "home" ? "home-b" : "home-a",
+        selectedProject: {
+          ...project,
+          workspaceDirectoryIdentity: {
+            dev: 1,
+            ino: replaced && change === "restored" ? 2 : 1,
+            birthtimeMs: 1
+          }
+        },
+        refreshProjectDerivedState: refreshDerived,
+        reloadCurrentCanvas: vi.fn(),
+        setError,
+        t: createTranslator("en")
+      }),
+    { initialProps: { replaced: false } }
+  );
+  await act(async () => {
+    listener?.({
+      ...lease.reference,
+      paths: ["package/manifest.json"],
+      triggeredAt: "2026-01-10T00:00:00Z"
+    });
+  });
+  expect(hook.result.current.lastFileChange).toBeTruthy();
+  expect(hook.result.current.fileSyncDiagnostics).toEqual(["original"]);
+  let earlier!: Promise<void>;
+  act(() => {
+    earlier = hook.result.current.refreshPackageFiles();
+  });
+  lease.retire();
+  hook.rerender({ replaced: true });
+  expect(hook.result.current.fileSyncDiagnostics).toEqual([]);
+  expect(hook.result.current.fileSyncResult).toBeNull();
+  expect(hook.result.current.lastFileChange).toBeNull();
+  let current!: Promise<void>;
+  act(() => {
+    current = hook.result.current.refreshPackageFiles();
+  });
+  expect(refresh).toHaveBeenCalledTimes(3);
+  await act(async () => {
+    await current;
+  });
+  expect(hook.result.current.fileSyncResult?.dirtyPromptRefs).toEqual(["new"]);
+  await act(async () => {
+    first.resolve(syncResult({ ok: false, diagnostics: [{ code: "old", message: "retired" }] }));
+    await earlier;
+  });
+  expect(setError).not.toHaveBeenCalled();
+  expect(refreshDerived).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.fileSyncResult?.dirtyPromptRefs).toEqual(["new"]);
+});
+
+it.each([
+  "success",
+  "rejection"
+])("discards a retired registration's %s while the same instance stays selected", async (outcome) => {
+  const gate = deferred<void>();
+  let listener: ((event: DesktopPackageFileChangeEvent) => void) | undefined;
+  const mock = createDesktopBridgeMock({
+    refreshPackageFileChanges: vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await gate.promise;
+        if (outcome === "rejection") throw new Error("old registration");
+        return syncResult({
+          ok: false,
+          diagnostics: [{ code: "retired", message: "old registration" }]
+        });
+      })
+      .mockResolvedValueOnce(syncResult({ dirtyPromptRefs: ["active"] })),
+    onPackageFileChanged: (callback) => {
+      listener = callback;
+      return () => {
+        listener = undefined;
+      };
+    }
+  });
+  vi.stubGlobal("planweave", mock);
+  vi.resetModules();
+  const { useFileSyncController } = await import("../renderer/controllers/AutoRunController");
+  const { beginDesktopWatchRegistration } = await import("../renderer/desktopWatchRegistration");
+  const old = beginDesktopWatchRegistration(project, "A");
+  const setError = vi.fn();
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  const hook = renderHook(() =>
+    useFileSyncController({
+      projectDiagnostics: [],
+      selectedProject: project,
+      selectedCanvasId: "A",
+      refreshProjectDerivedState: refresh,
+      reloadCurrentCanvas: vi.fn(),
+      setError,
+      t: createTranslator("en")
+    })
+  );
+  const notify = (lease: typeof old) =>
+    listener?.({
+      ...lease.reference,
+      paths: ["package/manifest.json"],
+      triggeredAt: "2026-01-10T00:00:00Z"
+    });
+  act(() => notify(old));
+  expect(mock.refreshPackageFileChanges).toHaveBeenCalledTimes(1);
+  old.retire();
+  const live = beginDesktopWatchRegistration(project, "A");
+  watchLeases.push(live);
+  await act(async () => {
+    notify(live);
+    gate.resolve();
+  });
+  expect(setError).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.fileSyncResult?.dirtyPromptRefs).toEqual(["active"]);
+});

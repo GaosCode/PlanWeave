@@ -10,7 +10,13 @@ import { createTranslator } from "../../renderer/i18n";
 
 export async function harness(
   globalBody = "global-base",
-  onCommit?: (selection: DesktopProjectSummary | null) => void
+  onCommit?: (
+    selection: DesktopProjectSummary | null,
+    session: ReturnType<
+      typeof import("../../renderer/hooks/useDesktopProjectSession").useDesktopProjectSession
+    >,
+    error: string | null
+  ) => void
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -133,7 +139,10 @@ export async function harness(
   const view = render(<App home="home-a" />, {
     wrapper: ({ children }) =>
       onCommit ? (
-        <Profiler id="settings" onRender={() => onCommit(current.selectedProject)}>
+        <Profiler
+          id="settings"
+          onRender={() => onCommit(current.selectedProject, current, currentError)}
+        >
           {children}
         </Profiler>
       ) : (
@@ -167,6 +176,9 @@ export async function harness(
           paths: [path],
           triggeredAt: new Date().toISOString()
         });
+    },
+    get openLocalProject() {
+      return actions.openLocalProject;
     },
     async openFromCatalog(id: string, canvasId?: string) {
       const entry = current.projects.find((item) => item.projectId === id);

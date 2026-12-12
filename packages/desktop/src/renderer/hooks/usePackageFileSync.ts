@@ -10,7 +10,7 @@ import {
   isDesktopHomeTransitionPending,
   onDesktopHomeTransitionSettled
 } from "../desktopHomeTransition";
-import { isActiveDesktopWatchEvent } from "../desktopWatchRegistration";
+import { isActiveDesktopWatchEvent, desktopWatchScopeKey } from "../desktopWatchRegistration";
 
 import type { ApplyDesktopProjectSnapshotOptions } from "./useDesktopProjectSnapshot";
 
@@ -144,13 +144,7 @@ function isEventForTarget(event: DesktopPackageFileChangeEvent, target: RefreshT
 }
 
 function isSameRefreshTarget(left: RefreshTarget | null, right: RefreshTarget): boolean {
-  return Boolean(
-    left &&
-      left.generation === right.generation &&
-      left.project.rootPath === right.project.rootPath &&
-      left.project.workspaceRoot === right.project.workspaceRoot &&
-      left.canvasId === right.canvasId
-  );
+  return left?.generation === right.generation;
 }
 
 function resolvePendingWaiters(pending: PendingPackageFileRefresh | null): void {
@@ -194,15 +188,7 @@ export function usePackageFileSync({
   const latestTargetRef = useRef<RefreshTarget | null>(null);
   const onFileSyncCompleteRef = useRef(onFileSyncComplete);
   onFileSyncCompleteRef.current = onFileSyncComplete;
-  const targetKey =
-    selectedProject && selectedCanvasId !== null
-      ? JSON.stringify([
-          planweaveHome,
-          selectedProject.rootPath,
-          selectedProject.workspaceRoot,
-          selectedCanvasId
-        ])
-      : null;
+  const targetKey = desktopWatchScopeKey(planweaveHome, selectedProject, selectedCanvasId);
   if (targetKeyRef.current !== targetKey) {
     targetKeyRef.current = targetKey;
     refreshGenerationRef.current += 1;
@@ -229,14 +215,7 @@ export function usePackageFileSync({
       : null;
 
   const isCurrentRefreshTarget = useCallback((target: RefreshTarget): boolean => {
-    const latestTarget = latestTargetRef.current;
-    return Boolean(
-      latestTarget &&
-        latestTarget.generation === target.generation &&
-        latestTarget.project.rootPath === target.project.rootPath &&
-        latestTarget.project.workspaceRoot === target.project.workspaceRoot &&
-        latestTarget.canvasId === target.canvasId
-    );
+    return isSameRefreshTarget(latestTargetRef.current, target);
   }, []);
 
   const activeWatcherChangedPathsForTarget = useCallback(
@@ -278,7 +257,10 @@ export function usePackageFileSync({
 
   const runPackageFileRefresh = useCallback(
     async (pending: PendingPackageFileRefresh) => {
-      if (!bridge || !isCurrentRefreshTarget(pending.target)) {
+      const isCurrent = () =>
+        isCurrentRefreshTarget(pending.target) &&
+        (!pending.event || isActiveDesktopWatchEvent(pending.event));
+      if (!bridge || !isCurrent()) {
         return;
       }
       const {
@@ -297,17 +279,12 @@ export function usePackageFileSync({
         const result = options
           ? await bridge.refreshPackageFileChanges(ref, options)
           : await bridge.refreshPackageFileChanges(ref);
-        if (!isCurrentRefreshTarget(pending.target)) {
+        if (!isCurrent()) {
           return;
         }
         const uiResult = syncResultWithWatcherMetadata(result, pending.event, changedPaths.length);
-        const isCurrent = () => isCurrentRefreshTarget(pending.target);
         const publishPromptRefresh = () => {
-          if (
-            isCurrent() &&
-            (!pending.event || isActiveDesktopWatchEvent(pending.event)) &&
-            !isDesktopHomeTransitionPending()
-          ) {
+          if (isCurrent() && !isDesktopHomeTransitionPending()) {
             onFileSyncCompleteRef.current?.(
               uiResult,
               () => isCurrent() && !isDesktopHomeTransitionPending()
@@ -330,7 +307,7 @@ export function usePackageFileSync({
           try {
             await refreshProjectDerivedState({ requireGraph: true });
           } catch (caught) {
-            if (isCurrentRefreshTarget(pending.target)) {
+            if (isCurrent()) {
               setError([message, errorMessage(caught)].filter(Boolean).join("\n"));
             }
           }
@@ -342,7 +319,7 @@ export function usePackageFileSync({
           await refreshProjectDerivedState({ requireGraph: true });
         }
       } catch (caught) {
-        if (isCurrentRefreshTarget(pending.target)) {
+        if (isCurrent()) {
           setError(errorMessage(caught));
         }
       }

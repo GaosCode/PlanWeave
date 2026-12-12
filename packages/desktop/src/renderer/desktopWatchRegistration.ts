@@ -3,7 +3,18 @@ import type {
   DesktopWatchRegistration,
   DesktopPackageFileChangeEvent
 } from "@planweave-ai/runtime";
-import { desktopWatchRegistrationSchema } from "@planweave-ai/runtime/browser";
+import {
+  desktopWatchRegistrationSchema,
+  projectInstanceIdentity
+} from "@planweave-ai/runtime/browser";
+
+export function desktopWatchScopeKey(
+  home: string | undefined,
+  project: DesktopProjectSummary | null,
+  canvasId: string | null
+) {
+  return JSON.stringify([home, project && projectInstanceIdentity(project), canvasId]);
+}
 
 type PendingPackageWatch = {
   isCurrent: () => boolean;

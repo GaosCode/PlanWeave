@@ -1,3 +1,4 @@
+import { testDesktopSessionInterleavings } from "./desktopSessionInterleavings";
 import { testPromptDraftScenarios } from "./settingsPromptDraftScenarios";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
@@ -124,6 +125,7 @@ async function staleCatalog() {
 
 export function testWorkspaceReplacement() {
   testPromptDraftScenarios();
+  testDesktopSessionInterleavings();
   it.each([
     "name",
     "canvas"

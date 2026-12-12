@@ -9,6 +9,7 @@ import type {
   DesktopProjectSummary,
   ValidationIssue
 } from "@planweave-ai/runtime";
+import { desktopWatchScopeKey } from "../desktopWatchRegistration";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { FloatingControlPosition } from "../types";
@@ -202,8 +203,16 @@ export function useFileSyncController({
   setError: (message: string | null) => void;
   t: ReturnType<typeof createTranslator>;
 }): FileSyncController {
-  const [lastFileChange, setLastFileChange] = useState<DesktopPackageFileChangeEvent | null>(null);
-  const scopeKey = JSON.stringify([selectedProject?.rootPath ?? null, selectedCanvasId]);
+  const scopeKey = desktopWatchScopeKey(planweaveHome, selectedProject, selectedCanvasId);
+  const [lastChange, setLastChange] = useState<{
+    scopeKey: string;
+    event: DesktopPackageFileChangeEvent | null;
+  } | null>(null);
+  const setLastFileChange = useCallback(
+    (event: DesktopPackageFileChangeEvent | null) => setLastChange({ scopeKey, event }),
+    [scopeKey]
+  );
+  const lastFileChange = lastChange?.scopeKey === scopeKey ? lastChange.event : null;
   const [diagnosticsSnapshot, setDiagnosticsSnapshot] = useState<{
     scopeKey: string;
     diagnostics: string[];

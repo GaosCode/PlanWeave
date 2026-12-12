@@ -313,3 +313,38 @@ describe("desktop runtime subscriptions hook", () => {
     expect(result.current.graph?.graphVersion).toBe("pgv-runtime-state-after-reload");
   });
 });
+
+it("rebinds the runtime watcher when a restored workspace replaces the same path in one commit", async () => {
+  const bridge = createDesktopBridgeMock({
+    listProjects: vi.fn().mockResolvedValue([]),
+    getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot())
+  });
+  vi.stubGlobal("planweave", bridge);
+  vi.resetModules();
+  const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
+  const options = {
+    planweaveHome: "/home",
+    setError: vi.fn(),
+    updateSettings: vi.fn(),
+    t: createTranslator("en")
+  };
+  const hook = renderHook(() => useDesktopProject(options));
+  await waitFor(() => expect(hook.result.current.projectLoading).toBe(false));
+  const load = (ino: number) =>
+    act(async () => {
+      await hook.result.current.loadProject({
+        ...project,
+        workspaceDirectoryIdentity: { dev: 1, ino, birthtimeMs: 1 }
+      });
+    });
+  await load(1);
+  const initial = runtimeWatchRegistration(bridge);
+  await load(2);
+  expect(bridge.unwatchRuntimeState).toHaveBeenCalledExactlyOnceWith(initial);
+  const restored = runtimeWatchRegistration(bridge);
+  expect(restored.registrationId).not.toBe(initial.registrationId);
+  await load(2);
+  expect(bridge.watchRuntimeState).toHaveBeenCalledTimes(2);
+  hook.unmount();
+  expect(bridge.unwatchRuntimeState).toHaveBeenLastCalledWith(restored);
+});

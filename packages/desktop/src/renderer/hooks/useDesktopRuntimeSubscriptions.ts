@@ -6,7 +6,7 @@ import type {
 } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
 import { isDesktopHomeTransitionPending } from "../desktopHomeTransition";
-import { beginDesktopWatchRegistration } from "../desktopWatchRegistration";
+import { beginDesktopWatchRegistration, desktopWatchScopeKey } from "../desktopWatchRegistration";
 import {
   captureDesktopErrorPublisher,
   type CaptureDesktopErrorClear
@@ -63,6 +63,7 @@ export function useDesktopRuntimeSubscriptions({
   const externalRefreshInFlightRef = useRef<DesktopSelectionReceipt | null>(null);
   const selectedProjectRoot = selectedProject?.rootPath;
   const selectedWorkspaceRoot = selectedProject?.workspaceRoot;
+  const watchScope = desktopWatchScopeKey(planweaveHome, selectedProject, selectedCanvasId);
   const graphAvailable = graph !== null;
 
   const runExternalRuntimeRefresh = useCallback(() => {
@@ -131,7 +132,7 @@ export function useDesktopRuntimeSubscriptions({
     captureProjectSelection,
     currentCanvasRef,
     graphAvailable,
-    planweaveHome,
+    watchScope,
     selectedCanvasId,
     selectedProjectRoot,
     selectedWorkspaceRoot,
