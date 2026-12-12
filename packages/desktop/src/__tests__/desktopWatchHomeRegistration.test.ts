@@ -141,6 +141,80 @@ async function setup(kind: "package" | "runtime") {
 }
 
 describe.each(["package", "runtime"] as const)("%s watcher Home registration", (kind) => {
+  it("retires both prior documents after two reloads and keeps another window subscribed", async () => {
+    const fixture = await setup(kind);
+    const sender = createSender();
+    const other = createSender(2);
+    await fixture.watch(sender, fixture.ref(fixture.a.workspaceRoot, "first-document"));
+    await fixture.watch(other, fixture.ref(fixture.a.workspaceRoot, "other-window"));
+    sender.emit("did-navigate-in-page", {}, "file:///index.html#graph", true);
+    sender.emit("did-frame-navigate", {}, "file:///embedded.html", 200, "OK", false);
+    sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    await fixture.change(fixture.a);
+    expect(sender.send.mock.calls.map(([, event]) => event.registrationId)).toEqual([
+      "first-document"
+    ]);
+    sender.send.mockClear();
+    other.send.mockClear();
+
+    sender.emit("did-navigate", {}, "file:///index.html", 200, "OK");
+    await fixture.watch(sender, fixture.ref(fixture.a.workspaceRoot, "second-document"));
+    sender.emit("did-navigate", {}, "file:///index.html", 200, "OK");
+    await fixture.watch(sender, fixture.ref(fixture.a.workspaceRoot, "current-document"));
+    await fixture.change(fixture.a);
+
+    expect(sender.send.mock.calls.map(([, event]) => event.registrationId)).toEqual([
+      "current-document"
+    ]);
+    expect(other.send.mock.calls.map(([, event]) => event.registrationId)).toEqual([
+      "other-window"
+    ]);
+    sender.send.mockClear();
+    other.send.mockClear();
+    sender.emit("destroyed");
+    await fixture.change(fixture.a);
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(other.send.mock.calls.map(([, event]) => event.registrationId)).toEqual([
+      "other-window"
+    ]);
+  });
+
+  it.each([
+    ["complete", "old-registration"],
+    ["fail", "old-registration"],
+    ["complete", "current"],
+    ["fail", "current"]
+  ] as const)("keeps the reloaded document listening when a retired start settles (%s, %s)", async (outcome, oldId) => {
+    const fixture = await setup(kind);
+    const sender = createSender();
+    const entered = deferred();
+    const delayed = deferred();
+    const oldRef = fixture.ref(fixture.a.workspaceRoot, oldId);
+    state.gate = { path: fixture.projectRoot, entered: entered.resolve, wait: delayed.promise };
+    const oldStart = Promise.allSettled([fixture.watch(sender, oldRef)]);
+    await entered.promise;
+    sender.emit("did-navigate", {}, "file:///index.html", 200, "OK");
+    let currentReady = false;
+    const currentStart = Promise.allSettled([
+      Promise.resolve(fixture.watch(sender, fixture.ref(fixture.a.workspaceRoot, "current"))).then(
+        () => {
+          currentReady = true;
+        }
+      )
+    ]);
+    try {
+      await vi.waitFor(() => expect(currentReady).toBe(true), { timeout: 2000 });
+    } finally {
+      if (outcome === "complete") delayed.resolve();
+      else delayed.reject(new Error("retired document could not finish registration"));
+      await oldStart;
+      await currentStart;
+    }
+    if (oldId !== "current") await fixture.stop({ sender }, oldRef);
+    await fixture.change(fixture.a);
+    expect(sender.send.mock.calls.map(([, event]) => event.registrationId)).toEqual(["current"]);
+  });
+
   it.each([
     "complete",
     "fail"

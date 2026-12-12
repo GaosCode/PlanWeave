@@ -8,25 +8,21 @@ import type {
   DesktopPackageFileChangeEvent
 } from "@planweave-ai/runtime";
 import type { WebContents } from "electron";
-import { desktopWatchBackendKey, desktopWatchSubscriberKey } from "./desktopWatchRegistration.js";
+import {
+  createDesktopWatchSubscriber,
+  desktopWatchBackendKey,
+  desktopWatchSubscriberKey,
+  type DesktopWatchSubscriber
+} from "./desktopWatchRegistration.js";
 import { desktopBridgeInvokeChannels, packageFileChangedChannel } from "../shared/ipcChannels.js";
 import type { PackageWatchBackendHandle } from "./packageWatchBackend.js";
 import { startNativePackageWatchBackend } from "./packageWatchNativeBackend.js";
 import { startPollingPackageWatchBackend } from "./packageWatchPollingBackend.js";
 import { systemWatchScheduler, type WatchScheduler, type WatchTimer } from "./watchRuntime.js";
 
-type PackageWatchPendingSubscriber = {
-  registration: DesktopWatchRegistration;
-  webContents: WebContents;
-};
-
-type PackageWatchSubscriber = PackageWatchPendingSubscriber & {
-  onDestroyed: () => void;
-};
-
 type PackageWatch = {
   backend: PackageWatchBackendHandle;
-  subscribers: Map<string, PackageWatchSubscriber>;
+  subscribers: Map<string, DesktopWatchSubscriber>;
   changedPaths: Set<string>;
   timer: WatchTimer | null;
   scheduledTasks: Set<WatchTimer>;
@@ -39,10 +35,7 @@ type PackageWatchHandlerOptions = {
 
 const packageWatches = new Map<string, PackageWatch>();
 const pendingPackageWatchStarts = new Map<string, Promise<PackageWatch>>();
-const pendingPackageWatchSubscribers = new Map<
-  string,
-  Map<string, PackageWatchPendingSubscriber>
->();
+const pendingPackageWatchSubscribers = new Map<string, Map<string, DesktopWatchSubscriber>>();
 const packageWatchDebounceMs = 150;
 
 async function startPackageWatchBackend(
@@ -63,10 +56,14 @@ function addPendingPackageWatchSubscriber(
   subscriberKey: string,
   registration: DesktopWatchRegistration,
   webContents: WebContents
-): PackageWatchPendingSubscriber {
+): DesktopWatchSubscriber {
   const subscribers =
-    pendingPackageWatchSubscribers.get(key) ?? new Map<string, PackageWatchPendingSubscriber>();
-  const subscriber = subscribers.get(subscriberKey) ?? { registration, webContents };
+    pendingPackageWatchSubscribers.get(key) ?? new Map<string, DesktopWatchSubscriber>();
+  const subscriber =
+    subscribers.get(subscriberKey) ??
+    createDesktopWatchSubscriber(registration, webContents, () =>
+      stopPackageWatch(registration, webContents)
+    );
   subscribers.set(subscriberKey, subscriber);
   pendingPackageWatchSubscribers.set(key, subscribers);
   return subscriber;
@@ -75,10 +72,13 @@ function addPendingPackageWatchSubscriber(
 function removePendingPackageWatchSubscriber(
   key: string,
   subscriberKey: string,
-  subscriber?: PackageWatchPendingSubscriber
+  subscriber?: DesktopWatchSubscriber
 ): void {
   const subscribers = pendingPackageWatchSubscribers.get(key);
   if (!subscribers || (subscriber && subscribers.get(subscriberKey) !== subscriber)) return;
+  const pending = subscribers.get(subscriberKey);
+  if (pending && packageWatches.get(key)?.subscribers.get(subscriberKey) !== pending)
+    pending.detach();
   subscribers.delete(subscriberKey);
   if (subscribers.size === 0) {
     pendingPackageWatchSubscribers.delete(key);
@@ -96,7 +96,7 @@ function closePackageWatch(activeWatch: PackageWatch): void {
   }
   activeWatch.closed = true;
   for (const subscriber of activeWatch.subscribers.values()) {
-    subscriber.webContents.removeListener("destroyed", subscriber.onDestroyed);
+    subscriber.detach();
   }
   activeWatch.subscribers.clear();
   activeWatch.backend.close();
@@ -279,6 +279,7 @@ async function startPackageWatch(
 ): Promise<void> {
   const key = desktopWatchBackendKey(registration);
   const subscriberKey = desktopWatchSubscriberKey(webContents.id, registration.registrationId);
+  if (packageWatches.get(key)?.subscribers.has(subscriberKey)) return;
   const pendingSubscriber = addPendingPackageWatchSubscriber(
     key,
     subscriberKey,
@@ -304,11 +305,7 @@ async function startPackageWatch(
     }
     return;
   }
-  if (!activeWatch.subscribers.has(subscriberKey)) {
-    const onDestroyed = () => stopPackageWatch(registration, webContents);
-    activeWatch.subscribers.set(subscriberKey, { ...pendingSubscriber, onDestroyed });
-    webContents.once("destroyed", onDestroyed);
-  }
+  activeWatch.subscribers.set(subscriberKey, pendingSubscriber);
   removePendingPackageWatchSubscriber(key, subscriberKey, pendingSubscriber);
 }
 
@@ -321,7 +318,7 @@ function stopPackageWatch(registration: DesktopWatchRegistration, webContents: W
   const subscriber = activeWatch.subscribers.get(subscriberKey);
   if (subscriber) {
     activeWatch.subscribers.delete(subscriberKey);
-    subscriber.webContents.removeListener("destroyed", subscriber.onDestroyed);
+    subscriber.detach();
   }
   if (activeWatch.subscribers.size > 0 || hasPendingPackageWatchSubscribers(key)) return;
   closePackageWatch(activeWatch);

@@ -257,12 +257,13 @@ describe("package file watcher: controller lifecycle", () => {
     await registerAndWatch(webContents, workspace);
 
     expect(fsMock.watchers).toHaveLength(nativeWatcherCount);
-    expect(webContents.once).toHaveBeenCalledTimes(1);
+    expect(webContents.once).toHaveBeenCalledTimes(2);
     expect(webContents.once).toHaveBeenCalledWith("destroyed", destroyedListener);
+    expect(webContents.once).toHaveBeenCalledWith("did-navigate", destroyedListener);
 
     await unwatch(webContents, workspace);
 
-    expect(webContents.removeListener).toHaveBeenCalledTimes(1);
+    expect(webContents.removeListener).toHaveBeenCalledTimes(2);
     expect(webContents.removeListener).toHaveBeenCalledWith("destroyed", destroyedListener);
     for (const watcher of fsMock.watchers) {
       expect(watcher.close).toHaveBeenCalledTimes(1);
@@ -311,19 +312,20 @@ describe("package file watcher: controller lifecycle", () => {
       fsMock.watchers.length
     );
     expect(fsMock.watch).toHaveBeenCalledTimes(fsMock.watchers.length);
-    expect(webContents.once).toHaveBeenCalledTimes(1);
+    expect(webContents.once).toHaveBeenCalledTimes(2);
     expect(webContents.once).toHaveBeenCalledWith("destroyed", destroyedListener);
+    expect(webContents.once).toHaveBeenCalledWith("did-navigate", destroyedListener);
 
     destroyedListener?.();
 
-    expect(webContents.removeListener).toHaveBeenCalledTimes(1);
+    expect(webContents.removeListener).toHaveBeenCalledTimes(2);
     expect(webContents.removeListener).toHaveBeenCalledWith("destroyed", destroyedListener);
     for (const watcher of fsMock.watchers) {
       expect(watcher.close).toHaveBeenCalledTimes(1);
     }
   });
 
-  it("closes the backend without a destroyed listener when unwatch cancels a pending watch", async () => {
+  it("detaches both listeners and closes the backend when unwatch cancels a pending watch", async () => {
     const workspace = await createWorkspace();
     const webContents = createWebContents();
     const deferredWorkspace = createDeferred<typeof workspace>();
@@ -348,7 +350,7 @@ describe("package file watcher: controller lifecycle", () => {
 
     expect(runtimeMock.resolveDesktopWatchWorkspace).toHaveBeenCalledTimes(1);
     await unwatch(webContents, workspace);
-    expect(webContents.once).not.toHaveBeenCalled();
+    expect(webContents.once).toHaveBeenCalledTimes(2);
 
     deferredWorkspace.resolve(workspace);
     await watchResult;
@@ -357,8 +359,8 @@ describe("package file watcher: controller lifecycle", () => {
     for (const watcher of fsMock.watchers) {
       expect(watcher.close).toHaveBeenCalledTimes(1);
     }
-    expect(webContents.once).not.toHaveBeenCalled();
-    expect(webContents.removeListener).not.toHaveBeenCalled();
+    expect(webContents.once).toHaveBeenCalledTimes(2);
+    expect(webContents.removeListener).toHaveBeenCalledTimes(2);
 
     const packageWatcher = fsMock.watchers.find(
       (watcher) => watcher.rootPath === workspace.packageDir
@@ -398,7 +400,8 @@ describe("package file watcher: controller lifecycle", () => {
     await registerAndWatch(webContents, workspace);
 
     expect(runtimeMock.resolveDesktopWatchWorkspace).toHaveBeenCalledTimes(2);
-    expect(webContents.once).toHaveBeenCalledTimes(1);
+    expect(webContents.once).toHaveBeenCalledTimes(4);
+    expect(webContents.removeListener).toHaveBeenCalledTimes(2);
     expect(fsMock.watchers.length).toBeGreaterThan(0);
   });
 

@@ -12,7 +12,12 @@ import type {
   DesktopRuntimeStateChangeEvent
 } from "@planweave-ai/runtime";
 import type { WebContents } from "electron";
-import { desktopWatchBackendKey, desktopWatchSubscriberKey } from "./desktopWatchRegistration.js";
+import {
+  createDesktopWatchSubscriber,
+  desktopWatchBackendKey,
+  desktopWatchSubscriberKey,
+  type DesktopWatchSubscriber
+} from "./desktopWatchRegistration.js";
 import { desktopBridgeInvokeChannels, runtimeStateChangedChannel } from "../shared/ipcChannels.js";
 import {
   PollingWatchLane,
@@ -40,18 +45,9 @@ type RuntimeStateWatchBackend = {
   generation: number;
 };
 
-type RuntimeStateWatchPendingSubscriber = {
-  registration: DesktopWatchRegistration;
-  webContents: WebContents;
-};
-
-type RuntimeStateWatchSubscriber = RuntimeStateWatchPendingSubscriber & {
-  onDestroyed: () => void;
-};
-
 type RuntimeStateWatch = {
   backend: RuntimeStateWatchBackend;
-  subscribers: Map<string, RuntimeStateWatchSubscriber>;
+  subscribers: Map<string, DesktopWatchSubscriber>;
   stateFile: string;
   timer: WatchTimer | null;
   scheduler: WatchScheduler;
@@ -68,10 +64,7 @@ type RuntimeStateWatchHandlerOptions = {
 
 const runtimeStateWatches = new Map<string, RuntimeStateWatch>();
 const pendingRuntimeStateWatchStarts = new Map<string, Promise<RuntimeStateWatch>>();
-const pendingRuntimeStateWatchSubscribers = new Map<
-  string,
-  Map<string, RuntimeStateWatchPendingSubscriber>
->();
+const pendingRuntimeStateWatchSubscribers = new Map<string, Map<string, DesktopWatchSubscriber>>();
 const runtimeStateWatchDebounceMs = 150;
 const runtimeStateWatchPollIntervalMs = 1000;
 const runtimeStateWatchHashSweepIntervalMs = 30_000;
@@ -263,11 +256,14 @@ function addPendingRuntimeStateWatchSubscriber(
   subscriberKey: string,
   registration: DesktopWatchRegistration,
   webContents: WebContents
-): RuntimeStateWatchPendingSubscriber {
+): DesktopWatchSubscriber {
   const subscribers =
-    pendingRuntimeStateWatchSubscribers.get(key) ??
-    new Map<string, RuntimeStateWatchPendingSubscriber>();
-  const subscriber = subscribers.get(subscriberKey) ?? { registration, webContents };
+    pendingRuntimeStateWatchSubscribers.get(key) ?? new Map<string, DesktopWatchSubscriber>();
+  const subscriber =
+    subscribers.get(subscriberKey) ??
+    createDesktopWatchSubscriber(registration, webContents, () =>
+      stopRuntimeStateWatch(registration, webContents)
+    );
   subscribers.set(subscriberKey, subscriber);
   pendingRuntimeStateWatchSubscribers.set(key, subscribers);
   return subscriber;
@@ -276,10 +272,13 @@ function addPendingRuntimeStateWatchSubscriber(
 function removePendingRuntimeStateWatchSubscriber(
   key: string,
   subscriberKey: string,
-  subscriber?: RuntimeStateWatchPendingSubscriber
+  subscriber?: DesktopWatchSubscriber
 ): void {
   const subscribers = pendingRuntimeStateWatchSubscribers.get(key);
   if (!subscribers || (subscriber && subscribers.get(subscriberKey) !== subscriber)) return;
+  const pending = subscribers.get(subscriberKey);
+  if (pending && runtimeStateWatches.get(key)?.subscribers.get(subscriberKey) !== pending)
+    pending.detach();
   subscribers.delete(subscriberKey);
   if (subscribers.size === 0) {
     pendingRuntimeStateWatchSubscribers.delete(key);
@@ -299,7 +298,7 @@ function closeRuntimeStateWatch(activeWatch: RuntimeStateWatch): void {
   activeWatch.backend.closed = true;
   activeWatch.backend.generation += 1;
   for (const subscriber of activeWatch.subscribers.values()) {
-    subscriber.webContents.removeListener("destroyed", subscriber.onDestroyed);
+    subscriber.detach();
   }
   activeWatch.subscribers.clear();
   closeNativeRuntimeStateWatcher(activeWatch.backend);
@@ -509,6 +508,7 @@ async function startRuntimeStateWatch(
 ): Promise<void> {
   const key = desktopWatchBackendKey(registration);
   const subscriberKey = desktopWatchSubscriberKey(webContents.id, registration.registrationId);
+  if (runtimeStateWatches.get(key)?.subscribers.has(subscriberKey)) return;
   const pendingSubscriber = addPendingRuntimeStateWatchSubscriber(
     key,
     subscriberKey,
@@ -534,11 +534,7 @@ async function startRuntimeStateWatch(
     }
     return;
   }
-  if (!activeWatch.subscribers.has(subscriberKey)) {
-    const onDestroyed = () => stopRuntimeStateWatch(registration, webContents);
-    activeWatch.subscribers.set(subscriberKey, { ...pendingSubscriber, onDestroyed });
-    webContents.once("destroyed", onDestroyed);
-  }
+  activeWatch.subscribers.set(subscriberKey, pendingSubscriber);
   removePendingRuntimeStateWatchSubscriber(key, subscriberKey, pendingSubscriber);
 }
 
@@ -554,7 +550,7 @@ function stopRuntimeStateWatch(
   const subscriber = activeWatch.subscribers.get(subscriberKey);
   if (subscriber) {
     activeWatch.subscribers.delete(subscriberKey);
-    subscriber.webContents.removeListener("destroyed", subscriber.onDestroyed);
+    subscriber.detach();
   }
   if (activeWatch.subscribers.size > 0 || hasPendingRuntimeStateWatchSubscribers(key)) return;
   closeRuntimeStateWatch(activeWatch);

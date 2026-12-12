@@ -108,8 +108,10 @@ describe("package file watcher: controller identity", () => {
       expect(watcher.close).toHaveBeenCalledTimes(1);
       expect(watcher.errorHandlers).toHaveLength(0);
     }
-    expect(subscriberA.removeListener).toHaveBeenCalledTimes(1);
-    expect(subscriberB.removeListener).toHaveBeenCalledTimes(1);
+    for (const subscriber of [subscriberA, subscriberB]) {
+      expect(subscriber.removeListener.mock.calls).toEqual(subscriber.once.mock.calls);
+      expect(subscriber.removeListener).toHaveBeenCalledTimes(2);
+    }
     expect(getWatchRuntimeTestDriver().pendingTimerCount()).toBe(0);
     expect(activeBackendCount()).toBe(0);
   });
