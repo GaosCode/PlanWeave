@@ -1,3 +1,4 @@
+export { sameFileIdentity } from "./projectInstance.js";
 export { PlanWeaveWorkspaceNotInitializedError } from "./errors.js";
 export {
   createHostProcessTreeAdapter,

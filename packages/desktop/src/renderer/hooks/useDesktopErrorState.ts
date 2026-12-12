@@ -1,7 +1,10 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 type ErrorSource = "foreground" | "background";
-export type CaptureDesktopErrorClear = (source?: ErrorSource) => (publish?: () => void) => void;
+type OnErrorPublished = (replace: (message: string | null) => void) => void;
+export type CaptureDesktopErrorClear = (
+  source?: ErrorSource
+) => (publish?: () => void, onPublished?: OnErrorPublished) => void;
 
 export function useDesktopErrorState() {
   const [error, publishError] = useState<string | null>(null);
@@ -20,7 +23,7 @@ export function useDesktopErrorState() {
     (source?: ErrorSource) => {
       let captured = current.current;
       const order = source === "foreground" ? ++sequence.current : captured.order;
-      return (publish?: () => void) => {
+      return (publish?: () => void, onPublished?: OnErrorPublished) => {
         const previous = current.current;
         if (publish && source === "foreground" ? previous.order > order : previous !== captured)
           return;
@@ -29,6 +32,14 @@ export function useDesktopErrorState() {
         try {
           if (publish) {
             publish();
+            const published = current.current;
+            if (published !== previous && onPublished) {
+              onPublished((message) => {
+                if (current.current !== published) return;
+                published.message = message;
+                publishError(message);
+              });
+            }
             if (source === "background") captured = current.current;
           } else if (previous.message !== null) setError(null);
         } finally {

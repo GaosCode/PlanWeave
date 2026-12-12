@@ -136,15 +136,19 @@ describe("snapshot diagnostics ownership", () => {
   });
 });
 
-async function mountOwnedSession() {
-  const snapshot = projectSnapshot({
-    projectPromptPolicy: { includeGlobalPrompt: true },
-    projectPromptMarkdown: "first"
-  });
+async function mountOwnedSession(initial?: ReturnType<typeof projectSnapshot>) {
+  const snapshot =
+    initial ??
+    projectSnapshot({
+      projectPromptPolicy: { includeGlobalPrompt: true },
+      projectPromptMarkdown: "first"
+    });
   const api = createDesktopBridgeMock({
     listProjects: vi.fn().mockResolvedValue([project]),
     getDesktopProjectSnapshot: vi.fn().mockResolvedValue(snapshot),
-    readProjectPrompt: vi.fn().mockResolvedValue("first")
+    readProjectPrompt: initial
+      ? vi.fn().mockRejectedValue(new Error("ENOENT direct prompt"))
+      : vi.fn().mockResolvedValue("first")
   });
   vi.stubGlobal("planweave", api);
   vi.resetModules();
@@ -166,6 +170,77 @@ async function mountOwnedSession() {
   expect(hook.result.current.graph).toBe(graph);
   return { ...hook, api };
 }
+
+describe("repairing an unavailable project prompt", () => {
+  it("shows other failures from the same read that confirmed a repaired prompt", async () => {
+    const { result, api } = await mountOwnedSession({
+      ...failedSnapshot(["projectPromptMarkdown"]),
+      projectPromptMarkdown: null
+    });
+    expect(result.current.error).toContain("projectPromptMarkdown failure");
+    vi.mocked(api.getDesktopProjectSnapshot).mockResolvedValueOnce({
+      ...failedSnapshot(["layout"]),
+      projectPromptMarkdown: "recovered"
+    });
+    await act(async () => {
+      await result.current.refreshProjectDerivedState({ includePrompt: true, includeLayout: true });
+    });
+    expect(result.current.projectPromptMarkdown).toBe("recovered");
+    expect(result.current.error).toBe("layout: layout failure");
+    expect(result.current.projectDiagnostics.map((item) => item.path)).toEqual(["layout"]);
+  });
+
+  it.each([
+    "only",
+    "mixed",
+    "newer",
+    "failed"
+  ])("retires only the confirmed read error on %s", async (variant) => {
+    const snapshot = failedSnapshot(
+      variant === "mixed"
+        ? ["layout", "projectPromptMarkdown", "projectPromptPolicy"]
+        : ["projectPromptMarkdown"]
+    );
+    snapshot.projectPromptMarkdown = null;
+    const { result, api } = await mountOwnedSession(snapshot);
+    expect(result.current.error).toContain("projectPromptMarkdown: projectPromptMarkdown failure");
+    const original = result.current.error;
+    const pending = deferred<string>();
+    vi.mocked(api.updateProjectPrompt).mockReturnValueOnce(pending.promise);
+    let save!: Promise<boolean>;
+    act(() => {
+      save = result.current.updateProjectPrompt("repaired");
+    });
+    if (variant === "newer") act(() => result.current.setError(original));
+    await act(async () => {
+      if (variant === "failed") {
+        pending.reject(new Error("write failed"));
+        await expect(save).rejects.toThrow("write failed");
+      } else {
+        pending.resolve("repaired");
+        expect(await save).toBe(true);
+      }
+    });
+    if (variant === "failed") {
+      expect(result.current.error).toBe("write failed");
+      expect(result.current.projectDiagnostics.map((item) => item.path)).toEqual([
+        "projectPromptMarkdown"
+      ]);
+    } else {
+      expect(result.current.projectPromptMarkdown).toBe("repaired");
+      expect(result.current.projectDiagnostics.map((item) => item.path)).toEqual(
+        variant === "mixed" ? ["layout", "projectPromptPolicy"] : []
+      );
+      expect(result.current.error).toBe(
+        variant === "mixed"
+          ? "layout: layout failure\nprojectPromptPolicy: projectPromptPolicy failure"
+          : variant === "newer"
+            ? original
+            : null
+      );
+    }
+  });
+});
 
 describe("publication order within one selection", () => {
   it.each([

@@ -1,5 +1,7 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
+import { existsSync, statSync, watch, type FSWatcher, type Stats } from "node:fs";
 import {
+  sameFileIdentity,
   isOrphanPromptWatchPath,
   isPackageNodesPath,
   loadPackagePromptReferenceInventory,
@@ -23,7 +25,7 @@ export async function startNativePackageWatchBackend(
   onError?: (error: unknown) => void,
   scheduler: WatchScheduler = systemWatchScheduler
 ): Promise<PackageWatchBackendHandle | null> {
-  const watchers: FSWatcher[] = [];
+  const watchers = new Set<FSWatcher>();
   let closed = false;
   let references: ReadonlyMap<string, string> = new Map();
   let aliases = new Map<string, string[]>();
@@ -106,29 +108,69 @@ export async function startNativePackageWatchBackend(
     }
   }
 
+  function retire(watcher: FSWatcher): void {
+    watchers.delete(watcher);
+    watcher.removeAllListeners("error");
+    watcher.close();
+  }
+
+  function watchPolicy(root: string): void {
+    let directory: Stats | undefined;
+    let current: FSWatcher | undefined;
+    function bind(): boolean {
+      const next = statSync(root, { throwIfNoEntry: false });
+      if (sameFileIdentity(next, directory)) return false;
+      if (current) retire(current);
+      current = undefined;
+      directory = next;
+      if (next?.isDirectory()) {
+        const child = watch(root, { recursive: false }, (event, filename) => {
+          if (current === child) onChange("policy", event, filename);
+        });
+        current = child;
+        child.on("error", (error) => {
+          if (!closed && current === child) onError?.(error);
+        });
+        watchers.add(child);
+      }
+      return true;
+    }
+    const parent = watch(dirname(root), { recursive: false }, (_, filename) => {
+      if (closed || (filename && filename.toString() !== basename(root))) return;
+      try {
+        if (bind()) onChange("policy", "rename", null);
+      } catch (error) {
+        onChange("policy", "rename", null);
+        onError?.(error);
+      }
+    });
+    watchers.add(parent);
+    parent.on("error", (error) => onError?.(error));
+    bind();
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
     flushTimer?.cancel();
     pendingEvents.clear();
-    for (const watcher of watchers) {
-      watcher.removeAllListeners("error");
-      watcher.close();
-    }
-    watchers.length = 0;
+    for (const watcher of watchers) retire(watcher);
   }
 
   try {
     await updateAliases(true);
     for (const { rootPath, scope } of watchedRootsForWorkspace(workspace)) {
-      if (!existsSync(rootPath)) continue;
+      if (scope === "policy") {
+        watchPolicy(rootPath);
+        continue;
+      }
+      if (!existsSync(rootPath)) return null;
       const watcher = watch(rootPath, { recursive: true }, (eventType, filename) =>
         onChange(scope, eventType, filename)
       );
       watcher.on("error", (error) => onError?.(error));
-      watchers.push(watcher);
+      watchers.add(watcher);
     }
-    if (watchers.length === 0) return null;
   } catch {
     close();
     return null;

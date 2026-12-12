@@ -13,6 +13,7 @@ import type {
 } from "@planweave-ai/runtime";
 import { type ProjectIdentity } from "@planweave-ai/runtime/browser";
 import { nextDesktopSelection, type DesktopSelection } from "./desktopSelection";
+import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { bridge } from "../bridge";
 import { isDesktopPerformanceDiagnostic } from "../diagnostics";
 
@@ -68,7 +69,10 @@ function snapshotDiagnosticDomain(diagnostic: ValidationIssue): keyof SnapshotWr
   }
 }
 
+export type ProjectReadFailure = { message: string; prompt?: boolean };
+
 type UseDesktopProjectSnapshotArgs = {
+  captureErrorClear?: CaptureDesktopErrorClear;
   planweaveHome: string;
   selectedCanvasId: string | null;
   selectedProject: ProjectIdentity | null;
@@ -87,6 +91,7 @@ type UseDesktopProjectSnapshotArgs = {
 };
 
 export function useDesktopProjectSnapshot({
+  captureErrorClear,
   planweaveHome,
   selectedCanvasId,
   selectedProject,
@@ -294,7 +299,51 @@ export function useDesktopProjectSnapshot({
     [beginProjectRequest]
   );
 
+  const retirePromptError = useRef<(() => void) | null>(null);
+  const reportProjectReadErrors = useCallback(
+    (
+      failures: ProjectReadFailure[],
+      report: (message: string) => void,
+      throwOnErrors?: boolean
+    ) => {
+      if (!failures.length) return;
+      const message = failures.map((issue) => issue.message).join("\n");
+      if (captureErrorClear && failures.some((issue) => issue.prompt)) {
+        const remaining = failures
+          .filter((issue) => !issue.prompt)
+          .map((issue) => issue.message)
+          .join("\n");
+        captureErrorClear()(
+          () => report(message),
+          (replace) => {
+            retirePromptError.current = () => replace(remaining || null);
+          }
+        );
+      } else report(message);
+      if (throwOnErrors) throw new Error(message);
+    },
+    [captureErrorClear]
+  );
+
+  const publishProjectPrompt = useCallback(
+    (value: string | null) => {
+      setProjectPromptMarkdown(value);
+      if (value === null) return;
+      const remaining = snapshotDiagnostics.current.filter(
+        (issue) => snapshotDiagnosticDomain(issue) !== "prompt"
+      );
+      if (remaining.length !== snapshotDiagnostics.current.length) {
+        snapshotDiagnostics.current = remaining;
+        setProjectDiagnostics(remaining);
+      }
+      retirePromptError.current?.();
+      retirePromptError.current = null;
+    },
+    [setProjectDiagnostics, setProjectPromptMarkdown]
+  );
+
   const clearProjectState = useCallback(() => {
+    retirePromptError.current = null;
     snapshotDiagnostics.current = [];
     currentCanvasRef.current.hasGraph = false;
     setGraph(null, 0);
@@ -348,7 +397,7 @@ export function useDesktopProjectSnapshot({
       getScope: () => SnapshotWriteScope
     ) => {
       const scope = getScope();
-      if (scope.prompt) setProjectPromptMarkdown(snapshot.projectPromptMarkdown);
+      if (scope.prompt) publishProjectPrompt(snapshot.projectPromptMarkdown);
       if (scope.promptPolicy) setProjectPromptPolicy(snapshot.projectPromptPolicy);
       if (scope.graph) {
         applyDesktopGraph(snapshot.graph, graphReadSequence);
@@ -384,11 +433,12 @@ export function useDesktopProjectSnapshot({
           snapshotDiagnostics.current = nextDiagnostics;
           setProjectDiagnostics(nextDiagnostics);
         }
-        return snapshot.errors.filter((_, index) => {
+        return snapshot.errors.flatMap((message, index) => {
           const issue = snapshot.diagnostics[index]!;
-          return (
-            currentScope[snapshotDiagnosticDomain(issue)] && !isDesktopPerformanceDiagnostic(issue)
-          );
+          const domain = snapshotDiagnosticDomain(issue);
+          return currentScope[domain] && !isDesktopPerformanceDiagnostic(issue)
+            ? [{ message, prompt: domain === "prompt" }]
+            : [];
         });
       };
     },
@@ -398,7 +448,7 @@ export function useDesktopProjectSnapshot({
       setLayout,
       setPendingImportRecoveries,
       setProjectDiagnostics,
-      setProjectPromptMarkdown,
+      publishProjectPrompt,
       setProjectPromptPolicy,
       setStatistics,
       setTodoGroups
@@ -448,6 +498,8 @@ export function useDesktopProjectSnapshot({
     beginProjectRequest,
     beginSnapshotRequest,
     selectCanvas,
+    publishProjectPrompt,
+    reportProjectReadErrors,
     applyDesktopProjectSnapshot,
     applyDesktopGraph,
     applyRuntimeRefreshSnapshot,

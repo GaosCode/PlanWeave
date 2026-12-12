@@ -120,15 +120,16 @@ describe("package file watcher: controller lifecycle", () => {
     expect(webContents.send).not.toHaveBeenCalled();
   });
 
-  it("uses non-overlapping native watch roots and keeps the project prompt policy root", async () => {
+  it("recurses only within the package and tracks the project policy directory and its parent", async () => {
     const workspace = await createWorkspace();
     const webContents = createWebContents();
 
     await registerAndWatch(webContents, workspace);
 
-    expect(fsMock.watchers.map((watcher) => watcher.rootPath)).toEqual([
-      workspace.packageDir,
-      dirname(workspace.projectPromptFile)
+    expect(fsMock.watchers.map(({ rootPath, options }) => [rootPath, options.recursive])).toEqual([
+      [workspace.packageDir, true],
+      [workspace.workspaceRoot, false],
+      [dirname(workspace.projectPromptFile), false]
     ]);
     expect(fsMock.watchers.map((watcher) => watcher.rootPath)).not.toContain(
       join(workspace.packageDir, "nodes")

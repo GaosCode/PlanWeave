@@ -1,5 +1,5 @@
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { packageFileChangedChannel } from "../shared/ipcChannels";
 import {
@@ -30,6 +30,67 @@ describe("package file watcher: controller identity", () => {
 
   afterEach(async () => {
     await cleanupPackageWatchTestResources();
+  });
+
+  it.each([
+    "missing",
+    "present"
+  ])("tracks policy creation and replacement with an initially %s root", async (initial) => {
+    const workspace = await createWorkspace();
+    const dir = dirname(workspace.projectPromptFile);
+    const retired = join(workspace.rootPath, "retired");
+    if (initial === "missing") await rename(dir, retired);
+    const first = createWebContents(1);
+    await registerAndWatch(first, workspace);
+    const parent = fsMock.watchers.find((w) => w.rootPath === workspace.rootPath);
+    expect(parent?.options.recursive).toBe(false);
+    if (!parent) throw new Error("Expected policy parent watcher");
+    const stale = fsMock.watchers.find((w) => w.rootPath === dir);
+    if (initial === "present") await rename(dir, retired);
+    await mkdir(dir);
+    await writeFile(workspace.projectPromptFile, "first");
+    parent.callback("rename", "policy");
+    await flushDebounce();
+    expect(first.send).toHaveBeenCalledTimes(1);
+    expect(first.send).toHaveBeenCalledWith(
+      packageFileChangedChannel,
+      expect.objectContaining({
+        registrationId: "test-1",
+        backendKind: "native",
+        paths: ["policy/project-prompt.md"]
+      })
+    );
+    if (stale) expect(stale.close).toHaveBeenCalledTimes(1);
+    const current = fsMock.watchers
+      .slice()
+      .reverse()
+      .find((w) => w.rootPath === dir);
+    if (!current || current === stale) throw new Error("New policy directory was not registered");
+    first.send.mockClear();
+    stale?.callback("change", "project-prompt.md");
+    parent.callback("change", "policy");
+    parent.callback("rename", "cache");
+    await flushDebounce();
+    expect(first.send).not.toHaveBeenCalled();
+    await writeFile(workspace.projectPromptFile, "second");
+    current.callback("change", "project-prompt.md");
+    await flushDebounce();
+    expect(first.send).toHaveBeenCalledTimes(1);
+    const reload = first.once.mock.calls.find(([event]) => event === "did-navigate")?.[1];
+    if (!reload) throw new Error("Expected navigation subscription");
+    reload();
+    expect(parent.close).toHaveBeenCalledTimes(1);
+    expect(current.close).toHaveBeenCalledTimes(1);
+    const next = createWebContents(2);
+    const other = await createWorkspace();
+    await registerAndWatch(next, other);
+    parent.callback("rename", "policy");
+    current.callback("change", "project-prompt.md");
+    await flushDebounce();
+    expect(first.send).toHaveBeenCalledTimes(1);
+    expect(next.send).not.toHaveBeenCalled();
+    await unwatch(next, other);
+    expect(getWatchRuntimeTestDriver().pendingTimerCount()).toBe(0);
   });
 
   it("keeps the shared poller running only for the surviving page on reload", async () => {

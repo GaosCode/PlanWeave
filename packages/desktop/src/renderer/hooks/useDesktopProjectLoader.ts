@@ -40,6 +40,7 @@ import {
 import type {
   ApplyDesktopProjectSnapshotOptions,
   CurrentDesktopCanvasRef,
+  ProjectReadFailure,
   DesktopSelectionReceipt,
   useDesktopProjectSnapshot
 } from "./useDesktopProjectSnapshot";
@@ -80,6 +81,7 @@ type UseDesktopProjectLoaderArgs = {
   beginProjectRequest: SnapshotState["beginProjectRequest"];
   autoSelectInitialProject: boolean;
   beginSnapshotRequest: SnapshotState["beginSnapshotRequest"];
+  reportProjectReadErrors: SnapshotState["reportProjectReadErrors"];
   applyDesktopProjectSnapshot: SnapshotState["applyDesktopProjectSnapshot"];
   clearProjectSelection: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
@@ -134,6 +136,7 @@ export function useDesktopProjectLoader({
   beginProjectRequest,
   beginSnapshotRequest,
   autoSelectInitialProject,
+  reportProjectReadErrors,
   applyDesktopProjectSnapshot,
   clearProjectSelection,
   currentCanvasRef,
@@ -262,11 +265,11 @@ export function useDesktopProjectLoader({
       const isCurrent = () => loadRequest.isCurrent() && isOwnerCurrent?.() !== false;
       const verifyRenameDirectory = afterProjectRename && Boolean(project.managedDirectoryIdentity);
       const request = beginSnapshotRequest(canvasRef, { includeLayout: true, includePrompt: true });
-      const errors: string[] = [];
+      const errors: ProjectReadFailure[] = [];
       let watch: PackageWatch | null = null;
       const fileRevision = () => watch?.fileRevision ?? 0;
       let promptNeedsVerification = !preparedSnapshot;
-      let publishSnapshotDiagnostics: (() => string[]) | null = null;
+      let publishSnapshotDiagnostics: (() => ProjectReadFailure[]) | null = null;
       const applySnapshot = (snapshot: DesktopProjectSnapshot) => {
         const revision = fileRevision();
         const publish = applyDesktopProjectSnapshot(
@@ -311,14 +314,16 @@ export function useDesktopProjectLoader({
           void write.stored.then((stored) => {
             if (!stored || !current()) return;
             const finishPromptRead = beginPromptRead(current);
-            return readPrompt(registration, current, reportError).finally(finishPromptRead);
+            return readPrompt(registration, current, (message) =>
+              reportProjectReadErrors([{ message, prompt: true }], reportError)
+            ).finally(finishPromptRead);
           });
       };
       const refreshPrompt = async (revision: number, registration: PackageWatch | null = null) => {
         await readPrompt(
           registration,
           () => isCurrent() && request.writeScope().prompt && fileRevision() === revision,
-          (message) => errors.push(message)
+          (message) => errors.push({ message, prompt: true })
         );
         if (registration && !request.writeScope().prompt) verifyAfterWrite(registration);
       };
@@ -455,14 +460,11 @@ export function useDesktopProjectLoader({
             setProjectPromptMarkdown(null);
             confirmWatchedPrompt(watch, null);
           }
-          errors.push(errorMessage(caught));
+          errors.push({ message: errorMessage(caught) });
         }
         if (!isCurrent()) return;
         if (publishSnapshotDiagnostics) errors.push(...publishSnapshotDiagnostics());
-        if (request.isCurrent() && errors.length > 0) {
-          reportError(errors.join("\n"));
-          if (throwOnErrors) throw new Error(errors.join("\n"));
-        }
+        if (request.isCurrent()) reportProjectReadErrors(errors, reportError, throwOnErrors);
         updateSettings({ runtimePath: project.workspaceRoot });
       } finally {
         if (watch && !watch.isActive() && watch === packageWatch.current) stopPackageWatch();
@@ -476,6 +478,7 @@ export function useDesktopProjectLoader({
       }
     },
     [
+      reportProjectReadErrors,
       applyDesktopProjectSnapshot,
       beginPromptRead,
       beginProjectRequest,
@@ -649,11 +652,7 @@ export function useDesktopProjectLoader({
           );
           if (!assertCurrent()) return;
         }
-        const errors = publishSnapshotDiagnostics();
-        if (errors.length > 0) {
-          reportError(errors.join("\n"));
-          if (options.throwOnErrors) throw new Error(errors.join("\n"));
-        }
+        reportProjectReadErrors(publishSnapshotDiagnostics(), reportError, options.throwOnErrors);
       } catch (caught) {
         if (!promptPublished && options.isOwnerCurrent?.() !== false && writeScope().prompt)
           confirmWatchedPrompt(watch, null);
@@ -661,6 +660,7 @@ export function useDesktopProjectLoader({
       }
     },
     [
+      reportProjectReadErrors,
       applyDesktopProjectSnapshot,
       beginPromptRead,
       beginSnapshotRequest,
