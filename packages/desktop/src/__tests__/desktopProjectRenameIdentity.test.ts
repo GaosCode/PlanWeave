@@ -1,4 +1,9 @@
-import { getProjectOverview, initManagedProject, initOrOpenProject } from "@planweave-ai/runtime";
+import {
+  createManagedProjectId,
+  getProjectOverview,
+  initManagedProject,
+  initOrOpenProject
+} from "@planweave-ai/runtime";
 import type { IpcMainInvokeEvent } from "electron";
 import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,7 +27,14 @@ afterEach(async () => {
 
 it.each([
   undefined,
-  { createdAt: "not-a-timestamp", kind: "managed", rootPath: "relative", workspaceRoot: "/tmp" }
+  { createdAt: "not-a-timestamp", kind: "managed", rootPath: "relative", workspaceRoot: "/tmp" },
+  {
+    createdAt: "2026-12-11T00:00:00.000Z",
+    kind: "managed",
+    rootPath: "/tmp",
+    workspaceRoot: "/tmp",
+    managedDirectoryIdentity: { dev: 1, ino: 2 }
+  }
 ])("refuses a project rename IPC with invalid expected identity %j", async (identity) => {
   const project = await initManagedProject("Managed before validation");
   const projectFile = join(project.workspaceRoot, "project.json");
@@ -40,9 +52,10 @@ it.each([
 });
 
 it.each([
-  "managed",
-  "external"
-] as const)("renames a %s project through IPC while preserving its original creation time", async (kind) => {
+  ["managed", "with a directory identity", true],
+  ["managed", "with metadata only", false],
+  ["external", "with metadata only", false]
+] as const)("renames a %s project through IPC %s while preserving its original creation time", async (kind, _identityDescription, includeDirectoryIdentity) => {
   const sourceRoot = join(directory, "external-source");
   await mkdir(sourceRoot);
   const project =
@@ -55,7 +68,15 @@ it.each([
     event,
     projectId,
     "Project renamed",
-    { createdAt, kind, rootPath, workspaceRoot }
+    {
+      createdAt,
+      kind,
+      rootPath,
+      workspaceRoot,
+      ...(includeDirectoryIdentity
+        ? { managedDirectoryIdentity: project.managedDirectoryIdentity }
+        : {})
+    }
   );
 
   expect(await getProjectOverview(renamed.rootPath)).toMatchObject({
@@ -66,9 +87,38 @@ it.each([
     activeCanvasId: project.activeCanvasId
   });
   if (kind === "managed") {
+    expect(project.managedDirectoryIdentity).toBeDefined();
+    expect(renamed.managedDirectoryIdentity).toEqual(project.managedDirectoryIdentity);
     expect(renamed.workspaceRoot).not.toBe(workspaceRoot);
     await expect(access(workspaceRoot)).rejects.toMatchObject({ code: "ENOENT" });
   } else {
     expect(renamed).toMatchObject({ projectId, rootPath, workspaceRoot });
   }
+});
+
+it("rejects a managed rename IPC when only the directory birth time differs", async () => {
+  const project = await initManagedProject("Managed birth time");
+  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
+  if (!managedDirectoryIdentity) throw new Error("Missing managed directory identity");
+  const projectFile = join(workspaceRoot, "project.json");
+  const before = await readFile(projectFile);
+  const name = "Incorrect birth time destination";
+
+  await expect(
+    runtimeBridgeProjectHandlers.renameProject(event, projectId, name, {
+      createdAt,
+      kind,
+      rootPath,
+      workspaceRoot,
+      managedDirectoryIdentity: {
+        ...managedDirectoryIdentity,
+        birthtimeMs: managedDirectoryIdentity.birthtimeMs + 1
+      }
+    })
+  ).rejects.toThrow("Refresh the project list and start the rename again");
+
+  expect(await readFile(projectFile)).toEqual(before);
+  await expect(
+    access(join(directory, "home", "projects", createManagedProjectId(name)))
+  ).rejects.toMatchObject({ code: "ENOENT" });
 });

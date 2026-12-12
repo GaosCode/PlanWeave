@@ -427,12 +427,14 @@ export function useDesktopRenameActions({
         try {
           const ready = rename.prepare();
           if (!(typeof ready === "boolean" ? ready : await ready)) return;
-          const { projectId, createdAt, kind, rootPath, workspaceRoot } = project;
+          const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } =
+            project;
           const updated = await api.renameProject(projectId, name.trim(), {
             createdAt,
             kind,
             rootPath,
-            workspaceRoot
+            workspaceRoot,
+            ...(managedDirectoryIdentity ? { managedDirectoryIdentity } : {})
           });
           let confirmManagedMove = !saveRequest.isCurrent();
           while (true) {

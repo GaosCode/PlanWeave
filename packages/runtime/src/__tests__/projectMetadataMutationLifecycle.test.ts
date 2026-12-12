@@ -1,5 +1,6 @@
 import {
   access,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,6 +20,7 @@ import {
   unlinkProjectSourceRoot
 } from "../desktop/projectApi.js";
 import * as projectLocks from "../fs/withProjectMutationLock.js";
+import { captureProjectRootIdentity } from "../fs/projectRootIdentity.js";
 import { initManagedWorkspace, initWorkspace } from "../initWorkspace.js";
 import * as json from "../json.js";
 import * as projectMetadata from "../projectMetadata.js";
@@ -105,6 +107,43 @@ async function metadata(projectFile: string): Promise<ProjectMetadata> {
 }
 
 describe("project metadata mutation lifecycle", () => {
+  it("rejects a stale rename when the replacement has identical project metadata", async () => {
+    const { managed, homeA } = await fixture();
+    const { workspaceRoot, projectFile } = managed.workspace;
+    const identity = await captureProjectRootIdentity(workspaceRoot);
+    if (!identity) throw new Error("Missing managed directory identity");
+    const expected = {
+      kind: "managed" as const,
+      rootPath: managed.project.rootPath,
+      workspaceRoot,
+      createdAt: managed.project.createdAt,
+      managedDirectoryIdentity: identity
+    };
+    const before = await readFile(projectFile);
+    const copyRoot = join(homeA, "copy");
+    await cp(workspaceRoot, copyRoot, { recursive: true });
+    const original = await renameProject(managed.project.id, "Original from copied registry");
+    await rename(copyRoot, workspaceRoot);
+    const replacement = await captureProjectRootIdentity(workspaceRoot);
+    expect(replacement?.ino).not.toBe(identity.ino);
+    expect(await readFile(projectFile)).toEqual(before);
+    const originalFile = join(original.workspaceRoot, "project.json");
+    const originalBefore = await readFile(originalFile);
+    const requestedName = "Copied registry destination";
+
+    await expect(renameProject(managed.project.id, requestedName, expected)).rejects.toThrow(
+      "Refresh the project list and start the rename again"
+    );
+
+    expect(await captureProjectRootIdentity(workspaceRoot)).toEqual(replacement);
+    expect(await captureProjectRootIdentity(original.workspaceRoot)).toEqual(identity);
+    expect(await readFile(projectFile)).toEqual(before);
+    expect(await readFile(originalFile)).toEqual(originalBefore);
+    await expect(
+      access(join(homeA, "projects", createManagedProjectId(requestedName)))
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects a stale project rename after the original id and path are reused", async () => {
     const { managed, homeA } = await fixture();
     const expected = {
@@ -140,12 +179,18 @@ describe("project metadata mutation lifecycle", () => {
   it("rejects a rename when the registered project is replaced while its write lock is held", async () => {
     const { managed, homeA } = await fixture();
     const { workspaceRoot } = managed.workspace;
+    const identity = await captureProjectRootIdentity(workspaceRoot);
+    if (!identity) throw new Error("Missing managed directory identity");
     const expected = {
       kind: "managed" as const,
       rootPath: managed.project.rootPath,
       workspaceRoot,
-      createdAt: managed.project.createdAt
+      createdAt: managed.project.createdAt,
+      managedDirectoryIdentity: identity
     };
+    const before = await readFile(managed.workspace.projectFile);
+    const copyRoot = join(homeA, "queued-copy");
+    await cp(workspaceRoot, copyRoot, { recursive: true });
     const originalName = "Original after lock";
     const originalId = createManagedProjectId(originalName);
     const originalRoot = join(homeA, "projects", originalId);
@@ -170,12 +215,7 @@ describe("project metadata mutation lifecycle", () => {
           rootPath: originalRoot
         })
       );
-      const replacement = await initManagedWorkspace({
-        name: managed.project.name,
-        projectGraph: true
-      });
-      expect(replacement.project.id).toBe(managed.project.id);
-      expect(replacement.project.createdAt).not.toBe(expected.createdAt);
+      await rename(copyRoot, workspaceRoot);
       replaced.resolve();
       await release.promise;
     });
@@ -192,7 +232,9 @@ describe("project metadata mutation lifecycle", () => {
       replace.resolve();
       await bounded(replaced.promise, "replacement project creation");
       const originalBefore = await readFile(originalFile);
-      const replacementBefore = await readFile(managed.workspace.projectFile);
+      expect(await readFile(managed.workspace.projectFile)).toEqual(before);
+      const replacement = await captureProjectRootIdentity(workspaceRoot);
+      expect(replacement?.ino).not.toBe(identity.ino);
       release.resolve();
       await holding;
 
@@ -202,8 +244,10 @@ describe("project metadata mutation lifecycle", () => {
           message: expect.stringContaining("Refresh the project list and start the rename again")
         })
       });
+      expect(await captureProjectRootIdentity(workspaceRoot)).toEqual(replacement);
+      expect(await captureProjectRootIdentity(originalRoot)).toEqual(identity);
       expect(await readFile(originalFile)).toEqual(originalBefore);
-      expect(await readFile(managed.workspace.projectFile)).toEqual(replacementBefore);
+      expect(await readFile(managed.workspace.projectFile)).toEqual(before);
       await expect(
         access(join(homeA, "projects", createManagedProjectId(requestedName)))
       ).rejects.toMatchObject({ code: "ENOENT" });

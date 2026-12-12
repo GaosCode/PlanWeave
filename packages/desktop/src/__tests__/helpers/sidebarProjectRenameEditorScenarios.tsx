@@ -72,7 +72,10 @@ export function sidebarProjectRenameEditorScenarios({
     const editor = await openRename("project");
     await userEvent.clear(editor);
     await userEvent.type(editor, "Stale editor destination");
-    setCatalog([replacement, secondProject]);
+    setCatalog([
+      { ...managed, managedDirectoryIdentity: replacement.managedDirectoryIdentity },
+      secondProject
+    ]);
     vi.mocked(api().renameProject).mockRejectedValueOnce(new Error(conflict));
     await userEvent.type(editor, "{Enter}");
 

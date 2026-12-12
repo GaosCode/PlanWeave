@@ -7,7 +7,15 @@ const desktopProjectRenameIdentitySchema = z
     createdAt: projectMetadataSchema.shape.createdAt,
     kind: z.enum(projectKinds),
     rootPath: projectMetadataSchema.shape.rootPath,
-    workspaceRoot: projectMetadataSchema.shape.rootPath
+    workspaceRoot: projectMetadataSchema.shape.rootPath,
+    managedDirectoryIdentity: z
+      .object({
+        dev: z.number().int(),
+        ino: z.number().int().positive(),
+        birthtimeMs: z.number().positive()
+      })
+      .strict()
+      .optional()
   })
   .strict();
 

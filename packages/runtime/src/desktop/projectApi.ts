@@ -250,12 +250,18 @@ function assertExpectedProjectRenameIdentity(
   expected: DesktopProjectRenameIdentity | undefined
 ): void {
   if (!expected) return;
+  const expectedDirectory = expected.managedDirectoryIdentity;
+  const currentDirectory = entry?.rootIdentity;
   if (
     entry?.project.id !== projectId ||
     entry.project.createdAt !== expected.createdAt ||
     entry.project.kind !== expected.kind ||
     entry.project.rootPath !== expected.rootPath ||
-    entry.workspaceRoot !== expected.workspaceRoot
+    entry.workspaceRoot !== expected.workspaceRoot ||
+    (expectedDirectory !== undefined &&
+      (currentDirectory?.dev !== expectedDirectory.dev ||
+        currentDirectory.ino !== expectedDirectory.ino ||
+        currentDirectory.birthtimeMs !== expectedDirectory.birthtimeMs))
   ) {
     throw new Error(
       `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
