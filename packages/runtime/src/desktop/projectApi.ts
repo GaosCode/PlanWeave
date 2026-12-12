@@ -284,6 +284,7 @@ function assertExpectedProjectIdentity(
   if (!expected) return;
   if (
     !entry?.rootIdentity ||
+    (operation !== "rename" && entry.workspace.planweaveHome !== resolvePlanweaveHome()) ||
     !sameProjectInstance({ ...expected, projectId }, registeredIdentity(entry))
   ) {
     if (operation !== "rename") throw promptConflict(projectId, operation);

@@ -91,13 +91,14 @@ export function SettingsView({
   }, []);
   const home = settings.planweaveHome;
   const scope = JSON.stringify([home, selectedProject && projectIdentityKey(selectedProject)]);
-  const projectDraft = usePromptDraft(
-    scope,
-    projectPromptMarkdown ?? undefined,
-    updateProjectPrompt
-  );
+  const projectDraft = usePromptDraft(scope, projectPromptMarkdown, updateProjectPrompt);
   const previous = useRef({ home, scope, selectedProject, projectDraft });
-  const [displacedDraft, setDisplacedDraft] = useState<string | null>(null);
+  const [displacedDraft, setDisplacedDraft] = useState<{
+    home: string;
+    scope: string;
+    projectName: string;
+    value: string;
+  } | null>(null);
   useLayoutEffect(() => {
     const last = previous.current;
     if (last.home !== home) setDisplacedDraft(null);
@@ -109,7 +110,12 @@ export function SettingsView({
         selectedProject.rootPath === last.selectedProject.rootPath ||
         compareProjectInstances(selectedProject, last.selectedProject) === "moved")
     ) {
-      setDisplacedDraft(last.projectDraft.draft);
+      setDisplacedDraft({
+        home,
+        scope: last.scope,
+        projectName: last.selectedProject.name,
+        value: last.projectDraft.draft
+      });
     }
     previous.current = { home, scope, selectedProject, projectDraft };
   }, [home, scope, selectedProject, projectDraft]);
@@ -179,16 +185,18 @@ export function SettingsView({
                 onProjectPromptDraftChange={(value) => {
                   if (projectPromptAvailable) projectDraft.edit(value);
                 }}
-                projectPromptLoading={
-                  awaitingReplacementPrompt && projectPromptMarkdown === undefined
-                }
+                projectPromptLoading={Boolean(
+                  selectedProject && projectPromptMarkdown === undefined
+                )}
+                projectPromptReadFailed={Boolean(selectedProject && projectPromptMarkdown === null)}
+                projectPromptSaving={projectDraft.saving}
                 onProjectPromptSave={() => {
                   if (!projectPromptSaveDisabled && projectDraft.dirty) void projectDraft.save();
                 }}
                 onProjectSelect={selectProject}
                 projectPromptAvailable={projectPromptAvailable}
                 projectPromptDraft={projectDraft.draft}
-                displacedProjectPrompt={displacedDraft}
+                displacedProjectPrompt={displacedDraft?.home === home ? displacedDraft : null}
                 projectPromptPolicy={projectPromptPolicy}
                 projectPromptPolicyAvailable={projectPromptPolicyAvailable}
                 projectPromptSaveDisabled={projectPromptSaveDisabled}

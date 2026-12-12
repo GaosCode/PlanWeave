@@ -402,6 +402,7 @@ export const zhCnCatalog = {
   displacedProjectPrompt: "项目已变更，原项目的提示词草稿未保存。请在离开设置前复制草稿。",
   projectPrompt: "Project Prompt",
   projectPromptHint: "项目级执行策略，会纳入当前项目所有画布中每个 Block 的最终生效 Prompt。",
+  projectPromptReadFailed: "无法读取项目提示词。请刷新项目后重试。",
   projectPromptUnavailableHint: "打开项目后可编辑 Project Prompt。",
   saveProjectPrompt: "保存 Project Prompt",
   developerSettings: "开发者",

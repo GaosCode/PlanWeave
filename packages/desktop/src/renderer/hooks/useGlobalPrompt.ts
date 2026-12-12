@@ -14,9 +14,9 @@ export function useGlobalPrompt(
   planweaveHome: string,
   captureErrorClear?: CaptureDesktopErrorClear
 ) {
-  const [globalPromptMarkdown, setGlobalPromptMarkdown] = useState<string | null>(null);
-
   const home = useMemo(() => ({ planweaveHome }), [planweaveHome]);
+  const [confirmed, setConfirmed] = useState<{ home: typeof home; markdown: string } | null>(null);
+  const globalPromptMarkdown = confirmed?.home === home ? confirmed.markdown : null;
   const lifecycle = useRef({ home, mounted: false, generation: 0, write: 0 });
   useLayoutEffect(() => {
     lifecycle.current.home = home;
@@ -28,17 +28,16 @@ export function useGlobalPrompt(
     };
   }, [home]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: changing PlanWeave Home selects a different main-process prompt file.
   useEffect(() => {
     if (!bridge) return;
     let cancelled = false;
     const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const write = lifecycle.current.write;
-    setGlobalPromptMarkdown(null);
+    setConfirmed(null);
     void bridge
       .readGlobalPrompt()
       .then((markdown) => {
-        if (!cancelled && lifecycle.current.write === write) setGlobalPromptMarkdown(markdown);
+        if (!cancelled && lifecycle.current.write === write) setConfirmed({ home, markdown });
       })
       .catch((error: unknown) => {
         if (!cancelled && lifecycle.current.write === write) reportError(errorMessage(error));
@@ -46,7 +45,7 @@ export function useGlobalPrompt(
     return () => {
       cancelled = true;
     };
-  }, [planweaveHome, setError, captureErrorClear]);
+  }, [home, setError, captureErrorClear]);
 
   const updateGlobalPrompt = useCallback(
     async (markdown: string): Promise<boolean> => {
@@ -62,7 +61,7 @@ export function useGlobalPrompt(
       try {
         const updated = await bridge.updateGlobalPrompt(markdown);
         if (!current()) return false;
-        setGlobalPromptMarkdown(updated);
+        setConfirmed({ home, markdown: updated });
         return true;
       } catch (error) {
         if (current()) {

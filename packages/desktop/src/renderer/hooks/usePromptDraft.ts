@@ -1,76 +1,89 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-/** A confirmed prompt can advance without replacing an edited draft. */
+type PromptScope = { scope: string };
+type PromptEdit = {
+  selection: PromptScope;
+  baseline: string | null | undefined;
+  revision: number;
+  value: string;
+};
+type Submission = Pick<PromptEdit, "selection" | "revision" | "value"> & { write: number };
+
 export function usePromptDraft(
   scope: string,
   markdown: string | null | undefined,
   update: ((markdown: string) => Promise<boolean>) | undefined
 ) {
   const selection = useMemo(() => ({ scope }), [scope]);
-  const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
-  const [editDraft, setEditDraft] = useState<{
-    selection: typeof selection;
-    value: string;
-    startedFromPlaceholder: boolean;
-  } | null>(null);
-  const [submission, setSubmitted] = useState<{
-    selection: typeof selection;
-    value: string;
-  } | null>(null);
-  const submitted = submission?.selection === selection ? submission.value : null;
+  const lifecycle = useRef({ selection, mounted: false, write: 0, revision: 0 });
+  const [editDraft, setEditDraft] = useState<PromptEdit | null>(null);
+  const [submission, setSubmitted] = useState<Submission | null>(null);
+  const submitted = submission?.selection === selection ? submission : null;
   const confirmed = useMemo(
     () => (typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : markdown),
     [markdown]
   );
-  const lastConfirmed = useRef(confirmed);
-  const edited = editDraft?.selection === selection ? editDraft.value : null;
-  const draft = edited ?? markdown ?? "";
-  const dirty = edited !== null && edited !== confirmed;
+  const edited = editDraft?.selection === selection ? editDraft : null;
+  const rendered = useRef({ confirmed, edited });
+  const draft = edited?.value ?? markdown ?? "";
+  const dirty = edited !== null && edited.value !== confirmed;
   useLayoutEffect(() => {
-    lifecycle.current.selection = selection;
-    lifecycle.current.mounted = true;
-    lifecycle.current.generation += 1;
-    lifecycle.current.revision = 0;
+    lifecycle.current = { selection, mounted: true, write: 0, revision: 0 };
     setEditDraft(null);
     setSubmitted(null);
     return () => {
       lifecycle.current.mounted = false;
-      lifecycle.current.generation += 1;
     };
   }, [selection]);
   useLayoutEffect(() => {
     const awaitingDifferentWrite =
-      submitted !== null && submitted !== edited && lastConfirmed.current === confirmed;
-    lastConfirmed.current = confirmed;
-    if (edited !== null && edited === confirmed && !awaitingDifferentWrite) setEditDraft(null);
+      submitted !== null &&
+      submitted.value !== edited?.value &&
+      rendered.current.confirmed === confirmed;
+    rendered.current = { confirmed, edited };
+    if (edited && edited.value === confirmed && !awaitingDifferentWrite) setEditDraft(null);
   }, [edited, confirmed, submitted]);
   const edit = useCallback(
     (value: string) => {
-      if (lifecycle.current.selection !== selection || !lifecycle.current.mounted) return;
-      lifecycle.current.revision += 1;
+      const session = lifecycle.current;
+      if (session.selection !== selection || !session.mounted) return;
+      const revision = ++session.revision;
       setEditDraft((previous) => {
-        const startedFromPlaceholder = previous?.startedFromPlaceholder ?? confirmed === undefined;
-        if (startedFromPlaceholder && value === "") return null;
-        return { selection, value, startedFromPlaceholder };
+        const baseline = previous?.selection === selection ? previous.baseline : confirmed;
+        if (typeof baseline !== "string" ? value === "" : !submitted && value === baseline)
+          return null;
+        return { selection, value, baseline, revision };
       });
     },
-    [confirmed, selection]
+    [confirmed, selection, submitted]
   );
   const save = useCallback(async () => {
-    if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection)
+    const session = lifecycle.current;
+    if (
+      !update ||
+      !session.mounted ||
+      session.selection !== selection ||
+      rendered.current.confirmed !== confirmed ||
+      rendered.current.edited !== edited ||
+      (edited && edited.revision !== session.revision)
+    )
       return false;
-    const generation = lifecycle.current.generation;
-    const write = ++lifecycle.current.write;
-    const revision = lifecycle.current.revision;
-    const current = () =>
-      lifecycle.current.mounted &&
-      lifecycle.current.selection === selection &&
-      lifecycle.current.generation === generation &&
-      lifecycle.current.write === write;
-    setSubmitted({ selection, value: edited ?? confirmed ?? "" });
+    const receipt = {
+      selection,
+      write: ++session.write,
+      revision: session.revision,
+      value: edited?.value ?? confirmed ?? ""
+    };
+    const current = () => session.mounted && session.write === receipt.write;
+    setSubmitted(receipt);
     try {
       const accepted = await update(draft);
-      if (accepted && current() && lifecycle.current.revision === revision) setEditDraft(null);
+      if (!current()) return false;
+      if (accepted)
+        setEditDraft((previous) => {
+          if (!previous || previous.revision === receipt.revision) return null;
+          return { ...previous, baseline: receipt.value };
+        });
       return accepted;
     } catch {
       return false;

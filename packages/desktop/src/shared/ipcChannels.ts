@@ -159,6 +159,7 @@ export const desktopBridgeInvokeChannels = {
 
 export const desktopCommandChannels: ReadonlySet<string> = new Set([
   desktopBridgeInvokeChannels.updateProjectPrompt,
+  desktopBridgeInvokeChannels.updateProjectPromptPolicy,
   desktopBridgeInvokeChannels.getDesktopProjectSnapshot,
   desktopBridgeInvokeChannels.readProjectPrompt,
   desktopBridgeInvokeChannels.readProjectPromptPolicy,

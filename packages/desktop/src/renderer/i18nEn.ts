@@ -421,6 +421,7 @@ export const enCatalog = {
   projectPrompt: "Project Prompt",
   projectPromptHint:
     "Project-level execution policy included in every final prompt across this project's canvases.",
+  projectPromptReadFailed: "The project prompt could not be read. Refresh projects to try again.",
   projectPromptUnavailableHint: "Open a project to edit its Project Prompt.",
   saveProjectPrompt: "Save Project Prompt",
   developerSettings: "Developer",

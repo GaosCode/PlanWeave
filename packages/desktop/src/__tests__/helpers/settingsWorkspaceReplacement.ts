@@ -1,3 +1,4 @@
+import { testPromptDraftScenarios } from "./settingsPromptDraftScenarios";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { expect, it, vi } from "vitest";
@@ -122,6 +123,7 @@ async function staleCatalog() {
 }
 
 export function testWorkspaceReplacement() {
+  testPromptDraftScenarios();
   it.each([
     "name",
     "canvas"
@@ -293,15 +295,19 @@ export function testWorkspaceReplacement() {
     const displaced = screen.getByRole("textbox", { name: /unsaved project prompt/i });
     expect(displaced).toHaveAttribute("readonly");
     expect(displaced).toHaveValue(draft);
+    expect(screen.getByRole("alert")).toHaveTextContent(owner.name);
     await finish();
     expect(displaced).toHaveValue(draft);
     expect(textbox("Project")).toHaveValue(fail ? "" : backup);
     if (fail) {
       expect(textbox("Project")).toBeDisabled();
       expect(h.setError).toHaveBeenCalledWith("replacement unavailable");
+      expect(screen.getByText(/The project prompt could not be read/)).toBeVisible();
     }
     save("Project");
     expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
+    h.setHome("another-home");
+    expect(screen.queryByRole("textbox", { name: /unsaved project prompt/i })).toBeNull();
   });
 
   it.each([

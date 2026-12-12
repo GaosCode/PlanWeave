@@ -77,6 +77,35 @@ describe("runtime bridge handlers: graph and project", () => {
         code: "project_prompt_owner_changed",
         retryable: false
       });
+      const policy = join(workspaceRoot, "policy/prompt-policy.json");
+      await writeFile(policy, '{"includeGlobalPrompt":true,"other":42}');
+      await expect(
+        bridge.updateProjectPromptPolicy(rootPath, { includeGlobalPrompt: false }, identity)
+      ).resolves.toEqual({ includeGlobalPrompt: false });
+      const preserved = await readFile(policy);
+      expect(JSON.parse(preserved.toString())).toEqual({ includeGlobalPrompt: false, other: 42 });
+      const policyConflict = bridge.updateProjectPromptPolicy(
+        rootPath,
+        { includeGlobalPrompt: true },
+        { ...identity, createdAt: "2020-01-01T00:00:00.000Z" }
+      );
+      await expect(policyConflict).rejects.toBeInstanceOf(DesktopCommandError);
+      await expect(policyConflict).rejects.toMatchObject({
+        kind: "conflict",
+        code: "project_prompt_owner_changed",
+        message: expect.stringContaining("prompt policy was not saved"),
+        retryable: false
+      });
+      expect(await readFile(policy)).toEqual(preserved);
+      await writeFile(policy, '{"includeGlobalPrompt":"invalid"}');
+      await expect(
+        bridge.updateProjectPromptPolicy(rootPath, { includeGlobalPrompt: true }, identity)
+      ).rejects.toMatchObject({
+        kind: "unknown",
+        message: expect.stringContaining("must be a boolean")
+      });
+      expect(await readFile(policy, "utf8")).toBe('{"includeGlobalPrompt":"invalid"}');
+      await writeFile(policy, preserved);
       bindDesktopInspectorHome(electronMock.primarySender as Electron.WebContents, {
         home: "previous",
         generation: -1
@@ -87,6 +116,10 @@ describe("runtime bridge handlers: graph and project", () => {
       await expect(bridge.updateProjectPrompt(rootPath, "obsolete", identity)).rejects.toThrow(
         "previous PlanWeave Home"
       );
+      await expect(
+        bridge.updateProjectPromptPolicy(rootPath, { includeGlobalPrompt: true }, identity)
+      ).rejects.toThrow("previous PlanWeave Home");
+      expect(await readFile(policy)).toEqual(preserved);
       expect(await readFile(join(workspaceRoot, "policy/project-prompt.md"), "utf8")).toBe("saved");
     } finally {
       vi.unstubAllGlobals();

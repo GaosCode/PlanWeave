@@ -431,11 +431,19 @@ it.each([
   expect(await actual.readFile(other)).toEqual(before);
 });
 
-it("checks ownership again when a transient rename error triggers a retry", async () => {
+it.each([
+  "prompt",
+  "policy"
+])("checks %s ownership again when a transient rename error triggers a retry", async (field) => {
   process.env.PLANWEAVE_HOME = join(root, "home");
   const project = await initManagedProject("Retry");
   const { workspaceRoot, rootPath } = project;
-  const path = join("policy", "project-prompt.md");
+  const path = join("policy", field === "prompt" ? "project-prompt.md" : "prompt-policy.json");
+  if (field === "policy")
+    await actual.writeFile(
+      join(workspaceRoot, path),
+      '{"includeGlobalPrompt":true,"other":"unknown"}'
+    );
   const backup = join(root, "backup");
   const moved = join(root, "original");
   const original = await actual.readFile(join(workspaceRoot, path));
@@ -450,14 +458,28 @@ it("checks ownership again when a transient rename error triggers a retry", asyn
     throw Object.assign(new Error("busy"), { code: "EBUSY" });
   });
   await expect(
-    updateDesktopProjectPrompt({
-      projectRoot: rootPath,
-      expectedIdentity: project,
-      markdown: "new"
-    })
+    field === "prompt"
+      ? updateDesktopProjectPrompt({
+          projectRoot: rootPath,
+          expectedIdentity: project,
+          markdown: "new"
+        })
+      : updateDesktopProjectPromptPolicy({
+          projectRoot: rootPath,
+          expectedIdentity: project,
+          patch: { includeGlobalPrompt: false }
+        })
   ).rejects.toMatchObject({ code: "project_prompt_owner_changed" });
   expect(await actual.readFile(join(moved, path))).toEqual(original);
   expect(await actual.readFile(join(workspaceRoot, path), "utf8")).toBe("backup");
+  const temporary = (await actual.readdir(join(moved, "policy"))).filter((name) =>
+    name.endsWith(".tmp")
+  );
+  expect(temporary).toHaveLength(1);
+  expect((await actual.stat(join(moved, "policy", temporary[0]))).size).toBe(0);
+  expect(await actual.readFile(join(workspaceRoot, "policy", temporary[0]), "utf8")).toBe(
+    "sentinel"
+  );
 });
 
 it.each([
@@ -539,4 +561,91 @@ it.each([
     code: "project_read_owner_changed"
   });
   expect(reads).toBe(1);
+});
+
+for (const field of ["prompt", "policy"]) {
+  it.each([
+    "queued",
+    "temporary"
+  ])(`retires a Desktop ${field} write when Home changes at %s`, async (stage) => {
+    process.env.PLANWEAVE_HOME = join(root, "a");
+    const other = join(root, "b");
+    const project = await initOrOpenProject(root);
+    const { workspaceRoot, rootPath } = project;
+    const dir = join(workspaceRoot, "policy");
+    const target = join(dir, field === "policy" ? "prompt-policy.json" : "project-prompt.md");
+    if (field === "policy")
+      await actual.writeFile(target, '{"includeGlobalPrompt":true,"other":42}');
+    const original = await actual.readFile(target);
+    const originalMode = (await actual.stat(target)).mode;
+    const entered = deferred();
+    const release = deferred();
+    const holding = locks.withProjectMutationLock(workspaceRoot, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    let switched = false;
+    const changeHome = () => {
+      process.env.PLANWEAVE_HOME = other;
+      switched = true;
+    };
+    vi.mocked(fs.writeFile).mockImplementation(async (...args) => {
+      await actual.writeFile(...args);
+      if (stage === "temporary" && typeof args[0] !== "string") changeHome();
+    });
+    const lock = vi.spyOn(locks, "withProjectMutationLock");
+    const request = { projectRoot: rootPath, expectedIdentity: projectInstanceIdentity(project) };
+    const task =
+      field === "prompt"
+        ? updateDesktopProjectPrompt({ ...request, markdown: "pending text" })
+        : updateDesktopProjectPromptPolicy({ ...request, patch: { includeGlobalPrompt: false } });
+    try {
+      await vi.waitFor(() =>
+        expect(lock).toHaveBeenCalledWith(workspaceRoot, expect.any(Function))
+      );
+      if (stage === "queued") changeHome();
+    } finally {
+      lock.mockRestore();
+      release.resolve();
+      await holding;
+    }
+    await expect(task).rejects.toMatchObject({
+      kind: "conflict",
+      code: "project_prompt_owner_changed"
+    });
+    expect(switched).toBe(true);
+    expect(await actual.readFile(target)).toEqual(original);
+    expect((await actual.stat(target)).mode).toBe(originalMode);
+    expect((await actual.readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    await expect(actual.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+}
+
+it.each([
+  "prompt",
+  "policy"
+])("keeps a final %s rename I/O error distinct from a workspace conflict", async (field) => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const project = await initManagedProject("Write failure");
+  const dir = join(project.workspaceRoot, "policy");
+  const file = join(dir, field === "prompt" ? "project-prompt.md" : "prompt-policy.json");
+  if (field === "policy") await actual.writeFile(file, '{"includeGlobalPrompt":true,"other":42}');
+  const before = await actual.readFile(file);
+  const failure = Object.assign(new Error("Disk write failed"), { code: "EIO" });
+  vi.mocked(renameSync).mockImplementationOnce((_, destination) => {
+    expect(destination).toBe(file);
+    throw failure;
+  });
+  const request = {
+    projectRoot: project.rootPath,
+    expectedIdentity: projectInstanceIdentity(project)
+  };
+  const pending =
+    field === "prompt"
+      ? updateDesktopProjectPrompt({ ...request, markdown: "new" })
+      : updateDesktopProjectPromptPolicy({ ...request, patch: { includeGlobalPrompt: false } });
+  await expect(pending).rejects.toBe(failure);
+  expect(await actual.readFile(file)).toEqual(before);
+  expect((await actual.readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 });

@@ -43,9 +43,11 @@ type SettingsGeneralSectionProps = {
   onProjectPromptSave: () => void;
   onProjectSelect: (projectId: string) => void;
   projectPromptLoading?: boolean;
+  projectPromptReadFailed: boolean;
+  projectPromptSaving: boolean;
   projectPromptAvailable: boolean;
   projectPromptDraft: string;
-  displacedProjectPrompt?: string | null;
+  displacedProjectPrompt?: { scope: string; projectName: string; value: string } | null;
   projectPromptPolicy: ProjectPromptPolicy | null | undefined;
   projectPromptPolicyAvailable: boolean;
   projectPromptSaveDisabled: boolean;
@@ -100,6 +102,8 @@ export function SettingsGeneralSection({
   onProjectPromptSave,
   onProjectSelect,
   projectPromptLoading,
+  projectPromptReadFailed,
+  projectPromptSaving,
   projectPromptAvailable,
   projectPromptDraft,
   displacedProjectPrompt,
@@ -384,9 +388,11 @@ export function SettingsGeneralSection({
               <FieldDescription>
                 {projectPromptLoading
                   ? t("loadingProject")
-                  : projectPromptAvailable
-                    ? t("projectPromptHint")
-                    : t("projectPromptUnavailableHint")}
+                  : projectPromptReadFailed
+                    ? t("projectPromptReadFailed")
+                    : projectPromptAvailable
+                      ? t("projectPromptHint")
+                      : t("projectPromptUnavailableHint")}
               </FieldDescription>
             </FieldContent>
             <Select
@@ -410,12 +416,16 @@ export function SettingsGeneralSection({
           </div>
           {displacedProjectPrompt != null && (
             <div role="alert" className="space-y-2">
-              <FieldDescription>{t("displacedProjectPrompt")}</FieldDescription>
+              <FieldDescription>
+                <strong>{displacedProjectPrompt.projectName}</strong> ·{" "}
+                {t("displacedProjectPrompt")}
+              </FieldDescription>
               <Textarea
+                key={displacedProjectPrompt.scope}
                 name="displaced-project-prompt"
                 aria-label={t("displacedProjectPrompt")}
                 readOnly
-                value={displacedProjectPrompt}
+                value={displacedProjectPrompt.value}
               />
             </div>
           )}
@@ -432,9 +442,11 @@ export function SettingsGeneralSection({
               size="sm"
               variant="outline"
               disabled={!projectPromptAvailable || projectPromptSaveDisabled}
+              aria-busy={projectPromptSaving}
+              aria-label={t("saveProjectPrompt")}
               onClick={onProjectPromptSave}
             >
-              {t("saveProjectPrompt")}
+              {projectPromptSaving ? t("saving") : t("saveProjectPrompt")}
             </Button>
           </div>
         </Field>
