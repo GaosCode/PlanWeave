@@ -1,13 +1,21 @@
 import { useCallback, useRef, type MutableRefObject } from "react";
 import type { DesktopProjectSummary, ProjectPromptPolicy } from "@planweave-ai/runtime";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { compareProjectInstances, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { DesktopCommandError } from "../../shared/desktopCommandFailure";
 import { bridge, desktopCanvasReference } from "../bridge";
 import {
   captureDesktopErrorPublisher,
   type CaptureDesktopErrorClear
 } from "./useDesktopErrorState";
+import type { DesktopSelection } from "./desktopSelection";
 import type { useDesktopProjectSnapshot } from "./useDesktopProjectSnapshot";
+
+function samePolicyOwner(left: DesktopSelection, right: DesktopSelection) {
+  if (left === right) return true;
+  if (left.home !== right.home || !left.project || !right.project) return false;
+  const relation = compareProjectInstances(left.project, right.project);
+  return relation === "same" || relation === "moved";
+}
 
 function isOwnerConflict(error: unknown) {
   return error instanceof DesktopCommandError && error.code === "project_prompt_owner_changed";
@@ -19,6 +27,7 @@ function message(caught: unknown) {
 
 export function useDesktopPromptWrites({
   beginProjectRequest,
+  captureProjectSelection,
   selectedProject,
   selectedCanvasId,
   setProjectPromptMarkdown,
@@ -28,6 +37,7 @@ export function useDesktopPromptWrites({
   setError
 }: {
   beginProjectRequest: ReturnType<typeof useDesktopProjectSnapshot>["beginProjectRequest"];
+  captureProjectSelection: ReturnType<typeof useDesktopProjectSnapshot>["captureProjectSelection"];
   selectedProject: DesktopProjectSummary | null;
   selectedCanvasId: string | null;
   setProjectPromptMarkdown: (markdown: string | null) => void;
@@ -36,7 +46,8 @@ export function useDesktopPromptWrites({
   captureErrorClear?: CaptureDesktopErrorClear;
   setError: (message: string) => void;
 }) {
-  const promptWrites = useRef({ markdown: 0, policy: 0 });
+  const markdownWrite = useRef(0);
+  const policyWrites = useRef(new Set<{ selection: DesktopSelection }>());
   const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
     null
   );
@@ -49,23 +60,46 @@ export function useDesktopPromptWrites({
       const request = beginProjectRequest(canvas, "promptPolicy");
       if (!request.isSelectionCurrent()) return;
       const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
-      const write = ++promptWrites.current.policy;
-      const current = () => request.isSelectionCurrent() && promptWrites.current.policy === write;
-      const identity = projectInstanceIdentity(selectedProject);
+      const write = captureProjectSelection();
+      const pending = policyWrites.current;
+      for (const previous of pending) {
+        if (samePolicyOwner(previous.selection, write.selection)) pending.delete(previous);
+      }
+      pending.add(write);
       let confirmation: typeof request | undefined;
       try {
-        await bridge.updateProjectPromptPolicy(selectedProject.rootPath, patch, identity);
-        if (!current()) return;
-        confirmation = beginProjectRequest(canvas, "promptPolicy");
-        const policy = await bridge.readProjectPromptPolicy(selectedProject.rootPath, identity);
+        await bridge.updateProjectPromptPolicy(
+          selectedProject.rootPath,
+          patch,
+          projectInstanceIdentity(selectedProject)
+        );
+        if (!pending.has(write)) return;
+        const { selection } = captureProjectSelection();
+        const owner = selection.project;
+        if (!owner || !samePolicyOwner(write.selection, selection)) return;
+        confirmation = beginProjectRequest(
+          { projectRoot: owner.rootPath, canvasId: selection.canvasId },
+          "promptPolicy"
+        );
+        const policy = await bridge.readProjectPromptPolicy(
+          owner.rootPath,
+          projectInstanceIdentity(owner)
+        );
         if (confirmation.isCurrent()) setProjectPromptPolicy(policy);
       } catch (caught) {
-        if (current() && (!confirmation || confirmation.isCurrent())) reportError(message(caught));
+        if (
+          pending.has(write) &&
+          (confirmation ? confirmation.isCurrent() : request.isSelectionCurrent())
+        )
+          reportError(message(caught));
+      } finally {
+        pending.delete(write);
       }
     },
     [
       captureErrorClear,
       beginProjectRequest,
+      captureProjectSelection,
       selectedCanvasId,
       selectedProject,
       setError,
@@ -81,10 +115,10 @@ export function useDesktopPromptWrites({
         "prompt"
       );
       if (!request.isSelectionCurrent()) return false;
-      const write = ++promptWrites.current.markdown;
+      const write = ++markdownWrite.current;
       const publication = promptPublication.current;
       const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
-      const current = () => request.isSelectionCurrent() && promptWrites.current.markdown === write;
+      const current = () => request.isSelectionCurrent() && markdownWrite.current === write;
       try {
         const result = bridge.updateProjectPrompt(
           selectedProject.rootPath,

@@ -264,4 +264,107 @@ export function testPromptErrorOrder() {
       );
     });
   }
+
+  const owner = {
+    ...project,
+    workspaceDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 100 }
+  };
+  const other = {
+    ...project,
+    projectId: "other",
+    rootPath: "/other",
+    workspaceRoot: "/other",
+    workspaceDirectoryIdentity: { dev: 1, ino: 22, birthtimeMs: 200 }
+  };
+  const replacement = {
+    ...owner,
+    workspaceDirectoryIdentity: { ...owner.workspaceDirectoryIdentity, ino: 33 }
+  };
+  for (const initial of [true, false]) {
+    it.each([
+      "roundtrip",
+      "canvas",
+      "other write",
+      "loading",
+      "failure",
+      "replacement",
+      "home",
+      "other"
+    ] as const)(`reconciles a detached policy write from ${initial} after %s`, async (route) => {
+      const h = await harness();
+      const initialSnapshot = projectSnapshot({
+        projectPromptPolicy: { includeGlobalPrompt: initial },
+        projectPromptMarkdown: "body"
+      });
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValue(initialSnapshot);
+      await act(async () => h.current.loadProject(owner));
+      const pending = deferred<ProjectPromptPolicy>();
+      vi.mocked(h.bridge.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+      const write = h.current.updateProjectPromptPolicy({ includeGlobalPrompt: !initial });
+      const read = vi.mocked(h.bridge.readProjectPromptPolicy);
+      let loading: Promise<void> | undefined;
+      const delayed = deferred<typeof initialSnapshot>();
+      if (route === "canvas") await act(async () => h.current.loadProject(owner, "second"));
+      else {
+        await act(async () => h.current.loadProject(other));
+        if (route === "other write")
+          await act(async () =>
+            h.current.updateProjectPromptPolicy({ includeGlobalPrompt: initial })
+          );
+        if (route === "home") h.setHome("another-home");
+        if (route === "loading") {
+          vi.mocked(h.bridge.getDesktopProjectSnapshot).mockReturnValueOnce(delayed.promise);
+          await act(async () => {
+            loading = h.current.loadProject(owner);
+          });
+        } else if (route !== "other")
+          await act(async () =>
+            h.current.loadProject(route === "replacement" ? replacement : owner)
+          );
+      }
+      read.mockClear().mockResolvedValueOnce({ includeGlobalPrompt: !initial });
+      act(() => h.setError("current session"));
+      await act(async () => {
+        if (route === "failure") pending.reject(new Error("retired failure"));
+        else pending.resolve({ includeGlobalPrompt: !initial });
+        await write;
+        delayed.resolve(initialSnapshot);
+        await loading;
+      });
+      const follow = ["roundtrip", "canvas", "loading", "other write"].includes(route);
+      if (follow)
+        expect(read).toHaveBeenCalledExactlyOnceWith(
+          owner.rootPath,
+          projectInstanceIdentity(owner)
+        );
+      else expect(read).not.toHaveBeenCalled();
+      expect(h.current.projectPromptPolicy?.includeGlobalPrompt).toBe(follow ? !initial : initial);
+      expect(h.error).toBe("current session");
+    });
+  }
+
+  it.each([
+    "resolve",
+    "reject"
+  ] as const)("retires a roundtrip policy confirmation on a later toggle (%s)", async (outcome) => {
+    const h = await harness();
+    await act(async () => h.current.loadProject(owner));
+    const pending = deferred<ProjectPromptPolicy>();
+    const read = deferred<ProjectPromptPolicy>();
+    vi.mocked(h.bridge.updateProjectPromptPolicy).mockReturnValueOnce(pending.promise);
+    vi.mocked(h.bridge.readProjectPromptPolicy).mockReturnValueOnce(read.promise);
+    const write = h.current.updateProjectPromptPolicy({ includeGlobalPrompt: false });
+    await act(async () => h.current.loadProject(other));
+    await act(async () => h.current.loadProject(owner));
+    await act(async () => pending.resolve({ includeGlobalPrompt: false }));
+    expect(h.bridge.readProjectPromptPolicy).toHaveBeenCalledOnce();
+    await act(async () => h.current.updateProjectPromptPolicy({ includeGlobalPrompt: true }));
+    await act(async () => {
+      if (outcome === "resolve") read.resolve({ includeGlobalPrompt: false });
+      else read.reject(new Error("old read"));
+      await write;
+    });
+    expect(h.current.projectPromptPolicy?.includeGlobalPrompt).toBe(true);
+    expect(h.error).toBeNull();
+  });
 }

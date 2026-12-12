@@ -174,6 +174,7 @@ export function useDesktopProjectLoader({
   const { latestPromptWrite, updateProjectPrompt, updateProjectPromptPolicy } =
     useDesktopPromptWrites({
       beginProjectRequest,
+      captureProjectSelection,
       selectedProject,
       selectedCanvasId,
       setProjectPromptMarkdown,
