@@ -21,7 +21,11 @@ import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type { PendingCanvasWrite } from "./useDesktopProject";
-import { findManagedRenameProject, matchesProjectRenameIdentity } from "./projectRenameIdentity";
+import {
+  confirmManagedRenameDirectory,
+  findManagedRenameProject,
+  matchesProjectRenameIdentity
+} from "./projectRenameIdentity";
 import type {
   ApplyDesktopProjectSnapshotOptions,
   CurrentDesktopCanvasRef,
@@ -227,7 +231,7 @@ export function useDesktopProjectLoader({
   }
 
   const loadProject = useCallback(
-    async (
+    async function load(
       project: DesktopProjectSummary,
       requestedCanvasId?: string | null,
       existingSelection?: DesktopSelectionReceipt & { finishLoading: () => void },
@@ -244,7 +248,7 @@ export function useDesktopProjectLoader({
         reportError?: (message: string) => void;
         preparedSnapshot?: DesktopProjectSnapshot;
       } = {}
-    ) => {
+    ): Promise<void> {
       if (isOwnerCurrent?.() === false) return;
       const api = bridge;
       const canvasId = resolveProjectCanvasId(project, requestedCanvasId);
@@ -322,29 +326,21 @@ export function useDesktopProjectLoader({
           canvasRef,
           () => isCurrent() && request.graph.isCurrent() && revision === fileRevision()
         );
-      const confirmRenameDirectory = async () => {
-        let catalog: DesktopProjectSummary[] | null = null;
-        while (!catalog && isCurrent()) {
-          const pending = getPendingProjectOpen();
-          if (pending) {
-            await pending;
-            continue;
+      const confirmRenameDirectory = () =>
+        confirmManagedRenameDirectory(
+          project,
+          () => api.listProjects(),
+          isCurrent,
+          getPendingProjectOpen,
+          captureProjectNavigation,
+          async (catalog, owner) => {
+            stopPackageWatch();
+            publishProjectCatalog(catalog);
+            if (!owner) return clearInvalidRenameSelection();
+            const next = beginProjectSelection(owner, owner.activeCanvasId, true);
+            await load(owner, owner.activeCanvasId, next, { afterProjectRename: true });
           }
-          const navigation = captureProjectNavigation();
-          try {
-            const latest = await api.listProjects();
-            if (navigation.isCurrent()) catalog = latest;
-          } catch (caught) {
-            if (navigation.isCurrent()) throw caught;
-          }
-        }
-        if (!catalog || !isCurrent()) return false;
-        if (catalog.some((item) => matchesProjectRenameIdentity(item, project))) return true;
-        stopPackageWatch();
-        publishProjectCatalog(catalog);
-        clearInvalidRenameSelection();
-        return false;
-      };
+        );
       const finishPromptRead = beginPromptRead(() => isCurrent() && request.writeScope().prompt);
       try {
         try {
@@ -855,7 +851,8 @@ export function useDesktopProjectLoader({
         };
         const readRefreshedProject = async (
           project: DesktopProjectSummary,
-          accept?: () => boolean
+          accept?: () => boolean,
+          recoveringRename = Boolean(accept || recoveringDirectory)
         ): Promise<boolean | typeof retryProjectCatalog> => {
           if (!mayAdoptSelection()) return false;
           const writes = getPendingCanvasWrites(project.workspaceRoot);
@@ -876,7 +873,7 @@ export function useDesktopProjectLoader({
           return loadRefreshedProject(
             { ...project, activeCanvasId },
             activeCanvasId,
-            Boolean(accept || recoveringDirectory)
+            recoveringRename
           );
         };
         const requestedProject = options.selectProjectId
@@ -884,11 +881,8 @@ export function useDesktopProjectLoader({
           : null;
         if (options.managedRenameRecovery) {
           const { original, target } = options.managedRenameRecovery;
-          if (
-            requestedProject &&
-            requestedProject === findManagedRenameProject(nextProjects, original, target)
-          )
-            return await readRefreshedProject(requestedProject);
+          const owner = findManagedRenameProject(nextProjects, original, target);
+          if (owner) return await readRefreshedProject(owner, undefined, true);
           if (!describesSelection) publishProjectCatalog(nextProjects);
           return false;
         }
@@ -923,6 +917,8 @@ export function useDesktopProjectLoader({
           !matchesProjectRenameIdentity(currentProject, selectedAtRoot) &&
           !recovery
         ) {
+          const owner = findManagedRenameProject(nextProjects, selectedAtRoot, selectedAtRoot);
+          if (owner) return await readRefreshedProject(owner, undefined, true);
           if (!describesSelection) publishProjectCatalog(nextProjects);
           if (mayAdoptSelection()) clearInvalidRenameSelection();
           return true;

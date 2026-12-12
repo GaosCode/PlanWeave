@@ -191,7 +191,15 @@ export function sidebarManagedRenamePinScenarios(bridgeState: RenameBridgeState)
       expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBefore);
       expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(watchBefore);
     } else {
-      expect(output).toHaveTextContent('"graph":null');
+      expect(output).toHaveTextContent(`"selected":"${realOrigin.projectId}"`);
+      expect(output).toHaveTextContent(`Task at ${realOrigin.rootPath}`);
+      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          projectRoot: realOrigin.rootPath,
+          workspaceRoot: realOrigin.workspaceRoot,
+          canvasId: realOrigin.activeCanvasId
+        })
+      );
       expect(api.unwatchPackageFiles).toHaveBeenCalledWith(watchBefore);
       expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
         expect.objectContaining({ projectRoot: moved.rootPath })

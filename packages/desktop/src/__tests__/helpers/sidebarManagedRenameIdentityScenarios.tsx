@@ -68,6 +68,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     "B already open",
     "copy explicitly open",
     "no authentic project in the catalog",
+    "ambiguous physical identity",
+    "matching physical identity outside the registry",
     "a newer catalog while the receipt target snapshot is pending",
     "an older active canvas read without a newer catalog",
     "a native registration pending during replacement",
@@ -87,7 +89,9 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     const releaseB = deferred<void>();
     const catalogFailure = vi.fn();
     const explicitlyOpensCopy = order === "copy explicitly open";
-    const missingActual = order === "no authentic project in the catalog";
+    const ambiguous = order === "ambiguous physical identity";
+    const outside = order === "matching physical identity outside the registry";
+    const missingActual = order === "no authentic project in the catalog" || ambiguous || outside;
     const navigationPending = order.startsWith("a newer B navigation");
     const bFails = order.endsWith("then fails");
     const snapshotPending =
@@ -200,6 +204,19 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     const catalogWithCopy = missingActual
       ? [thirdProject, secondProject, copiedTarget]
       : [thirdProject, secondProject, copiedTarget, authenticTarget];
+    if (ambiguous) {
+      const root = "/tmp/sidebar-rename-test/projects/duplicate";
+      catalogWithCopy.push(authenticTarget, {
+        ...authenticTarget,
+        projectId: "duplicate",
+        rootPath: root,
+        workspaceRoot: root
+      });
+    }
+    if (outside) {
+      const root = "/tmp/different-home/projects/managed-final";
+      catalogWithCopy.push({ ...authenticTarget, rootPath: root, workspaceRoot: root });
+    }
     const startsWithGenuineTarget =
       snapshotPending || activeReadPending || nativeWatchPending || syncPending || completedRename;
     catalog = startsWithGenuineTarget
@@ -303,7 +320,9 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         ? secondProject
         : explicitlyOpensCopy
           ? copiedTarget
-          : null;
+          : missingActual
+            ? null
+            : authenticTarget;
     await waitFor(() => {
       expect(output).toHaveTextContent(
         missingActual ? '"pinned":[]' : `"pinned":["${authenticTarget.projectId}"]`

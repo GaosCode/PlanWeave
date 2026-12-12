@@ -49,7 +49,7 @@ function managedRegistry(project: ProjectIdentity): string | null {
     : null;
 }
 
-function managedLineage(project: ProjectIdentity): string | null {
+export function managedLineage(project: ProjectIdentity): string | null {
   const registry = managedRegistry(project);
   const identity = project.managedDirectoryIdentity;
   return registry && identity
@@ -61,6 +61,15 @@ function managedLineage(project: ProjectIdentity): string | null {
         identity.birthtimeMs
       ])
     : null;
+}
+
+export function indexManagedProjects(projects: DesktopProjectSummary[]) {
+  const byLineage = new Map<string, DesktopProjectSummary | null>();
+  for (const project of projects) {
+    const key = managedLineage(project);
+    if (key) byLineage.set(key, byLineage.has(key) ? null : project);
+  }
+  return byLineage;
 }
 
 function matchesPin(pin: BoundDesktopProjectPin, project: ProjectIdentity): boolean {
@@ -79,11 +88,7 @@ function reconcilePins(
   const pins = previous ?? legacyDesktopProjectPins(settings.pinnedProjectIds, home);
   if (!pins?.length) return pins;
   const byId = new Map(projects.map((project) => [project.projectId, project]));
-  const byLineage = new Map<string, DesktopProjectSummary | null>();
-  for (const project of projects) {
-    const key = managedLineage(project);
-    if (key) byLineage.set(key, byLineage.has(key) ? null : project);
-  }
+  const byLineage = indexManagedProjects(projects);
   const next = pins.map((pin) => {
     const atId = byId.get(pin.projectId);
     if (pin.status === "unbound") {

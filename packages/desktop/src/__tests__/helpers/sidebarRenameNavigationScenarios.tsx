@@ -641,17 +641,12 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       expect(api.watchPackageFiles).toHaveBeenLastCalledWith(watchBeforeRefresh);
       await publishFileEdit(secondProject, "B task after one file change");
     } else if (destination === "third") {
-      expect(output).not.toHaveTextContent('"selected":');
-      expect(output).toHaveTextContent('"canvas":null');
-      expect(output).toHaveTextContent('"graph":null');
-      expect(output).toHaveTextContent('"task":null');
       expect(output).toHaveTextContent('"loading":false');
       expect(screen.getByRole("alert")).toHaveTextContent(readError);
-      expect(screen.getByRole("button", { name: finalProject.name })).not.toHaveAttribute(
+      expect(screen.getByRole("button", { name: finalProject.name })).toHaveAttribute(
         "data-variant",
         "secondary"
       );
-      expect(api.watchPackageFiles).toHaveBeenLastCalledWith(originalWatch);
       expect(api.unwatchRuntimeState).toHaveBeenCalledWith(originalRuntimeWatch);
     }
 
@@ -659,7 +654,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
       expect.objectContaining({ projectRoot: otherProject.rootPath })
     );
-    if (navigation === "success" || destination === "third")
+    if (navigation === "success")
       await userEvent.click(screen.getByRole("button", { name: finalProject.name }));
     await waitFor(() => expect(output).toHaveTextContent('"task":"Final managed task"'));
     expect(output).toHaveTextContent(`"selected":"${finalProject.projectId}"`);
@@ -667,7 +662,8 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(finalProject.rootPath);
     await publishFileEdit(finalProject, "Final task after one file change");
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();
-    if (waitsForNewerCatalog) expect(screen.getByRole("alert")).toHaveTextContent(readError);
+    if (waitsForNewerCatalog || (navigation === "failure" && destination === "third"))
+      expect(screen.getByRole("alert")).toHaveTextContent(readError);
     else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 

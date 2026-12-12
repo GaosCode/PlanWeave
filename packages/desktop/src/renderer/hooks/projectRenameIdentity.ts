@@ -1,5 +1,9 @@
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
-import { matchesProjectIdentity } from "./useProjectPinSettings";
+import {
+  indexManagedProjects,
+  managedLineage,
+  matchesProjectIdentity
+} from "./useProjectPinSettings";
 
 export function matchesRenameDirectory(
   project: DesktopProjectSummary,
@@ -27,6 +31,11 @@ export function findManagedRenameProject(
   original: DesktopProjectSummary,
   target: DesktopProjectSummary
 ): DesktopProjectSummary | null {
+  const lineage = managedLineage(original);
+  if (lineage) {
+    if (target.managedDirectoryIdentity && managedLineage(target) !== lineage) return null;
+    return indexManagedProjects(catalog).get(lineage) ?? null;
+  }
   return (
     catalog.find(
       (project) =>
@@ -38,4 +47,36 @@ export function findManagedRenameProject(
     ) ??
     null
   );
+}
+
+export async function confirmManagedRenameDirectory(
+  project: DesktopProjectSummary,
+  listProjects: () => Promise<DesktopProjectSummary[]>,
+  isCurrent: () => boolean,
+  getPendingProjectOpen: () => Promise<void> | undefined,
+  captureProjectNavigation: () => { isCurrent: () => boolean },
+  relocate: (catalog: DesktopProjectSummary[], owner: DesktopProjectSummary | null) => Promise<void>
+) {
+  while (isCurrent()) {
+    const pending = getPendingProjectOpen();
+    if (pending) {
+      await pending;
+      continue;
+    }
+    const navigation = captureProjectNavigation();
+    let catalog: DesktopProjectSummary[];
+    try {
+      catalog = await listProjects();
+    } catch (caught) {
+      if (navigation.isCurrent()) throw caught;
+      continue;
+    }
+    if (!navigation.isCurrent()) continue;
+    if (!isCurrent()) return false;
+    const owner = findManagedRenameProject(catalog, project, project);
+    if (owner && matchesProjectRenameIdentity(owner, project)) return true;
+    await relocate(catalog, owner);
+    return false;
+  }
+  return false;
 }
