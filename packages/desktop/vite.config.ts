@@ -176,6 +176,7 @@ export default defineConfig({
               test: (id) =>
                 id.endsWith("/renderer/hooks/useInlineRename.ts") ||
                 id.endsWith("/renderer/hooks/useDesktopRenameActions.ts") ||
+                id.endsWith("/renderer/hooks/useDesktopProjectLoader.ts") ||
                 id.endsWith("/renderer/hooks/useProjectPinSettings.ts") ||
                 id.endsWith("/shared/desktopProjectPins.ts") ||
                 id.endsWith("/renderer/sidebar/ProjectSidebar.tsx"),
