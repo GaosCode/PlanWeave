@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -58,6 +59,14 @@ describe("runtime bridge handlers: graph and project", () => {
       const { bridge } = await import("../renderer/bridge");
       if (!bridge) throw new Error("Missing preload API");
       await expect(bridge.updateProjectPrompt(rootPath, "saved", identity)).resolves.toBe("saved");
+      await expect(bridge.readProjectPrompt(rootPath, identity)).resolves.toBe("saved");
+      await expect(
+        bridge.readProjectPrompt(rootPath, { ...identity, createdAt: "2020-01-01T00:00:00.000Z" })
+      ).rejects.toMatchObject({
+        kind: "conflict",
+        code: "project_read_owner_changed",
+        retryable: false
+      });
       const conflict = bridge.updateProjectPrompt(rootPath, "stale", {
         ...identity,
         createdAt: "2020-01-01T00:00:00.000Z"
@@ -72,6 +81,9 @@ describe("runtime bridge handlers: graph and project", () => {
         home: "previous",
         generation: -1
       });
+      await expect(bridge.readProjectPrompt(rootPath, identity)).rejects.toThrow(
+        "previous PlanWeave Home"
+      );
       await expect(bridge.updateProjectPrompt(rootPath, "obsolete", identity)).rejects.toThrow(
         "previous PlanWeave Home"
       );
@@ -104,18 +116,24 @@ describe("runtime bridge handlers: graph and project", () => {
   });
 
   it("rejects an incompatible project graph at the active canvas IPC boundary", async () => {
-    const { initWorkspace, projectGraphPath } = await import("@planweave-ai/runtime");
+    const { initWorkspace, projectGraphPath, getProjectOverview } = await import(
+      "@planweave-ai/runtime"
+    );
     const projectRoot = join(electronMock.userDataDir, "project");
     await mkdir(projectRoot);
     const { workspace } = await initWorkspace({ projectRoot });
     const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
     registerRuntimeBridgeHandlers();
+    const owner = projectInstanceIdentity(await getProjectOverview(workspace));
     const readActive = registeredHandler(desktopBridgeInvokeChannels.getActiveTaskCanvasId);
-    await expect(readActive(null, projectRoot)).resolves.toBe("default");
+    await expect(readActive(null, owner.rootPath, owner)).resolves.toBe("default");
     const graph = projectGraphPath(workspace);
     const manifest = JSON.parse(await readFile(graph, "utf8"));
     await writeFile(graph, JSON.stringify({ ...manifest, version: "unsupported" }));
-    await expect(readActive(null, projectRoot)).rejects.toThrow(/version/);
+    await expect(readActive(null, owner.rootPath, owner)).resolves.toMatchObject({
+      desktopCommandFailure: true,
+      error: { message: expect.stringMatching(/version/) }
+    });
   });
 
   it("resolves desktop canvas references through runtime task canvas workspace API", async () => {
@@ -184,11 +202,21 @@ describe("runtime bridge handlers: graph and project", () => {
     );
     expect(handler).toBeDefined();
 
-    const ref = { projectRoot: "/tmp/project", canvasId: "canvas-a" };
-    await handler?.(null, ref);
+    const { initManagedProject } = await import("@planweave-ai/runtime");
+    const owner = projectInstanceIdentity(await initManagedProject("Snapshot reader"));
+    const ref = { projectRoot: owner.rootPath, canvasId: "canvas-a" };
+    await expect(handler?.(null, ref)).resolves.toMatchObject({
+      desktopCommandFailure: true,
+      error: { message: expect.stringContaining("expectedIdentity") }
+    });
+    await expect(handler?.(null, ref, { ...owner, rootPath: "/other" })).resolves.toMatchObject({
+      desktopCommandFailure: true,
+      error: { message: expect.stringContaining("selected project") }
+    });
+    await handler?.(null, ref, owner);
 
     expect(runtimeMock.resolveTaskCanvasWorkspace).not.toHaveBeenCalled();
-    expect(runtimeMock.getDesktopProjectSnapshot).toHaveBeenCalledWith(ref);
+    expect(runtimeMock.getDesktopProjectSnapshot).toHaveBeenCalledExactlyOnceWith(ref, owner);
   });
 
   it("passes lightweight runtime refresh requests to runtime without pre-resolving the canvas", async () => {

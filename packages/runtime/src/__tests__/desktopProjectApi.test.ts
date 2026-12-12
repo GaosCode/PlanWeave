@@ -84,6 +84,23 @@ function resultReadPaths(resultsDir: string): string[] {
 }
 
 describe("desktop project API", () => {
+  it("retains metadata checks on filesystems without stable inode evidence", async () => {
+    const { root, init } = await createTestWorkspace();
+    vi.mocked(stat).mockImplementation(async (path, options) => {
+      const info = await actualFs.stat(path, options);
+      if (path === init.workspace.workspaceRoot) Object.assign(info, { ino: 0 });
+      return info;
+    });
+    const owner = await initOrOpenProject(root);
+    expect(owner.workspaceDirectoryIdentity).toBeUndefined();
+    await expect(renameProject(owner.projectId, "OK", owner)).resolves.toMatchObject({
+      name: "OK"
+    });
+    await expect(
+      renameProject(owner.projectId, "Wrong", { ...owner, createdAt: "2026-01-01T00:00:00Z" })
+    ).rejects.toThrow("replaced");
+  });
+
   it("resolves only registered project identities for Desktop project-scoped operations", async () => {
     const { root, init } = await createTestWorkspace();
     const resolvedRoot = await realpath(root);

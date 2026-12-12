@@ -56,9 +56,11 @@ async function readPolicyDocument(workspace: ProjectWorkspace): Promise<unknown>
 export async function readProjectPromptPolicy(
   projectRoot: PackageWorkspaceRef
 ): Promise<ProjectPromptPolicy> {
-  return normalizeProjectPromptPolicy(
-    await readPolicyDocument(await resolvePolicyWorkspace(projectRoot))
-  );
+  return readResolvedProjectPromptPolicy(await resolvePolicyWorkspace(projectRoot));
+}
+
+export async function readResolvedProjectPromptPolicy(workspace: ProjectWorkspace) {
+  return normalizeProjectPromptPolicy(await readPolicyDocument(workspace));
 }
 
 export async function updateProjectPromptPolicy(
@@ -95,13 +97,17 @@ export async function writeResolvedProjectPromptPolicy(
 export async function readProjectPrompt(projectRoot: PackageWorkspaceRef): Promise<string> {
   const workspace = await resolvePolicyWorkspace(projectRoot);
   try {
-    return await readFile(workspace.projectPromptFile, "utf8");
+    return await readResolvedProjectPrompt(workspace);
   } catch (error) {
     if (isNodeFileNotFoundError(error)) {
       return "";
     }
     throw error;
   }
+}
+
+export function readResolvedProjectPrompt(workspace: ProjectWorkspace) {
+  return readFile(workspace.projectPromptFile, "utf8");
 }
 
 export async function readProjectPromptBytes(projectRoot: PackageWorkspaceRef): Promise<number> {

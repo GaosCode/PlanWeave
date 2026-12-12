@@ -23,15 +23,16 @@ import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type { PendingCanvasWrite } from "./useDesktopProject";
 import {
-  captureManagedRenameDirectory,
   findManagedRenameProject,
   sameProjectInstance,
   projectInstanceIdentity
-} from "./projectRenameIdentity";
+} from "@planweave-ai/runtime/browser";
+import { captureManagedRenameDirectory } from "./projectRenameIdentity";
 import type {
   ApplyDesktopProjectSnapshotOptions,
   CurrentDesktopCanvasRef,
-  DesktopSelectionReceipt
+  DesktopSelectionReceipt,
+  useDesktopProjectSnapshot
 } from "./useDesktopProjectSnapshot";
 
 import {
@@ -48,6 +49,8 @@ export type DesktopGraphRefreshOptions = {
   onReadStarted?: (readSequence: number) => void;
 };
 
+type SnapshotState = ReturnType<typeof useDesktopProjectSnapshot>;
+
 type UseDesktopProjectLoaderArgs = {
   catalogPublication: MutableRefObject<number>;
   captureRenameCatalog: CaptureRenameCatalog;
@@ -59,25 +62,15 @@ type UseDesktopProjectLoaderArgs = {
     canvasId: string | null,
     preserveError?: boolean
   ) => DesktopSelectionReceipt & { finishLoading: () => void };
-  beginSelectionIntent: ReturnType<
-    typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
-  >["beginSelectionIntent"];
+  beginSelectionIntent: SnapshotState["beginSelectionIntent"];
   captureErrorClear?: CaptureDesktopErrorClear;
   captureProjectNavigation: () => DesktopSelectionReceipt;
-  captureProjectSelection: ReturnType<
-    typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
-  >["captureProjectSelection"];
+  captureProjectSelection: SnapshotState["captureProjectSelection"];
 
-  beginProjectRequest: ReturnType<
-    typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
-  >["beginProjectRequest"];
+  beginProjectRequest: SnapshotState["beginProjectRequest"];
   autoSelectInitialProject: boolean;
-  beginSnapshotRequest: ReturnType<
-    typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
-  >["beginSnapshotRequest"];
-  applyDesktopProjectSnapshot: ReturnType<
-    typeof import("./useDesktopProjectSnapshot").useDesktopProjectSnapshot
-  >["applyDesktopProjectSnapshot"];
+  beginSnapshotRequest: SnapshotState["beginSnapshotRequest"];
+  applyDesktopProjectSnapshot: SnapshotState["applyDesktopProjectSnapshot"];
   clearProjectSelection: () => void;
   currentCanvasRef: MutableRefObject<CurrentDesktopCanvasRef>;
   getRenameRecovery: (
@@ -277,7 +270,10 @@ export function useDesktopProjectLoader({
       ) => {
         if (!current()) return;
         try {
-          const markdown = await api.readProjectPrompt(project.rootPath);
+          const markdown = await api.readProjectPrompt(
+            project.rootPath,
+            projectInstanceIdentity(project)
+          );
           if (current()) {
             setProjectPromptMarkdown(markdown);
             confirmWatchedPrompt(watch, markdown);
@@ -337,7 +333,9 @@ export function useDesktopProjectLoader({
         try {
           let initial: DesktopProjectSnapshot;
           try {
-            initial = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
+            initial =
+              preparedSnapshot ??
+              (await api.getDesktopProjectSnapshot(canvasRef, projectInstanceIdentity(project)));
           } catch (caught) {
             if (verifyRenameDirectory && !(await confirmRenameDirectory())) return;
             throw caught;
@@ -403,6 +401,7 @@ export function useDesktopProjectLoader({
             do {
               latest = await readWatchedProjectSnapshot(
                 api,
+                project,
                 canvasRef,
                 preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
                 fileRevision,
@@ -598,7 +597,7 @@ export function useDesktopProjectLoader({
           () => options.isOwnerCurrent?.() !== false && writeScope().prompt
         );
         const snapshot = await bridge
-          .getDesktopProjectSnapshot(canvasRef)
+          .getDesktopProjectSnapshot(canvasRef, projectInstanceIdentity(selectedProject))
           .finally(finishPromptRead);
         if (!assertCurrent()) return;
         if (options.requireGraph) requireDesktopSnapshotGraph(snapshot);

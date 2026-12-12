@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
@@ -54,7 +55,10 @@ describe("local project navigation while another project is reading", () => {
       });
     });
     await waitFor(() =>
-      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(newerProject.rootPath)
+      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(
+        newerProject.rootPath,
+        projectInstanceIdentity(newerProject)
+      )
     );
     if (outcome === "cancelled by settings") h.view.version += 1;
     await act(async () => {
@@ -107,7 +111,9 @@ describe("local project navigation while another project is reading", () => {
     });
     if (timing === "before the newer opening") {
       await act(async () => write.reject(new Error("old selection timed out")));
-      await waitFor(() => expect(read).toHaveBeenCalledWith(project.rootPath));
+      await waitFor(() =>
+        expect(read).toHaveBeenCalledWith(project.rootPath, projectInstanceIdentity(project))
+      );
     }
     await act(async () => h.result.current.local.openLocalProject(newerProject));
     expect(h.setError).toHaveBeenLastCalledWith(newerError.message);
@@ -285,7 +291,10 @@ describe("project prompt while selecting a canvas", () => {
       expect(button).toBeDisabled();
     }
     await act(async () => selection.resolve(secondCanvasId));
-    expect(read).toHaveBeenCalledWith({ projectRoot: project.rootPath, canvasId: secondCanvasId });
+    expect(read).toHaveBeenCalledWith(
+      { projectRoot: project.rootPath, canvasId: secondCanvasId },
+      projectInstanceIdentity(project)
+    );
     await act(async () => {
       snapshot.resolve(projectSnapshot({ projectPromptMarkdown: original }));
       await opening;

@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { deferred, projectSnapshot, successfulFileSync } from "./desktopProjectFixtures";
@@ -68,10 +69,13 @@ export function registerHistoryBoundaryTests() {
       await waitFor(() =>
         expect(ui.current().shell.selectedCanvasId).toBe(lastCanvas.activeCanvasId)
       );
-      expect(ui.snapshot).toHaveBeenCalledWith({
-        projectRoot: source.rootPath,
-        canvasId: lastCanvas.activeCanvasId
-      });
+      expect(ui.snapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: lastCanvas.activeCanvasId
+        },
+        projectInstanceIdentity(source)
+      );
       if (outcome !== "success") expect(ui.error).toHaveBeenLastCalledWith(message);
     });
   });
@@ -124,10 +128,13 @@ export function registerHistoryBoundaryTests() {
       .mockRejectedValue(new Error("current redo"));
     const first = ui.current().graphWorkspace.handleUndoGraph();
     await waitFor(() =>
-      expect(ui.snapshot).toHaveBeenCalledWith({
-        projectRoot: source.rootPath,
-        canvasId: "default"
-      })
+      expect(ui.snapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: "default"
+        },
+        projectInstanceIdentity(source)
+      )
     );
     expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
     const second = ui.current().graphWorkspace.handleRedoGraph();
@@ -309,10 +316,13 @@ export function registerHistoryBoundaryTests() {
       response.resolve({ ok: true });
     });
     await waitFor(() =>
-      expect(ui.snapshot).toHaveBeenCalledWith({
-        projectRoot: source.rootPath,
-        canvasId: source.activeCanvasId
-      })
+      expect(ui.snapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: source.activeCanvasId
+        },
+        projectInstanceIdentity(source)
+      )
     );
     await act(async () => {
       oldFiles.reject(new Error("obsolete registration"));

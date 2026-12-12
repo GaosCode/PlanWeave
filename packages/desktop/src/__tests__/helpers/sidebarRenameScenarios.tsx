@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +11,13 @@ import type {
 import { desktopCommandBridge } from "../../renderer/desktopCommandBridge";
 import { graph } from "./graphFixtures";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
-import { deferred, layout, projectDiagnostics, projectSnapshot } from "./desktopProjectFixtures";
+import {
+  deferred,
+  layout,
+  projectDiagnostics,
+  projectSnapshot,
+  renameFixtureProject
+} from "./desktopProjectFixtures";
 
 import {
   initialProject,
@@ -31,10 +38,10 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
   let api: DesktopBridgeApi;
   let listeners: Set<(event: DesktopPackageFileChangeEvent) => void>;
   const onError = vi.fn();
-  const persistProject: DesktopBridgeApi["renameProject"] = async (projectId, name) => {
+  const persistProject: DesktopBridgeApi["renameProject"] = async (projectId, name, expected) => {
     const current = database.find((item) => item.projectId === projectId);
     if (!current) throw new Error("Unknown fixture project");
-    const updated = { ...current, name };
+    const updated = renameFixtureProject(current, name, { ...expected, projectId });
     database = database.map((item) => (item === current ? updated : item));
     return updated;
   };
@@ -122,7 +129,8 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       kind: "managed" as const,
       sourceRoot: null,
       rootPath: "/tmp/sidebar-rename-test/projects/P-001",
-      workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001"
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001",
+      managedDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 123 }
     };
     vi.mocked(api.readProjectPrompt).mockResolvedValue("# Renamed prompt");
     database[0] = managed;
@@ -135,7 +143,7 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     const unsubscribe = desktopCommandBridge(api).onPackageFileChanged(observed);
     const input = await openRename("project", target === "unselected" ? "other" : "main");
     const gate = deferred<ReturnType<typeof projectSnapshot>>();
-    vi.mocked(api.getDesktopProjectSnapshot).mockImplementationOnce(() => gate.promise);
+    vi.mocked(api.getDesktopProjectSnapshot).mockImplementation(() => gate.promise);
     if (target === "selected managed") {
       vi.mocked(api.renameProject).mockImplementationOnce(async (_id, name) => {
         const updated = {
@@ -299,11 +307,17 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
       await userEvent.click(screen.getByRole("button", { name: "Refresh projects" }));
       await waitFor(() => expect(output).toHaveTextContent('"graph":"Current refreshed graph"'));
       await waitFor(() => expect(output).toHaveTextContent('"loading":false'));
-      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
-      expect(api.getDesktopProjectSnapshot).toHaveBeenLastCalledWith({
-        projectRoot: secondProject.rootPath,
-        canvasId: "canvas-main"
-      });
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+        secondProject.rootPath,
+        projectInstanceIdentity(secondProject)
+      );
+      expect(api.getDesktopProjectSnapshot).toHaveBeenLastCalledWith(
+        {
+          projectRoot: secondProject.rootPath,
+          canvasId: "canvas-main"
+        },
+        projectInstanceIdentity(secondProject)
+      );
       refreshedWatch = vi.mocked(api.watchPackageFiles).mock.calls.at(-1)?.[0];
       expect(refreshedWatch).toMatchObject({
         projectRoot: secondProject.rootPath,
@@ -678,7 +692,10 @@ export function sidebarRenameScenarios(bridgeState: RenameBridgeState) {
     await userEvent.click(refresh);
     await waitFor(() => expect(output).toHaveTextContent('"graph":"Fresh same-canvas graph"'));
     await waitFor(() => expect(output).toHaveTextContent('"loading":false'));
-    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(initialProject.rootPath);
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      initialProject.rootPath,
+      projectInstanceIdentity(initialProject)
+    );
     const recoveredWatch = watches.mock.calls.at(-1)?.[0];
     expect(recoveredWatch).toMatchObject({
       projectRoot: initialProject.rootPath,

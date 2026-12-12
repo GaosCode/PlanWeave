@@ -56,6 +56,9 @@ export function projectRenameArguments(
       workspaceRoot: project.workspaceRoot,
       ...(project.managedDirectoryIdentity
         ? { managedDirectoryIdentity: project.managedDirectoryIdentity }
+        : {}),
+      ...(project.workspaceDirectoryIdentity
+        ? { workspaceDirectoryIdentity: project.workspaceDirectoryIdentity }
         : {})
     }
   ];

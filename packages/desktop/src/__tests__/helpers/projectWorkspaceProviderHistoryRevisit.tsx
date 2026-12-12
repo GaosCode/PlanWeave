@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { deferred, projectSnapshot } from "./desktopProjectFixtures";
@@ -57,10 +58,13 @@ export function registerHistoryRevisitTests() {
     });
     expect(overview).toHaveBeenCalledExactlyOnceWith(source.rootPath);
     expect(ui.current().shell.selectedCanvasId).toBe(committed.activeCanvasId);
-    expect(ui.snapshot).toHaveBeenLastCalledWith({
-      projectRoot: source.rootPath,
-      canvasId: committed.activeCanvasId
-    });
+    expect(ui.snapshot).toHaveBeenLastCalledWith(
+      {
+        projectRoot: source.rootPath,
+        canvasId: committed.activeCanvasId
+      },
+      projectInstanceIdentity(source)
+    );
     expect(ui.error).toHaveBeenLastCalledWith("current history failure");
     expect(ui.error).not.toHaveBeenCalledWith("retired warning");
     expect(record).not.toHaveBeenCalled();

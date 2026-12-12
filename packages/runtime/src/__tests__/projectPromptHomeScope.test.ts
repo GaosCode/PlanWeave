@@ -1,3 +1,5 @@
+import { getDesktopProjectSnapshot } from "../desktop/graph/projectSnapshotModel.js";
+import { projectInstanceIdentity } from "../projectInstance.js";
 import * as fs from "node:fs/promises";
 import { renameSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,6 +7,9 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as roots from "../fs/projectRootIdentity.js";
 import {
+  readDesktopActiveTaskCanvasId,
+  readDesktopProjectPrompt,
+  readDesktopProjectPromptPolicy,
   initManagedProject,
   initOrOpenProject,
   listProjects,
@@ -453,4 +458,85 @@ it("checks ownership again when a transient rename error triggers a retry", asyn
   ).rejects.toMatchObject({ code: "project_prompt_owner_changed" });
   expect(await actual.readFile(join(moved, path))).toEqual(original);
   expect(await actual.readFile(join(workspaceRoot, path), "utf8")).toBe("backup");
+});
+
+it.each([
+  "before",
+  "canvas",
+  "prompt",
+  "policy",
+  "publication",
+  "Home"
+] as const)("rejects snapshot ownership changes at %s", async (stage) => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const owner = await initManagedProject("Snapshot owner");
+  const { rootPath, workspaceRoot } = owner;
+  const copy = join(root, "copy");
+  await actual.cp(workspaceRoot, copy, { recursive: true });
+  await actual.writeFile(join(copy, "policy/project-prompt.md"), "Other workspace");
+  let changed = false;
+  const replace = () => {
+    changed = true;
+    if (stage === "Home") process.env.PLANWEAVE_HOME = join(root, "different");
+    else {
+      renameSync(workspaceRoot, join(root, "moved"));
+      renameSync(copy, workspaceRoot);
+    }
+  };
+  if (stage === "before") replace();
+  const path = join(
+    workspaceRoot,
+    stage === "canvas"
+      ? "project-graph.json"
+      : stage === "policy"
+        ? "policy/prompt-policy.json"
+        : "policy/project-prompt.md"
+  );
+  await actual.writeFile(join(workspaceRoot, "policy/prompt-policy.json"), "{}");
+  let bodyRead = false;
+  vi.mocked(fs.readFile).mockImplementation(async (file, options) => {
+    const text = await actual.readFile(file, options);
+    if (file === path) bodyRead = true;
+    if (
+      !changed &&
+      (stage === "publication"
+        ? bodyRead && file === join(workspaceRoot, "project.json")
+        : file === path)
+    )
+      replace();
+    return text;
+  });
+  await expect(
+    getDesktopProjectSnapshot(
+      { projectRoot: rootPath, canvasId: "default" },
+      projectInstanceIdentity(owner)
+    )
+  ).rejects.toMatchObject({ code: "project_read_owner_changed", kind: "conflict" });
+  expect(changed).toBe(true);
+});
+
+it.each([
+  ["policy/project-prompt.md", readDesktopProjectPrompt],
+  ["policy/prompt-policy.json", readDesktopProjectPromptPolicy],
+  ["project-graph.json", readDesktopActiveTaskCanvasId]
+] as const)("refuses a late %s result from a replaced external workspace", async (file, read) => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const owner = await initOrOpenProject(root);
+  const { workspaceRoot } = owner;
+  const copy = join(root, "copy");
+  await actual.writeFile(join(workspaceRoot, "policy/prompt-policy.json"), "{}");
+  await actual.cp(workspaceRoot, copy, { recursive: true });
+  let reads = 0;
+  vi.mocked(fs.readFile).mockImplementation(async (path, options) => {
+    const data = await actual.readFile(path, options);
+    if (path === join(workspaceRoot, file) && ++reads === 1) {
+      renameSync(workspaceRoot, join(root, "moved"));
+      renameSync(copy, workspaceRoot);
+    }
+    return data;
+  });
+  await expect(read(owner.rootPath, projectInstanceIdentity(owner))).rejects.toMatchObject({
+    code: "project_read_owner_changed"
+  });
+  expect(reads).toBe(1);
 });

@@ -1,4 +1,10 @@
-import type { ValidationIssue } from "../../types.js";
+import {
+  assertProjectRootIdentity,
+  captureProjectRootIdentity
+} from "../../fs/projectRootIdentity.js";
+import { sameFileIdentity } from "../../projectInstance.js";
+import { resolveProjectWorkspace } from "../../project.js";
+import type { PackageWorkspaceRef, ValidationIssue } from "../../types.js";
 import type { ProjectCanvasAggregationContext } from "./projectCanvasAggregation.js";
 import {
   appendProjectProjectionDiagnostic,
@@ -28,14 +34,22 @@ import {
   type DesktopStatisticsProjection
 } from "./statisticsIndexModel.js";
 
-async function readDesktopProjectProjectionCapture(projectRoot: string): Promise<{
+async function readDesktopProjectProjectionCapture(projectRoot: PackageWorkspaceRef): Promise<{
   context: DesktopProjectProjectionContext;
   sourceCache: CachedProjectProjection;
   snapshot: CachedProjectProjection;
 }> {
   const key = projectProjectionKey(projectRoot);
   const cached = getCachedDesktopProjectProjection(key);
-  const next = await buildDesktopProjectProjection(projectRoot, cached);
+  const workspace =
+    typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
+  const identity = await captureProjectRootIdentity(workspace.workspaceRoot);
+  const next = await buildDesktopProjectProjection(
+    workspace,
+    identity && sameFileIdentity(cached?.directoryIdentity, identity) ? cached : undefined
+  );
+  await assertProjectRootIdentity(workspace.workspaceRoot, identity);
+  next.directoryIdentity = identity;
   setCachedDesktopProjectProjection(key, next);
   const context = {
     key,
@@ -48,13 +62,13 @@ async function readDesktopProjectProjectionCapture(projectRoot: string): Promise
 }
 
 export async function readDesktopProjectProjectionContext(
-  projectRoot: string
+  projectRoot: PackageWorkspaceRef
 ): Promise<DesktopProjectProjectionContext> {
   return (await readDesktopProjectProjectionCapture(projectRoot)).context;
 }
 
 export async function readDesktopProjectProjection(
-  projectRoot: string
+  projectRoot: PackageWorkspaceRef
 ): Promise<DesktopProjectProjection> {
   return (await readDesktopProjectProjectionContext(projectRoot)).projection;
 }

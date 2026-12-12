@@ -350,7 +350,10 @@ export type DesktopBridgeApi = {
   ): Promise<DesktopTaskCanvasSummary>;
   removeTaskCanvas(projectRoot: string, canvasId: string): Promise<DesktopTaskCanvasSummary[]>;
   selectTaskCanvas(projectRoot: string, canvasId: string): Promise<string>;
-  getActiveTaskCanvasId(projectRoot: string): Promise<string | null>;
+  getActiveTaskCanvasId(
+    projectRoot: string,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<string | null>;
   getProjectOverview(projectRoot: string): Promise<DesktopProjectSummary>;
   getCanvasGraphViewModel(projectRoot: string): Promise<DesktopCanvasGraphViewModel>;
   getCanvasMapLayout(projectRoot: string): Promise<DesktopCanvasMapLayout>;
@@ -360,7 +363,10 @@ export type DesktopBridgeApi = {
    */
   saveCanvasMapLayout(projectRoot: string, layout: unknown): Promise<DesktopCanvasMapLayout>;
   resetCanvasMapLayout(projectRoot: string): Promise<DesktopCanvasMapLayout>;
-  getDesktopProjectSnapshot(ref: DesktopCanvasReference): Promise<DesktopProjectSnapshot>;
+  getDesktopProjectSnapshot(
+    ref: DesktopCanvasReference,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<DesktopProjectSnapshot>;
   getDesktopGraphDiagnostics(ref: DesktopCanvasReference): Promise<DesktopGraphDiagnostics>;
   getGraphViewModel(ref: DesktopCanvasReference): Promise<DesktopGraphViewModel>;
   getTaskDetail(ref: DesktopCanvasReference, taskId: string): Promise<DesktopTaskDetail>;
@@ -381,13 +387,19 @@ export type DesktopBridgeApi = {
   getProjectExecutionPlan(projectRoot: string): Promise<DesktopProjectExecutionPlan>;
   readGlobalPrompt(): Promise<string>;
   updateGlobalPrompt(markdown: string): Promise<string>;
-  readProjectPrompt(projectRoot: string): Promise<string>;
+  readProjectPrompt(
+    projectRoot: string,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<string>;
   updateProjectPrompt(
     projectRoot: string,
     markdown: string,
     expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
   ): Promise<string>;
-  readProjectPromptPolicy(projectRoot: string): Promise<ProjectPromptPolicy>;
+  readProjectPromptPolicy(
+    projectRoot: string,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<ProjectPromptPolicy>;
   updateProjectPromptPolicy(
     projectRoot: string,
     patch: DesktopProjectPromptPolicyRequest["patch"],

@@ -105,6 +105,7 @@ export function useGraphHistoryActions({
           } else {
             const snapshot = await preparePersistedCanvas(
               api,
+              project,
               desktopCanvasReference(project, canvasId),
               ownsOpening
             );

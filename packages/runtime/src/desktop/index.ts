@@ -6,6 +6,9 @@ export {
   listProjects,
   openProject,
   renameProject,
+  readDesktopProjectPrompt,
+  readDesktopProjectPromptPolicy,
+  readDesktopActiveTaskCanvasId,
   updateDesktopProjectPrompt,
   updateDesktopProjectPromptPolicy,
   removeProject,
@@ -77,6 +80,7 @@ export {
   desktopTaskTitleSaveOptionsSchema
 } from "./types/desktopBridgeInputSchemas.js";
 export {
+  desktopProjectReadRequestSchema,
   desktopProjectPromptRequestSchema,
   desktopProjectPromptPolicyRequestSchema,
   desktopProjectRenameRequestSchema

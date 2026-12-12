@@ -16,7 +16,7 @@ import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
-import { sameProjectInstance } from "./projectRenameIdentity";
+import { sameProjectInstance } from "@planweave-ai/runtime/browser";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
 import {
   recoverManagedProjectSelection,

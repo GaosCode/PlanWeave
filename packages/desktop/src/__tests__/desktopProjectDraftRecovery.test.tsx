@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
@@ -147,11 +148,17 @@ describe("project draft import recovery selection", () => {
     await expect(
       stat(join(f.project.workspaceRoot, "canvases", "imported", "package"))
     ).rejects.toMatchObject({ code: "ENOENT" });
-    expect(f.api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(f.project.rootPath);
-    expect(f.api.getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: f.project.rootPath,
-      canvasId: "default"
-    });
+    expect(f.api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      f.project.rootPath,
+      projectInstanceIdentity(f.project)
+    );
+    expect(f.api.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: f.project.rootPath,
+        canvasId: "default"
+      },
+      projectInstanceIdentity(f.project)
+    );
     expect(f.result.current.selectedCanvasId).toBe("default");
     expect(f.result.current.graph).not.toBeNull();
     expect(f.result.current.todoGroups).not.toBeNull();

@@ -7,6 +7,7 @@ import { resolveProjectWorkspace } from "../../project.js";
 import { projectGraphPath } from "../../projectGraph/index.js";
 import { loadRuntimeReadonly, type RuntimeContext } from "../../taskManager/runtimeContext.js";
 import type {
+  PackageWorkspaceRef,
   FileFingerprint,
   PackageFileSnapshot,
   ProjectWorkspace,
@@ -164,8 +165,11 @@ async function cacheCanvasRuntimeInputFromSnapshot(
   }
 }
 
-async function buildProjectInputFingerprint(projectRoot: string): Promise<ProjectInputFingerprint> {
-  const workspace = await resolveProjectWorkspace(projectRoot);
+async function buildProjectInputFingerprint(
+  projectRoot: PackageWorkspaceRef
+): Promise<ProjectInputFingerprint> {
+  const workspace =
+    typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
   return {
     projectFile: await optionalFileStatFingerprint(workspace.projectFile),
     projectGraphFile: await optionalFileStatFingerprint(projectGraphPath(workspace)),
@@ -543,10 +547,11 @@ async function buildCanvasCacheEntry(input: {
 }
 
 export async function buildDesktopProjectProjection(
-  projectRoot: string,
+  source: PackageWorkspaceRef,
   cached: CachedProjectProjection | undefined
 ): Promise<CachedProjectProjection> {
   const diagnostics: ValidationIssue[] = [];
+  const projectRoot = typeof source === "string" ? source : source.rootPath;
   const runtimeInputsByCanvas = new Map<string, CanvasRuntimeInput | null>();
   const runtimesByCanvas = new Map<string, RuntimeContext>();
   const aggregation = await captureProjectionPart(
@@ -554,7 +559,7 @@ export async function buildDesktopProjectProjection(
     "project aggregation",
     projectRoot,
     () =>
-      loadProjectCanvasAggregation(projectRoot, {
+      loadProjectCanvasAggregation(source, {
         loadRuntimeSnapshot: (workspace, canvasId) =>
           loadCanvasRuntimeSnapshot(
             workspace,
@@ -566,7 +571,7 @@ export async function buildDesktopProjectProjection(
           )
       })
   );
-  const projectFingerprint = await buildProjectInputFingerprint(projectRoot);
+  const projectFingerprint = await buildProjectInputFingerprint(source);
   const projectInputsChanged =
     !cached ||
     cached.version !== desktopProjectProjectionCacheVersion ||

@@ -8,11 +8,11 @@ import type { useDesktopProject } from "./useDesktopProject";
 import type { DesktopSelectionReceipt } from "./useDesktopProjectSnapshot";
 import {
   findManagedRenameProject,
-  matchesProjectRenameIdentity,
-  projectIdentityKey,
+  sameProjectInstance,
   projectInstanceIdentity,
-  matchesRenameDirectory
-} from "./projectRenameIdentity";
+  compareProjectInstances
+} from "@planweave-ai/runtime/browser";
+import { projectIdentityKey } from "./projectRenameIdentity";
 import type {
   ProjectRenameHandler,
   RenameRequest,
@@ -104,13 +104,12 @@ export function useDesktopProjectRenamePublication({
     (project: DesktopProjectSummary, catalog: DesktopProjectSummary[]) => {
       if (
         Array.from(pendingManagedRenames.current).some((request) =>
-          matchesProjectRenameIdentity(project, request.original)
+          sameProjectInstance(project, request.original)
         )
       )
         return { project: null };
       const recovery = pendingManagedRenameRecovery.current;
-      if (!recovery?.isCurrent() || !matchesProjectRenameIdentity(project, recovery.original))
-        return null;
+      if (!recovery?.isCurrent() || !sameProjectInstance(project, recovery.original)) return null;
       return {
         project: findManagedRenameProject(catalog, recovery.original, recovery.target),
         accept: () => {
@@ -129,8 +128,7 @@ export function useDesktopProjectRenamePublication({
       const sequence = ++actionSequence.current;
       const identity = projectIdentityKey(project);
       const catalogReadAtStart = catalogReadPublication.current;
-      const matchesProject = (item: DesktopProjectSummary) =>
-        matchesProjectRenameIdentity(item, project);
+      const matchesProject = (item: DesktopProjectSummary) => sameProjectInstance(item, project);
       const pending = pendingManagedRenames.current;
       const request = { original: project, sequence };
       if (project.kind === "managed" && session !== null) pending.add(request);
@@ -155,23 +153,23 @@ export function useDesktopProjectRenamePublication({
         const catalogAtReceipt = catalogReadPublication.current;
         const reconcile =
           catalogAtReceipt !== catalogReadAtStart ||
-          (managedMove && (confirmManagedMove || !matchesRenameDirectory(updated, project))) ||
+          (managedMove &&
+            (confirmManagedMove || compareProjectInstances(updated, project) !== "moved")) ||
           (managedMove &&
             (Array.from(session.values()).some(
               (earlier) =>
                 earlier.sequence < sequence &&
                 earlier.managedTarget &&
-                matchesProjectRenameIdentity(project, earlier.managedTarget)
+                sameProjectInstance(project, earlier.managedTarget)
             ) ||
               Array.from(pending).some(
                 (earlier) =>
                   earlier.sequence < sequence &&
                   earlier.original.projectId !== project.projectId &&
                   earlier.original.createdAt === project.createdAt &&
-                  matchesRenameDirectory(project, earlier.original)
+                  compareProjectInstances(project, earlier.original) === "moved"
               )));
-        const matchesUpdated = (item: DesktopProjectSummary) =>
-          matchesProjectRenameIdentity(item, updated);
+        const matchesUpdated = (item: DesktopProjectSummary) => sameProjectInstance(item, updated);
         const deferSelectionRecovery = () => {
           const current = getSelectedProject();
           if (!isRenameCurrent() || !managedMove || !current || !matchesProject(current)) return;
@@ -339,7 +337,7 @@ export async function recoverManagedProjectSelection({
       selection.isCurrent() &&
       recovery.isCurrent() &&
       current !== null &&
-      matchesProjectRenameIdentity(current, original)
+      sameProjectInstance(current, original)
     );
   };
   let catalog = recovery.catalog;

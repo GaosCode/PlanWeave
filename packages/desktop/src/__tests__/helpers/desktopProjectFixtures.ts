@@ -1,3 +1,4 @@
+import { sameProjectInstance, type ProjectIdentity } from "@planweave-ai/runtime/browser";
 import type {
   DesktopGraphDiagnostics,
   DesktopGraphDiagnosticIssue,
@@ -114,4 +115,13 @@ export function projectDiagnostics(
     },
     diagnostics
   };
+}
+
+export function renameFixtureProject(
+  current: DesktopProjectSummary,
+  name: string,
+  expected: ProjectIdentity
+) {
+  if (!sameProjectInstance(current, expected)) throw new Error("Project was replaced");
+  return { ...current, name };
 }

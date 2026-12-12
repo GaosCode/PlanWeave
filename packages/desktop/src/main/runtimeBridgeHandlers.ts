@@ -8,7 +8,8 @@ import type { DesktopBridgeMainInvokeMethod } from "../shared/ipcChannels.js";
 import {
   autoRunActivityChangedChannel,
   autoRunChangedChannel,
-  desktopBridgeInvokeChannels
+  desktopBridgeInvokeChannels,
+  desktopCommandChannels
 } from "../shared/ipcChannels.js";
 import { handleDesktopCommand } from "./desktopCommandHandler.js";
 import { runtimeBridgeHandlers } from "./runtimeBridgeHandlerRegistry.js";
@@ -27,7 +28,7 @@ function registerRuntimeHandler<M extends DesktopBridgeMainInvokeMethod>(method:
     return handler(event, ...args);
   };
   const channel = desktopBridgeInvokeChannels[method];
-  if (method === "updateProjectPrompt") {
+  if (desktopCommandChannels.has(channel)) {
     handleDesktopCommand(channel, admitted);
   } else {
     ipcMain.handle(channel, admitted);

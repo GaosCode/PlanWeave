@@ -1,4 +1,11 @@
 import {
+  compareProjectInstances,
+  findManagedRenameProject,
+  projectInstanceIdentity,
+  sameProjectInstance
+} from "@planweave-ai/runtime/browser";
+import { project, renameFixtureProject } from "./helpers/desktopProjectFixtures";
+import {
   createManagedProjectId,
   getProjectOverview,
   initManagedProject,
@@ -66,10 +73,9 @@ it.each([
 });
 
 it.each([
-  ["managed", "with a directory identity", true],
-  ["managed", "with metadata only", false],
-  ["external", "with metadata only", false]
-] as const)("renames a %s project through IPC %s while preserving its original creation time", async (kind, _identityDescription, includeDirectoryIdentity) => {
+  "managed",
+  "external"
+] as const)("requires a %s directory identity when available and preserves creation time through IPC", async (kind) => {
   const sourceRoot = join(directory, "external-source");
   await mkdir(sourceRoot);
   const project =
@@ -78,6 +84,12 @@ it.each([
       : await initOrOpenProject(sourceRoot);
   const { projectId, createdAt, rootPath, workspaceRoot } = project;
 
+  const metadata = { createdAt, kind, rootPath, workspaceRoot };
+  const previous = await readFile(join(workspaceRoot, "project.json"));
+  await expect(
+    runtimeBridgeProjectHandlers.renameProject(event, projectId, "Missing proof", metadata)
+  ).rejects.toThrow("replaced");
+  expect(await readFile(join(workspaceRoot, "project.json"))).toEqual(previous);
   const renamed = await runtimeBridgeProjectHandlers.renameProject(
     event,
     projectId,
@@ -87,9 +99,8 @@ it.each([
       kind,
       rootPath,
       workspaceRoot,
-      ...(includeDirectoryIdentity
-        ? { managedDirectoryIdentity: project.managedDirectoryIdentity }
-        : {})
+      managedDirectoryIdentity: project.managedDirectoryIdentity,
+      workspaceDirectoryIdentity: project.workspaceDirectoryIdentity
     }
   );
 
@@ -318,3 +329,155 @@ for (const kind of ["managed", "external"] as const) {
     });
   }
 }
+
+const evidence = { dev: 1, ino: 2, birthtimeMs: 3 };
+const managedAt = (projectId: string, home = "/home-a") => ({
+  ...project,
+  projectId,
+  kind: "managed" as const,
+  sourceRoot: null,
+  rootPath: `${home}/projects/${projectId}`,
+  workspaceRoot: `${home}/projects/${projectId}`,
+  managedDirectoryIdentity: evidence
+});
+const original = managedAt("original");
+const missing = { ...original, managedDirectoryIdentity: undefined };
+const moved = managedAt("moved");
+const external = {
+  ...project,
+  workspaceRoot: "/home-a/projects/ext",
+  workspaceDirectoryIdentity: evidence
+};
+const changed = { ...evidence, ino: 7 };
+const replacement = { ...original, managedDirectoryIdentity: changed };
+
+it.each([
+  ["same", original, { ...original, name: "New" }, "same", true],
+  ["other Home", original, managedAt("original", "/home-b"), "replaced", false],
+  [
+    "other creation",
+    original,
+    { ...original, createdAt: "2026-06-01T00:00:00.000Z" },
+    "replaced",
+    false
+  ],
+  [
+    "other kind",
+    original,
+    { ...missing, kind: "external" as const, workspaceDirectoryIdentity: evidence },
+    "replaced",
+    false
+  ],
+  [
+    "dev",
+    original,
+    { ...original, managedDirectoryIdentity: { ...evidence, dev: 4 } },
+    "replaced",
+    false
+  ],
+  ["ino", original, replacement, "replaced", false],
+  [
+    "birthtime",
+    original,
+    { ...original, managedDirectoryIdentity: { ...evidence, birthtimeMs: 8 } },
+    "replaced",
+    false
+  ],
+  ["moved", original, moved, "moved", false],
+  ["missing expected", missing, original, "unverified", false],
+  ["missing current", original, missing, "unverified", false],
+  ["no reliable identity", missing, missing, "unverified", true],
+  ["source link change", external, { ...external, sourceRoot: null }, "same", true],
+  [
+    "external copy",
+    external,
+    { ...external, workspaceDirectoryIdentity: changed },
+    "replaced",
+    false
+  ],
+  [
+    "external move",
+    external,
+    { ...external, workspaceRoot: "/home-b/projects/ext" },
+    "replaced",
+    false
+  ]
+] as const)("matches instance and simulated write decisions for %s", (_, owner, current, result, writable) => {
+  const expected = projectInstanceIdentity(owner);
+  expect(compareProjectInstances(expected, current)).toBe(result);
+  expect(sameProjectInstance(expected, current)).toBe(writable);
+  const rename = () => renameFixtureProject(current, "Saved", expected);
+  if (writable) expect(rename().name).toBe("Saved");
+  else expect(rename).toThrow("replaced");
+});
+
+it("only resolves one matching managed instance inside the original registry", () => {
+  const final = managedAt("final");
+  expect(findManagedRenameProject([replacement, final], original, moved)).toBe(final);
+  expect(findManagedRenameProject([final, moved], original, moved)).toBeNull();
+  expect(findManagedRenameProject([moved], original, replacement)).toBeNull();
+  expect(findManagedRenameProject([moved], original, missing)).toBeNull();
+  expect(findManagedRenameProject([moved], missing, moved)).toBeNull();
+  expect(findManagedRenameProject([managedAt("final", "/home-b")], original, moved)).toBeNull();
+  expect(findManagedRenameProject([external], external, external)).toBeNull();
+});
+
+it.each([
+  "managed",
+  "external"
+] as const)("binds snapshot, active canvas and direct %s reads to the same workspace", async (kind) => {
+  const source = join(directory, "source");
+  await mkdir(source);
+  const project =
+    kind === "managed"
+      ? await initManagedProject("Desktop reads")
+      : await initOrOpenProject(source);
+  const { workspaceRoot, rootPath } = project;
+  const identity = projectInstanceIdentity(project);
+  const ref = { projectRoot: rootPath, canvasId: "default" };
+  const api = runtimeBridgeProjectHandlers;
+  const prompt = join(workspaceRoot, "policy/project-prompt.md");
+  await writeFile(prompt, "");
+  await expect(api.readProjectPrompt(event, rootPath, identity)).resolves.toBe("");
+  await expect(api.getDesktopProjectSnapshot(event, ref, identity)).resolves.toMatchObject({
+    projectPromptMarkdown: "",
+    projectPromptPolicy: { includeGlobalPrompt: true }
+  });
+  await expect(api.getActiveTaskCanvasId(event, rootPath, identity)).resolves.toBe("default");
+  await rename(prompt, prompt + ".saved");
+  await expect(api.readProjectPrompt(event, rootPath, identity)).rejects.toMatchObject({
+    code: "ENOENT"
+  });
+  const partial = await api.getDesktopProjectSnapshot(event, ref, identity);
+  expect(partial.projectPromptMarkdown).toBeNull();
+  expect(partial.diagnostics).toContainEqual(
+    expect.objectContaining({ path: "projectPromptMarkdown", code: "desktop_snapshot_part_failed" })
+  );
+  expect(partial.graph).not.toBeNull();
+  await writeFile(prompt, "Readable independently");
+  await expect(
+    api.getDesktopProjectSnapshot(event, { ...ref, canvasId: "unknown" }, identity)
+  ).resolves.toMatchObject({ graph: null, projectPromptMarkdown: "Readable independently" });
+  const old = join(directory, "moved");
+  await rename(workspaceRoot, old);
+  await cp(old, workspaceRoot, { recursive: true });
+  await writeFile(prompt, "Replacement");
+  for (const read of [
+    () => api.readProjectPrompt(event, rootPath, identity),
+    () => api.readProjectPromptPolicy(event, rootPath, identity),
+    () => api.getActiveTaskCanvasId(event, rootPath, identity),
+    () => api.getDesktopProjectSnapshot(event, ref, identity)
+  ])
+    await expect(read()).rejects.toMatchObject({
+      kind: "conflict",
+      code: "project_read_owner_changed"
+    });
+  const fresh = projectInstanceIdentity(await getProjectOverview(rootPath));
+  await expect(api.readProjectPrompt(event, rootPath, fresh)).resolves.toBe("Replacement");
+  await expect(api.getDesktopProjectSnapshot(event, ref, fresh)).resolves.toMatchObject({
+    projectPromptMarkdown: "Replacement"
+  });
+  await expect(api.readProjectPromptPolicy(event, rootPath, fresh)).resolves.toEqual({
+    includeGlobalPrompt: true
+  });
+});

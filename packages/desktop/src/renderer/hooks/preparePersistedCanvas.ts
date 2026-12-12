@@ -1,13 +1,19 @@
-import type { DesktopBridgeApi, DesktopCanvasReference } from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import type {
+  DesktopBridgeApi,
+  DesktopCanvasReference,
+  DesktopProjectSummary
+} from "@planweave-ai/runtime";
 import { requireDesktopSnapshotGraph } from "./useDesktopProjectSnapshot";
 import { packageFileSyncErrorMessage } from "./usePackageFileSync";
 
 export async function preparePersistedCanvas(
   api: DesktopBridgeApi,
+  project: DesktopProjectSummary,
   ref: DesktopCanvasReference,
   isCurrent: () => boolean
 ) {
-  const snapshot = await api.getDesktopProjectSnapshot(ref);
+  const snapshot = await api.getDesktopProjectSnapshot(ref, projectInstanceIdentity(project));
   if (!isCurrent()) return;
   requireDesktopSnapshotGraph(snapshot);
   const synced = await api.refreshPackageFileChanges(ref);

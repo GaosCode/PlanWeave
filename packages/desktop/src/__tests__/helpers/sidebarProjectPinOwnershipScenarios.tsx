@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -110,7 +111,10 @@ export function sidebarProjectPinOwnershipScenarios(bridgeState: RenameBridgeSta
     const refresh = screen.getByRole("button", { name: "Refresh projects" });
     await userEvent.click(refresh);
     if (scenario === "opened B") {
-      expect(api.getActiveTaskCanvasId).toHaveBeenCalledWith(owner.rootPath);
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledWith(
+        owner.rootPath,
+        projectInstanceIdentity(owner)
+      );
       await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
       await waitFor(() => expect(output).toHaveTextContent(`Task at ${secondProject.rootPath}`));
       await act(async () => read.resolve());

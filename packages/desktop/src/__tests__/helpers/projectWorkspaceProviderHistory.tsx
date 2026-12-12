@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -238,10 +239,13 @@ export function registerProjectWorkspaceHistoryTests() {
         expect(ui.current().shell.selectedProject?.projectId).toBe(selected.projectId);
         expect(ui.current().shell.selectedCanvasId).toBe(selectedCanvas);
         if (refreshCommitted)
-          expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith({
-            projectRoot: source.rootPath,
-            canvasId: selectedCanvas
-          });
+          expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
+            {
+              projectRoot: source.rootPath,
+              canvasId: selectedCanvas
+            },
+            projectInstanceIdentity(source)
+          );
         else expect(ui.snapshot).not.toHaveBeenCalled();
         expect(ui.error).not.toHaveBeenCalled();
         expect(getOverview).toHaveBeenCalledTimes(pendingOverview || refreshCommitted ? 1 : 0);
@@ -307,10 +311,13 @@ export function registerProjectWorkspaceHistoryTests() {
       expect(ui.current().shell.selectedProject?.projectId).toBe(source.projectId);
       expect(ui.current().shell.selectedCanvasId).toBe("default");
       expect(ui.current().graphWorkspace.graph).toBeTruthy();
-      expect(ui.snapshot).toHaveBeenCalledWith({
-        projectRoot: source.rootPath,
-        canvasId: "default"
-      });
+      expect(ui.snapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: "default"
+        },
+        projectInstanceIdentity(source)
+      );
       expect(recordSelection).not.toHaveBeenCalled();
     });
 
@@ -328,10 +335,13 @@ export function registerProjectWorkspaceHistoryTests() {
       await act(async () => {
         operation = ui.current().graphWorkspace.handleUndoGraph();
       });
-      expect(ui.snapshot).toHaveBeenCalledWith({
-        projectRoot: source.rootPath,
-        canvasId: next.activeCanvasId
-      });
+      expect(ui.snapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: next.activeCanvasId
+        },
+        projectInstanceIdentity(source)
+      );
       await act(async () => {
         await ui.current().shell.loadProject(other, other.activeCanvasId);
       });

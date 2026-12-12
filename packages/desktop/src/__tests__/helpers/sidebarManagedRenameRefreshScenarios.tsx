@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -23,8 +24,9 @@ const managed: DesktopProjectSummary = {
   ...initialProject,
   kind: "managed",
   sourceRoot: null,
-  rootPath: "/tmp/sidebar-rename-test/projects/managed",
-  workspaceRoot: "/tmp/sidebar-rename-test/projects/managed"
+  rootPath: "/tmp/sidebar-rename-test/projects/P-001",
+  workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001",
+  managedDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 123 }
 };
 const moved = {
   ...managed,
@@ -306,7 +308,10 @@ export function sidebarManagedRenameRefreshScenarios(bridgeState: RenameBridgeSt
       scene.receipt.resolve();
       await listStarted.promise;
     });
-    expect(api.getActiveTaskCanvasId).not.toHaveBeenCalledWith(moved.rootPath);
+    expect(api.getActiveTaskCanvasId).not.toHaveBeenCalledWith(
+      moved.rootPath,
+      projectInstanceIdentity(moved)
+    );
     const bTakesOver = scenario === "B takes over";
     if (bTakesOver) {
       await scene.openB();
@@ -325,7 +330,10 @@ export function sidebarManagedRenameRefreshScenarios(bridgeState: RenameBridgeSt
     const currentCanvas = bTakesOver ? defaultCanvas : alternateCanvas;
     await scene.expectCanvas(current, currentCanvas);
     if (!bTakesOver)
-      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(moved.rootPath);
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+        moved.rootPath,
+        projectInstanceIdentity(moved)
+      );
     await scene.editWatchedCanvas(current, currentCanvas);
   });
 }

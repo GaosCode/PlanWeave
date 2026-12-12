@@ -1,6 +1,11 @@
 import { resolve } from "node:path";
 import { listPendingImportRecoveries } from "../importRecoveryApi.js";
-import { readProjectPrompt, readProjectPromptPolicy } from "../../projectPromptPolicy.js";
+import type { ProjectIdentity } from "../../projectInstance.js";
+import { withDesktopProjectRead } from "../projectApi.js";
+import {
+  readResolvedProjectPrompt,
+  readResolvedProjectPromptPolicy
+} from "../../projectPromptPolicy.js";
 import { createProjectGraphClaimGuardFromAggregation } from "../../taskManager/projectGraphClaimGuard.js";
 import { getDesktopLayout, getDesktopLayoutForPackage } from "../layoutApi.js";
 import { resolveTaskCanvasWorkspace } from "../canvasApi.js";
@@ -103,15 +108,27 @@ function selectedGraphContextFromProjectTodoContext(
 }
 
 export async function getDesktopProjectSnapshot(
-  ref: DesktopCanvasReference
+  ref: DesktopCanvasReference,
+  expected?: ProjectIdentity
+): Promise<DesktopProjectSnapshot> {
+  return withDesktopProjectRead(ref.projectRoot, expected, (workspace, check) =>
+    readSnapshot(workspace, ref.canvasId, check)
+  );
+}
+
+async function readSnapshot(
+  workspace: ProjectWorkspace,
+  canvasId: DesktopCanvasReference["canvasId"],
+  check: () => Promise<void>
 ): Promise<DesktopProjectSnapshot> {
   const diagnostics: ValidationIssue[] = [];
   const selectedWorkspace: SelectedWorkspaceResult = await resolveTaskCanvasWorkspace(
-    ref.projectRoot,
-    ref.canvasId
+    workspace,
+    canvasId
   )
     .then((workspace) => ({ ok: true, workspace }) as const)
     .catch((error: unknown) => ({ ok: false, error }) as const);
+  await check();
   const getSelectedWorkspace = () => {
     if (!selectedWorkspace.ok) {
       throw selectedWorkspace.error;
@@ -119,8 +136,9 @@ export async function getDesktopProjectSnapshot(
     return selectedWorkspace.workspace;
   };
   const projectProjection: SnapshotResult<DesktopProjectProjection> = await captureResult(() =>
-    readDesktopProjectProjection(ref.projectRoot)
+    readDesktopProjectProjection(workspace)
   );
+  await check();
   if (projectProjection.ok) {
     appendDesktopDiagnostics(diagnostics, projectProjection.value.diagnostics);
   }
@@ -138,6 +156,14 @@ export async function getDesktopProjectSnapshot(
       : await captureResult(() => loadDesktopGraphViewModelContext(selectedWorkspace.workspace))
     : { ok: false, error: selectedWorkspace.error };
 
+  const readPolicyPart = async <T>(
+    label: string,
+    read: (owner: ProjectWorkspace) => Promise<T>
+  ) => {
+    const value = await captureSnapshotPart(diagnostics, label, () => read(workspace));
+    await check();
+    return value;
+  };
   const [
     projectPromptMarkdown,
     projectPromptPolicy,
@@ -148,12 +174,8 @@ export async function getDesktopProjectSnapshot(
     statistics,
     pendingImportRecoveries
   ] = await Promise.all([
-    captureSnapshotPart(diagnostics, "projectPromptMarkdown", () =>
-      readProjectPrompt(ref.projectRoot)
-    ),
-    captureSnapshotPart(diagnostics, "projectPromptPolicy", () =>
-      readProjectPromptPolicy(ref.projectRoot)
-    ),
+    readPolicyPart("projectPromptMarkdown", readResolvedProjectPrompt),
+    readPolicyPart("projectPromptPolicy", readResolvedProjectPromptPolicy),
     captureSnapshotPart(diagnostics, "graph", async () =>
       buildGraphViewModel(unwrapSnapshotResult(selectedGraphContext))
     ),
@@ -175,16 +197,17 @@ export async function getDesktopProjectSnapshot(
     captureSnapshotPart(diagnostics, "statistics", async () => {
       const projection = await buildDesktopProjectStatisticsProjectionFromProjection(
         unwrapSnapshotResult(projectProjection),
-        ref.projectRoot
+        workspace.rootPath
       );
       appendDesktopDiagnostics(diagnostics, projection.diagnostics);
       return projection.statistics;
     }),
     captureSnapshotPart(diagnostics, "pendingImportRecoveries", () =>
-      listPendingImportRecoveries(ref.projectRoot)
+      listPendingImportRecoveries(workspace)
     )
   ]);
 
+  await check();
   return {
     projectPromptMarkdown,
     projectPromptPolicy,

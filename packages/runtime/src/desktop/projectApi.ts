@@ -1,3 +1,9 @@
+import {
+  projectDirectoryFields,
+  sameProjectInstance,
+  sameFileIdentity,
+  type ProjectIdentity
+} from "../projectInstance.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { withCanvasStorageReplacement } from "../package/withCanvasStorageMutation.js";
 import {
@@ -11,7 +17,6 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { optionalReaddir, optionalStat } from "../fs/optionalFile.js";
 import {
   captureProjectRootIdentity,
-  hasReliableProjectRootIdentity,
   assertProjectRootIdentity,
   type ProjectRootIdentity
 } from "../fs/projectRootIdentity.js";
@@ -31,6 +36,8 @@ import {
 } from "../project.js";
 import { readProjectMetadataFile } from "../projectMetadata.js";
 import {
+  readResolvedProjectPrompt,
+  readResolvedProjectPromptPolicy,
   projectPromptPolicyPath,
   writeResolvedProjectPromptPolicy
 } from "../projectPromptPolicy.js";
@@ -93,22 +100,23 @@ async function projectSummary(
     getActiveTaskCanvasId(workspace),
     listTaskCanvases(workspace)
   ]);
-  await assertProjectRootIdentity(workspace.workspaceRoot, directoryIdentity);
+  const workspaceRoot = join(
+    workspace.planweaveHome,
+    "projects",
+    desktopRegisteredProjectIdSchema.parse(project.id)
+  );
+  await assertProjectRootIdentity(workspaceRoot, directoryIdentity);
   const kind = project.kind === "managed" ? "managed" : "external";
   return {
     projectId: project.id,
     name: project.name,
     createdAt: project.createdAt,
     kind,
-    rootPath: project.rootPath,
+    rootPath: kind === "managed" ? workspaceRoot : project.rootPath,
     sourceRoot:
       kind === "managed" ? (project.sourceRoot ?? null) : (project.sourceRoot ?? project.rootPath),
-    workspaceRoot: workspace.workspaceRoot,
-    ...(hasReliableProjectRootIdentity(directoryIdentity)
-      ? kind === "managed"
-        ? { managedDirectoryIdentity: directoryIdentity }
-        : { workspaceDirectoryIdentity: directoryIdentity }
-      : {}),
+    workspaceRoot,
+    ...projectDirectoryFields(kind, directoryIdentity),
     activeCanvasId,
     taskCanvases
   };
@@ -253,6 +261,17 @@ async function withRegisteredProjectMetadataMutation<T>(
   });
 }
 
+function registeredIdentity(entry: NonNullable<Awaited<ReturnType<typeof readRegisteredProject>>>) {
+  return {
+    projectId: entry.project.id,
+    createdAt: entry.project.createdAt,
+    kind: entry.workspace.kind,
+    rootPath: entry.project.rootPath,
+    workspaceRoot: entry.workspaceRoot,
+    ...projectDirectoryFields(entry.workspace.kind, entry.rootIdentity)
+  };
+}
+
 function assertExpectedProjectIdentity(
   entry: Awaited<ReturnType<typeof readRegisteredProject>>,
   projectId: string,
@@ -260,30 +279,71 @@ function assertExpectedProjectIdentity(
   operation: "rename" | "prompt" | "policy" = "rename"
 ): void {
   if (!expected) return;
-  const expectedDirectory =
-    expected.kind === "managed"
-      ? expected.managedDirectoryIdentity
-      : expected.workspaceDirectoryIdentity;
-  const currentDirectory = entry?.rootIdentity;
   if (
-    entry?.project.id !== projectId ||
-    entry.project.createdAt !== expected.createdAt ||
-    entry.project.kind !== expected.kind ||
-    entry.project.rootPath !== expected.rootPath ||
-    entry.workspaceRoot !== expected.workspaceRoot ||
-    (operation !== "rename" &&
-      !expectedDirectory &&
-      hasReliableProjectRootIdentity(currentDirectory ?? null)) ||
-    (expectedDirectory !== undefined &&
-      (currentDirectory?.dev !== expectedDirectory.dev ||
-        currentDirectory.ino !== expectedDirectory.ino ||
-        currentDirectory.birthtimeMs !== expectedDirectory.birthtimeMs))
+    !entry?.rootIdentity ||
+    !sameProjectInstance({ ...expected, projectId }, registeredIdentity(entry))
   ) {
     if (operation !== "rename") throw promptConflict(projectId, operation);
     throw new Error(
       `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
     );
   }
+}
+
+export async function withDesktopProjectRead<T>(
+  projectRoot: string,
+  expected: ProjectIdentity | undefined,
+  read: (workspace: ProjectWorkspace, check: () => Promise<void>) => Promise<T>
+): Promise<T> {
+  const home = resolvePlanweaveHome();
+  const projectId =
+    expected?.projectId ?? (await resolveProjectWorkspaceInHome(projectRoot, home)).id;
+  const conflict = () =>
+    Object.assign(
+      new Error(
+        `Project '${projectId}' was moved, removed, or replaced. Reopen the project to read its current workspace.`
+      ),
+      { code: "project_read_owner_changed", kind: "conflict" }
+    );
+  const entry = await readRegisteredProject(projectId, home);
+  if (
+    !entry?.rootIdentity ||
+    (expected &&
+      (expected.rootPath !== projectRoot ||
+        !sameProjectInstance(expected, registeredIdentity(entry))))
+  )
+    throw conflict();
+  const owner = registeredIdentity(entry);
+  const check = async () => {
+    const current = await captureProjectRootIdentity(entry.workspaceRoot);
+    if (home !== resolvePlanweaveHome() || !sameFileIdentity(entry.rootIdentity, current))
+      throw conflict();
+  };
+  await check();
+  const result = await read(entry.workspace, check).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+  await check();
+  const latest = await readRegisteredProject(projectId, home);
+  if (!latest || !sameProjectInstance(owner, registeredIdentity(latest))) throw conflict();
+  await check();
+  if ("error" in result) throw result.error;
+  return result.value;
+}
+
+export function readDesktopProjectPrompt(projectRoot: string, expected: ProjectIdentity) {
+  return withDesktopProjectRead(projectRoot, expected, readResolvedProjectPrompt);
+}
+
+export function readDesktopProjectPromptPolicy(projectRoot: string, expected: ProjectIdentity) {
+  return withDesktopProjectRead(projectRoot, expected, readResolvedProjectPromptPolicy);
+}
+
+export function readDesktopActiveTaskCanvasId(projectRoot: string, expected: ProjectIdentity) {
+  return withDesktopProjectRead(projectRoot, expected, (workspace) =>
+    getActiveTaskCanvasId(workspace, "open")
+  );
 }
 
 function promptConflict(projectId: string, operation: "prompt" | "policy"): Error {

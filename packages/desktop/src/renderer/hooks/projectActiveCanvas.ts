@@ -1,5 +1,6 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
-import { findManagedRenameProject, matchesProjectRenameIdentity } from "./projectRenameIdentity";
+import { findManagedRenameProject, sameProjectInstance } from "@planweave-ai/runtime/browser";
 
 export function resolveProjectCanvasId(
   project: DesktopProjectSummary,
@@ -25,16 +26,18 @@ export async function readProjectActiveCanvas(
   captureRenameCatalog?: CaptureRenameCatalog
 ) {
   const publish = project.managedDirectoryIdentity && captureRenameCatalog?.();
-  const read = await api.getActiveTaskCanvasId(project.rootPath).then(
-    (activeCanvasId) => ({ activeCanvasId }),
-    (error: unknown) => ({ error })
-  );
+  const read = await api
+    .getActiveTaskCanvasId(project.rootPath, projectInstanceIdentity(project))
+    .then(
+      (activeCanvasId) => ({ activeCanvasId }),
+      (error: unknown) => ({ error })
+    );
   if (!publish) {
     if ("error" in read) throw read.error;
     return { project: { ...project, activeCanvasId: read.activeCanvasId } };
   }
   const catalog = await api.listProjects();
   const owner = findManagedRenameProject(catalog, project, project);
-  if (owner && matchesProjectRenameIdentity(owner, project) && "error" in read) throw read.error;
+  if (owner && sameProjectInstance(owner, project) && "error" in read) throw read.error;
   return { project: owner, publish: () => publish(catalog) };
 }

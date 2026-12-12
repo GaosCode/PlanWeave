@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 
 import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -105,10 +106,13 @@ describe("desktop import recovery hook", () => {
 
     expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(project.rootPath, "import-tx-1");
     expect(rollbackResult).toEqual({ status: "rolledBack", transactionId: "import-tx-1" });
-    expect(getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: project.rootPath,
-      canvasId: "canvas-main"
-    });
+    expect(getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
+      projectInstanceIdentity(project)
+    );
     expect(bridge.listPendingImportRecoveries).not.toHaveBeenCalled();
     expect(result.current.pendingImportRecoveries).toEqual([]);
   });
@@ -219,10 +223,13 @@ describe("desktop import recovery hook", () => {
       error: "refresh failed"
     });
     expect(setError).toHaveBeenCalledWith("refresh failed");
-    expect(getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: project.rootPath,
-      canvasId: "canvas-main"
-    });
+    expect(getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
+      projectInstanceIdentity(project)
+    );
     expect(bridge.listPendingImportRecoveries).not.toHaveBeenCalled();
     expect(result.current.pendingImportRecoveries).toEqual(pendingImportRecoveries);
   });

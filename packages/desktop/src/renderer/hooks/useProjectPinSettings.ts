@@ -1,3 +1,9 @@
+import {
+  indexManagedProjects,
+  managedLineage,
+  matchesProjectIdentity,
+  type ProjectIdentity
+} from "@planweave-ai/runtime/browser";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import {
@@ -8,21 +14,6 @@ import {
 import { isDesktopHomeTransitionPending } from "../desktopHomeTransition";
 import { orderProjectsByPinnedIds } from "../settings";
 import type { DesktopUiSettings, PersistDesktopSettings } from "../types";
-
-type ProjectIdentity = Pick<
-  DesktopProjectSummary,
-  "projectId" | "kind" | "createdAt" | "rootPath" | "workspaceRoot" | "managedDirectoryIdentity"
->;
-
-export function matchesProjectIdentity(left: ProjectIdentity, right: ProjectIdentity): boolean {
-  return (
-    left.projectId === right.projectId &&
-    left.kind === right.kind &&
-    left.createdAt === right.createdAt &&
-    left.rootPath === right.rootPath &&
-    left.workspaceRoot === right.workspaceRoot
-  );
-}
 
 function bindPin(project: ProjectIdentity): BoundDesktopProjectPin {
   const { projectId, kind, createdAt, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
@@ -36,40 +27,6 @@ function bindPin(project: ProjectIdentity): BoundDesktopProjectPin {
     status: "bound",
     available: true
   };
-}
-
-function managedRegistry(project: ProjectIdentity): string | null {
-  if (project.kind !== "managed" || project.workspaceRoot !== project.rootPath) return null;
-  const separator = Math.max(
-    project.workspaceRoot.lastIndexOf("/"),
-    project.workspaceRoot.lastIndexOf("\\")
-  );
-  return separator > 0 && project.workspaceRoot.slice(separator + 1) === project.projectId
-    ? project.workspaceRoot.slice(0, separator)
-    : null;
-}
-
-export function managedLineage(project: ProjectIdentity): string | null {
-  const registry = managedRegistry(project);
-  const identity = project.managedDirectoryIdentity;
-  return registry && identity
-    ? JSON.stringify([
-        registry,
-        project.createdAt,
-        identity.dev,
-        identity.ino,
-        identity.birthtimeMs
-      ])
-    : null;
-}
-
-export function indexManagedProjects(projects: DesktopProjectSummary[]) {
-  const byLineage = new Map<string, DesktopProjectSummary | null>();
-  for (const project of projects) {
-    const key = managedLineage(project);
-    if (key) byLineage.set(key, byLineage.has(key) ? null : project);
-  }
-  return byLineage;
 }
 
 function matchesPin(pin: BoundDesktopProjectPin, project: ProjectIdentity): boolean {

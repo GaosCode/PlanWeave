@@ -1,8 +1,14 @@
-import type { DesktopBridgeApi, DesktopCanvasReference } from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import type {
+  DesktopBridgeApi,
+  DesktopCanvasReference,
+  DesktopProjectSummary
+} from "@planweave-ai/runtime";
 import { packageFileSyncErrorMessage } from "./usePackageFileSync";
 
 export async function readWatchedProjectSnapshot(
   api: DesktopBridgeApi,
+  project: DesktopProjectSummary,
   ref: DesktopCanvasReference,
   observedPackageFingerprint: string | undefined,
   currentRevision: () => number,
@@ -32,7 +38,7 @@ export async function readWatchedProjectSnapshot(
         if (revision === currentRevision()) return;
         continue;
       }
-      const latest = await api.getDesktopProjectSnapshot(ref);
+      const latest = await api.getDesktopProjectSnapshot(ref, projectInstanceIdentity(project));
       if (isCurrent() && revision === currentRevision()) return { snapshot: latest, revision };
     } catch (caught) {
       if (!isCurrent() || revision !== currentRevision()) continue;

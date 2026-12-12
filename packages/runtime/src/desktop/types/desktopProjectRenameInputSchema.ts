@@ -20,19 +20,7 @@ const desktopProjectRenameIdentitySchema = z
     managedDirectoryIdentity: directoryIdentitySchema,
     workspaceDirectoryIdentity: directoryIdentitySchema
   })
-  .strict();
-
-export type DesktopProjectRenameIdentity = z.infer<typeof desktopProjectRenameIdentitySchema>;
-
-export const desktopProjectRenameRequestSchema = desktopProjectReferenceSchema
-  .extend({
-    name: z.string().trim().min(1),
-    expectedIdentity: desktopProjectRenameIdentitySchema
-  })
-  .strict();
-
-export const desktopProjectPromptIdentitySchema = desktopProjectRenameIdentitySchema
-  .extend(desktopProjectReferenceSchema.shape)
+  .strict()
   .refine(
     (owner) =>
       owner.kind === "external"
@@ -43,21 +31,34 @@ export const desktopProjectPromptIdentitySchema = desktopProjectRenameIdentitySc
     }
   );
 
-const promptOwnerRequestSchema = z
+export type DesktopProjectRenameIdentity = z.infer<typeof desktopProjectRenameIdentitySchema>;
+
+export const desktopProjectRenameRequestSchema = desktopProjectReferenceSchema
+  .extend({
+    name: z.string().trim().min(1),
+    expectedIdentity: desktopProjectRenameIdentitySchema
+  })
+  .strict();
+
+export const desktopProjectPromptIdentitySchema = desktopProjectRenameIdentitySchema.safeExtend(
+  desktopProjectReferenceSchema.shape
+);
+
+export const desktopProjectReadRequestSchema = z
   .object({
     projectRoot: projectMetadataSchema.shape.rootPath,
     expectedIdentity: desktopProjectPromptIdentitySchema
   })
   .strict()
   .refine(({ projectRoot, expectedIdentity }) => projectRoot === expectedIdentity.rootPath, {
-    message: "The prompt must belong to the selected project."
+    message: "The request must belong to the selected project."
   });
 
-export const desktopProjectPromptRequestSchema = promptOwnerRequestSchema.safeExtend({
+export const desktopProjectPromptRequestSchema = desktopProjectReadRequestSchema.safeExtend({
   markdown: z.string()
 });
 
-export const desktopProjectPromptPolicyRequestSchema = promptOwnerRequestSchema.safeExtend({
+export const desktopProjectPromptPolicyRequestSchema = desktopProjectReadRequestSchema.safeExtend({
   patch: z.object({ includeGlobalPrompt: z.boolean() }).partial().strict()
 });
 

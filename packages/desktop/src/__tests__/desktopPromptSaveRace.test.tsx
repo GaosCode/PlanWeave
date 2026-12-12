@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ProjectPromptPolicy } from "@planweave-ai/runtime";
@@ -13,6 +14,8 @@ afterEach(cleanupRendererTestEnvironment);
 testWorkspaceReplacement();
 
 const bravo = { ...project, projectId: "P-B", rootPath: "/tmp/b", sourceRoot: "/tmp/b" };
+
+const bravoOwner = projectInstanceIdentity(bravo);
 
 function editProjectPrompt(value: string) {
   fireEvent.change(textbox("Project"), { target: { value } });
@@ -46,7 +49,9 @@ it.each([
   if (stage === "watch registration")
     await waitFor(() => expect(h.bridge.watchPackageFiles).toHaveBeenCalledOnce());
   if (stage === "direct read")
-    await waitFor(() => expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath));
+    await waitFor(() =>
+      expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath, bravoOwner)
+    );
   expect(textbox("Project")).toHaveValue("");
   const button = screen.getByRole("button", { name: "Save Project Prompt" });
   editProjectPrompt("x");
@@ -113,7 +118,9 @@ it.each([
   act(() => {
     loading = h.current.loadProject(bravo);
   });
-  await waitFor(() => expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath));
+  await waitFor(() =>
+    expect(h.bridge.readProjectPrompt).toHaveBeenCalledWith(bravo.rootPath, bravoOwner)
+  );
   expect(textbox("Project")).toHaveValue("");
   if (when === "before failure") editProjectPrompt("x");
   await act(async () => {

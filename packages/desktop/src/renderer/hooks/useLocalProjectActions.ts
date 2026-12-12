@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
@@ -78,7 +79,10 @@ export function useLocalProjectActions({
             }
             read.invalidated = false;
             try {
-              selectedCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+              selectedCanvasId = await api.getActiveTaskCanvasId(
+                project.rootPath,
+                projectInstanceIdentity(project)
+              );
             } catch (caught) {
               if (read.invalidated) continue;
               if (isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
@@ -126,7 +130,10 @@ export function useLocalProjectActions({
               do {
                 recovery.invalidated = false;
                 try {
-                  const activeCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+                  const activeCanvasId = await api.getActiveTaskCanvasId(
+                    project.rootPath,
+                    projectInstanceIdentity(project)
+                  );
                   if (!ownsSelection() || recovery.invalidated) continue;
                   const restoring = openProjectInSession(
                     { ...project, activeCanvasId },

@@ -98,6 +98,7 @@ export type CanvasProjectionCacheEntry = {
 };
 
 export type CachedProjectProjection = {
+  directoryIdentity?: import("../../fs/projectRootIdentity.js").ProjectRootIdentity;
   version: number;
   projection: DesktopProjectProjection;
   projectFingerprint: ProjectInputFingerprint;

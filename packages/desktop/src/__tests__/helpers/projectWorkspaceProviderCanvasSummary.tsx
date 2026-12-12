@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { deferred, projectSnapshot } from "./desktopProjectFixtures";
@@ -91,11 +92,17 @@ export function registerCanvasSummaryTests() {
       ui.current().projectSidebar.loadProject(item, undefined, { onOpened: opened })
     );
     expect(ui.current().shell.selectedCanvasId).toBe(restored.activeCanvasId);
-    expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith({
-      projectRoot: source.rootPath,
-      canvasId: restored.activeCanvasId
-    });
-    expect(active).toHaveBeenCalledExactlyOnceWith(source.rootPath);
+    expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
+      {
+        projectRoot: source.rootPath,
+        canvasId: restored.activeCanvasId
+      },
+      projectInstanceIdentity(source)
+    );
+    expect(active).toHaveBeenCalledExactlyOnceWith(
+      source.rootPath,
+      projectInstanceIdentity(source)
+    );
     expect(opened).toHaveBeenCalledOnce();
     expect(write).not.toHaveBeenCalled();
     expect(overview).not.toHaveBeenCalled();
@@ -275,7 +282,10 @@ export function registerCanvasSummaryTests() {
       else oldRead.resolve(before.activeCanvasId!);
       await map;
     });
-    expect(active.mock.calls).toEqual([[source.rootPath], [source.rootPath]]);
+    expect(active.mock.calls).toEqual([
+      [source.rootPath, projectInstanceIdentity(source)],
+      [source.rootPath, projectInstanceIdentity(source)]
+    ]);
     expect(ui.current().shell.selectedCanvasId).toBe(after.activeCanvasId);
     expect(opened).toHaveBeenCalledOnce();
     expect(watch.mock.lastCall?.[0]).toMatchObject({
@@ -346,7 +356,11 @@ export function registerCanvasSummaryTests() {
     });
     expect(ui.error).not.toHaveBeenCalledWith("stale retry");
     if (route === "another commit") {
-      expect(active.mock.calls).toEqual([[source.rootPath], [source.rootPath], [source.rootPath]]);
+      expect(active.mock.calls).toEqual([
+        [source.rootPath, projectInstanceIdentity(source)],
+        [source.rootPath, projectInstanceIdentity(source)],
+        [source.rootPath, projectInstanceIdentity(source)]
+      ]);
       expect(ui.current().shell.selectedProject?.projectId).toBe(source.projectId);
       expect(ui.current().shell.selectedCanvasId).toBe(source.activeCanvasId);
       expect(opened).toHaveBeenCalledOnce();
@@ -375,10 +389,13 @@ export function registerCanvasSummaryTests() {
     const opened = vi.fn();
     const map = ui.current().projectSidebar.loadProject(source, undefined, { onOpened: opened });
     await waitFor(() =>
-      expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith({
-        projectRoot: source.rootPath,
-        canvasId: source.activeCanvasId
-      })
+      expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
+        {
+          projectRoot: source.rootPath,
+          canvasId: source.activeCanvasId
+        },
+        projectInstanceIdentity(source)
+      )
     );
     await act(async () => {
       mutation.resolve({ ok: true });
@@ -413,7 +430,10 @@ export function registerCanvasSummaryTests() {
       old.resolve(target.activeCanvasId!);
       await map;
     });
-    expect(active).toHaveBeenCalledExactlyOnceWith(target.rootPath);
+    expect(active).toHaveBeenCalledExactlyOnceWith(
+      target.rootPath,
+      projectInstanceIdentity(target)
+    );
     expect(opened).toHaveBeenCalledOnce();
     expect(ui.current().shell.selectedProject?.projectId).toBe(target.projectId);
   });

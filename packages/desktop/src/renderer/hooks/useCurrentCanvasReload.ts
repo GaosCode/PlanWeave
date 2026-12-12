@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useRef } from "react";
 import type { DesktopProjectSnapshot, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -63,7 +64,10 @@ export function useCurrentCanvasReload(
       do {
         read.invalidated = false;
         try {
-          const activeId = await bridge.getActiveTaskCanvasId(selectedProject.rootPath);
+          const activeId = await bridge.getActiveTaskCanvasId(
+            selectedProject.rootPath,
+            projectInstanceIdentity(selectedProject)
+          );
           if (!isCurrent()) return;
           if (read.invalidated) continue;
           if (activeId === null) {
@@ -81,6 +85,7 @@ export function useCurrentCanvasReload(
             const ref = desktopCanvasReference(selectedProject, activeId);
             const snapshot = await preparePersistedCanvas(
               bridge,
+              selectedProject,
               ref,
               () => isCurrent() && !read.invalidated
             );

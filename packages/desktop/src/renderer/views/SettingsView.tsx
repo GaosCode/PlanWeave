@@ -8,7 +8,8 @@ import type {
   ProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { projectIdentityKey, matchesRenameDirectory } from "../hooks/projectRenameIdentity";
+import { compareProjectInstances } from "@planweave-ai/runtime/browser";
+import { projectIdentityKey } from "../hooks/projectRenameIdentity";
 import { usePromptDraft } from "../hooks/usePromptDraft";
 import { SettingsComponentsSection } from "../settings/SettingsComponentsSection";
 import { SettingsGeneralSection } from "../settings/SettingsGeneralSection";
@@ -107,8 +108,7 @@ export function SettingsView({
       last.selectedProject &&
       (!selectedProject ||
         selectedProject.rootPath === last.selectedProject.rootPath ||
-        (last.selectedProject.managedDirectoryIdentity &&
-          matchesRenameDirectory(selectedProject, last.selectedProject)))
+        compareProjectInstances(selectedProject, last.selectedProject) === "moved")
     ) {
       setDisplacedDraft(last.projectDraft.draft);
     }

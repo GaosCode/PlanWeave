@@ -5,7 +5,7 @@ import {
   type PendingImportTransaction
 } from "../package/importRecovery.js";
 import { requireInitializedProjectWorkspace, withCurrentProjectWorkspace } from "../project.js";
-import type { ProjectWorkspace } from "../types.js";
+import type { ProjectWorkspace, PackageWorkspaceRef } from "../types.js";
 
 async function projectRecoveries(workspace: ProjectWorkspace) {
   const home = await realpath(workspace.planweaveHome);
@@ -24,7 +24,7 @@ async function projectRecoveries(workspace: ProjectWorkspace) {
 }
 
 export async function listPendingImportRecoveries(
-  projectRoot: string
+  projectRoot: PackageWorkspaceRef
 ): Promise<PendingImportTransaction[]> {
   const workspace = await requireInitializedProjectWorkspace(projectRoot);
   return (await projectRecoveries(workspace))

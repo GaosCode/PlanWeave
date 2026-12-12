@@ -54,3 +54,13 @@ export {
 
 export { normalizeReviewPipelineStepContent } from "./desktop/reviewPipelineStepContent.js";
 export { desktopWatchRegistrationSchema } from "./desktop/types/desktopBridgeInputSchemas.js";
+export {
+  compareProjectInstances,
+  findManagedRenameProject,
+  indexManagedProjects,
+  managedLineage,
+  matchesProjectIdentity,
+  projectInstanceIdentity,
+  sameProjectInstance,
+  type ProjectIdentity
+} from "./projectInstance.js";

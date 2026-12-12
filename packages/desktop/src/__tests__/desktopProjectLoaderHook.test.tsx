@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 
 import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -298,10 +299,13 @@ describe("desktop project loader hook", () => {
     });
 
     await waitFor(() =>
-      expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith({
-        projectRoot: restoredProject.rootPath,
-        canvasId: "canvas-main"
-      })
+      expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+        {
+          projectRoot: restoredProject.rootPath,
+          canvasId: "canvas-main"
+        },
+        projectInstanceIdentity(restoredProject)
+      )
     );
     expect(result.current.selectedProject?.projectId).toBe(restoredProject.projectId);
     expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledOnce();
@@ -342,10 +346,13 @@ describe("desktop project loader hook", () => {
     );
 
     await waitFor(() => expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalled());
-    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: project.rootPath,
-      canvasId: "canvas-main"
-    });
+    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
+      projectInstanceIdentity(project)
+    );
     expect(bridge.getDesktopGraphDiagnostics).toHaveBeenCalledWith({
       projectRoot: project.rootPath,
       canvasId: "canvas-main"
@@ -422,10 +429,13 @@ describe("desktop project loader hook", () => {
         selectCanvasId: "canvas-secondary"
       });
     });
-    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: refreshedProject.rootPath,
-      canvasId: "canvas-secondary"
-    });
+    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: refreshedProject.rootPath,
+        canvasId: "canvas-secondary"
+      },
+      projectInstanceIdentity(refreshedProject)
+    );
     await waitFor(() => expect(result.current.selectedCanvasId).toBe("canvas-secondary"));
   });
 
@@ -543,10 +553,13 @@ describe("desktop project loader hook", () => {
     });
 
     expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledTimes(1);
-    expect(bridge.getDesktopProjectSnapshot).toHaveBeenLastCalledWith({
-      projectRoot: project.rootPath,
-      canvasId: "canvas-main"
-    });
+    expect(bridge.getDesktopProjectSnapshot).toHaveBeenLastCalledWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
+      projectInstanceIdentity(project)
+    );
     expect(bridge.getGraphViewModel).not.toHaveBeenCalled();
     expect(bridge.getTodoGroups).not.toHaveBeenCalled();
     expect(bridge.getProjectExecutionPlan).not.toHaveBeenCalled();
@@ -615,10 +628,13 @@ describe("desktop project loader hook", () => {
     });
 
     expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledTimes(1);
-    expect(bridge.getDesktopProjectSnapshot).toHaveBeenLastCalledWith({
-      projectRoot: project.rootPath,
-      canvasId: "canvas-main"
-    });
+    expect(bridge.getDesktopProjectSnapshot).toHaveBeenLastCalledWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
+      projectInstanceIdentity(project)
+    );
     expect(bridge.getGraphViewModel).not.toHaveBeenCalled();
     expect(bridge.getDesktopLayout).not.toHaveBeenCalled();
     expect(result.current.graph).toBe(nextGraph);
@@ -855,10 +871,13 @@ describe("desktop project loader hook", () => {
     );
 
     await waitFor(() => expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalled());
-    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith({
-      projectRoot: activeProject.rootPath,
-      canvasId: "canvas-active"
-    });
+    expect(bridge.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+      {
+        projectRoot: activeProject.rootPath,
+        canvasId: "canvas-active"
+      },
+      projectInstanceIdentity(activeProject)
+    );
     expect(bridge.watchPackageFiles).toHaveBeenCalledWith(
       expect.objectContaining({
         projectRoot: activeProject.rootPath,

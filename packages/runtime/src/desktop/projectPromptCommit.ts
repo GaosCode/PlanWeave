@@ -1,3 +1,4 @@
+import { sameFileIdentity } from "../projectInstance.js";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -13,14 +14,6 @@ import { basename, dirname, join } from "node:path";
 import type { ProjectRootIdentity } from "../fs/projectRootIdentity.js";
 import { renameWithRetry } from "../json.js";
 
-function matchesEntry(current: Stats | undefined, previous: ProjectRootIdentity | undefined) {
-  return (
-    current?.dev === previous?.dev &&
-    current?.ino === previous?.ino &&
-    current?.birthtimeMs === previous?.birthtimeMs
-  );
-}
-
 export function projectPromptCommit(
   path: string,
   identity: ProjectRootIdentity,
@@ -32,7 +25,7 @@ export function projectPromptCommit(
   const inspect = (path: string) => lstatSync(path, { throwIfNoEntry: false });
   const ownsRoot = () => {
     const current = inspect(root);
-    return current?.isDirectory() && matchesEntry(current, identity);
+    return current?.isDirectory() && sameFileIdentity(current, identity);
   };
   if (!ownsRoot()) throw conflict;
   let owner = inspect(directory);
@@ -42,21 +35,22 @@ export function projectPromptCommit(
   if (target && !target.isFile()) throw conflict;
 
   return async (destination: string, text: string) => {
-    if (destination !== path || !ownsRoot() || !matchesEntry(inspect(directory), owner))
+    if (destination !== path || !ownsRoot() || !sameFileIdentity(inspect(directory), owner))
       throw conflict;
     await mkdir(directory, { recursive: true });
     const prepared = inspect(directory);
-    if (!ownsRoot() || !prepared?.isDirectory() || (owner && !matchesEntry(prepared, owner)))
+    if (!ownsRoot() || !prepared?.isDirectory() || (owner && !sameFileIdentity(prepared, owner)))
       throw conflict;
     owner = prepared;
-    const ownsDirectory = () => ownsRoot() && matchesEntry(inspect(directory), owner);
-    if (!matchesEntry(inspect(path), target)) throw conflict;
+    const ownsDirectory = () => ownsRoot() && sameFileIdentity(inspect(directory), owner);
+    if (!sameFileIdentity(inspect(path), target)) throw conflict;
     if (target) accessSync(path, constants.W_OK);
     const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
     const handle = await open(temporary, "wx", 0o600);
     let file: Stats | undefined;
     let committed = false;
-    const ownsTemporary = () => file && ownsDirectory() && matchesEntry(inspect(temporary), file);
+    const ownsTemporary = () =>
+      file && ownsDirectory() && sameFileIdentity(inspect(temporary), file);
     try {
       file = await handle.stat();
       if (!ownsTemporary()) throw conflict;
@@ -65,7 +59,7 @@ export function projectPromptCommit(
         async () => {
           if (!ownsTemporary()) throw conflict;
           await confirmProject();
-          if (!ownsTemporary() || !matchesEntry(inspect(path), target)) throw conflict;
+          if (!ownsTemporary() || !sameFileIdentity(inspect(path), target)) throw conflict;
           if (target) fchmodSync(handle.fd, target.mode & 0o777);
           renameSync(temporary, path);
           committed = true;
@@ -73,7 +67,7 @@ export function projectPromptCommit(
         temporary,
         path
       );
-      if (!ownsDirectory() || !matchesEntry(inspect(path), file)) throw conflict;
+      if (!ownsDirectory() || !sameFileIdentity(inspect(path), file)) throw conflict;
     } finally {
       try {
         if (!committed) {

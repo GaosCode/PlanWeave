@@ -4,7 +4,9 @@ import {
   createTaskCanvas,
   desktopProjectRenameRequestSchema,
   duplicateTaskCanvas,
-  getActiveTaskCanvasId,
+  readDesktopActiveTaskCanvasId,
+  desktopProjectReadRequestSchema,
+  desktopCanvasReferenceSchema,
   getCanvasGraphViewModel,
   getCanvasMapLayout,
   getDesktopProjectSnapshot,
@@ -19,8 +21,8 @@ import {
   listProjects,
   openProject,
   readGlobalPrompt,
-  readProjectPrompt,
-  readProjectPromptPolicy,
+  readDesktopProjectPrompt,
+  readDesktopProjectPromptPolicy,
   removeProject,
   removeTaskCanvas,
   renameProject,
@@ -65,7 +67,11 @@ export const runtimeBridgeProjectHandlers = {
     renameTaskCanvas(projectRoot, canvasId, name),
   removeTaskCanvas: (_event, projectRoot, canvasId) => removeTaskCanvas(projectRoot, canvasId),
   selectTaskCanvas: (_event, projectRoot, canvasId) => selectTaskCanvas(projectRoot, canvasId),
-  getActiveTaskCanvasId: (_event, projectRoot) => getActiveTaskCanvasId(projectRoot, "open"),
+  getActiveTaskCanvasId: async (_event, projectRoot, expectedIdentity) =>
+    readDesktopActiveTaskCanvasId(
+      projectRoot,
+      desktopProjectReadRequestSchema.parse({ projectRoot, expectedIdentity }).expectedIdentity
+    ),
   getProjectOverview: (_event, projectRoot) => getProjectOverview(projectRoot),
   getCanvasGraphViewModel: (_event, projectRoot) => getCanvasGraphViewModel(projectRoot),
   getCanvasMapLayout: (_event, projectRoot) => getCanvasMapLayout(projectRoot),
@@ -73,18 +79,33 @@ export const runtimeBridgeProjectHandlers = {
   saveCanvasMapLayout: (_event, projectRoot: string, layout: unknown) =>
     saveCanvasMapLayout(projectRoot, layout),
   resetCanvasMapLayout: (_event, projectRoot) => resetCanvasMapLayout(projectRoot),
-  getDesktopProjectSnapshot: (_event, ref) => getDesktopProjectSnapshot(ref),
+  getDesktopProjectSnapshot: async (_event, input, expectedIdentity) => {
+    const ref = desktopCanvasReferenceSchema.parse(input);
+    return getDesktopProjectSnapshot(
+      ref,
+      desktopProjectReadRequestSchema.parse({ projectRoot: ref.projectRoot, expectedIdentity })
+        .expectedIdentity
+    );
+  },
   getDesktopRuntimeRefresh: (_event, ref) => getDesktopRuntimeRefresh(ref),
   getTodoGroups: (_event, projectRoot) => getTodoGroups(projectRoot),
   getProjectExecutionPlan: (_event, projectRoot) => getProjectExecutionPlan(projectRoot),
   readGlobalPrompt: () => readGlobalPrompt(),
   updateGlobalPrompt: (_event, markdown) => updateGlobalPrompt(markdown),
-  readProjectPrompt: (_event, projectRoot) => readProjectPrompt(projectRoot),
+  readProjectPrompt: async (_event, projectRoot, expectedIdentity) =>
+    readDesktopProjectPrompt(
+      projectRoot,
+      desktopProjectReadRequestSchema.parse({ projectRoot, expectedIdentity }).expectedIdentity
+    ),
   updateProjectPrompt: async (_event, projectRoot, markdown, expectedIdentity) =>
     updateDesktopProjectPrompt(
       desktopProjectPromptRequestSchema.parse({ projectRoot, markdown, expectedIdentity })
     ),
-  readProjectPromptPolicy: (_event, projectRoot) => readProjectPromptPolicy(projectRoot),
+  readProjectPromptPolicy: async (_event, projectRoot, expectedIdentity) =>
+    readDesktopProjectPromptPolicy(
+      projectRoot,
+      desktopProjectReadRequestSchema.parse({ projectRoot, expectedIdentity }).expectedIdentity
+    ),
   updateProjectPromptPolicy: async (_event, projectRoot, patch, expectedIdentity) =>
     updateDesktopProjectPromptPolicy(
       desktopProjectPromptPolicyRequestSchema.parse({ projectRoot, patch, expectedIdentity })

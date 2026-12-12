@@ -53,7 +53,7 @@ import { credentialStorageSettingsInvokeChannels } from "../shared/credentialSto
 import {
   autoRunActivityChangedChannel,
   autoRunChangedChannel,
-  desktopBridgeInvokeChannels,
+  desktopCommandChannels,
   packageFileChangedChannel,
   runnerRecordEventChannel,
   runnerRecordSubscribeChannel,
@@ -110,7 +110,7 @@ import { createDesktopBridgeInvokeApi } from "./bridgeInvocation.js";
 import { createWorkspaceExecutionPreloadApi } from "./workspaceExecutionPreloadBridge.js";
 
 const invokeApi = createDesktopBridgeInvokeApi((channel, ...args) =>
-  channel === desktopBridgeInvokeChannels.updateProjectPrompt
+  desktopCommandChannels.has(channel)
     ? invokeDesktopCommand(channel, ...args)
     : ipcRenderer.invoke(channel, ...args)
 );

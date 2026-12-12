@@ -347,7 +347,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       await act(async () => releaseSnapshot.resolve());
       if (navigationPending) {
         expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
-          expect.objectContaining({ projectRoot: authenticTarget.rootPath })
+          expect.objectContaining({ projectRoot: authenticTarget.rootPath }),
+          expect.anything()
         );
         await act(async () => releaseB.resolve());
         if (!bFails) {
@@ -388,7 +389,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       }
       if (!openCopyDuringRead)
         expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
-          expect.objectContaining({ projectRoot: copiedTarget.rootPath })
+          expect.objectContaining({ projectRoot: copiedTarget.rootPath }),
+          expect.anything()
         );
     }
     let replacedWatch: DesktopWatchRegistration | undefined;
@@ -423,7 +425,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       expect(isActiveDesktopWatchEvent(event)).toBe(false);
       if (nativeWatchPending) {
         expect(api.getDesktopProjectSnapshot).toHaveBeenCalledWith(
-          expect.objectContaining({ projectRoot: receiptTarget.rootPath })
+          expect.objectContaining({ projectRoot: receiptTarget.rootPath }),
+          expect.anything()
         );
         act(() => {
           for (const listener of listeners) listener(event);
@@ -455,7 +458,8 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       }
       if (syncNavigation) {
         expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
-          expect.objectContaining({ projectRoot: authenticTarget.rootPath })
+          expect.objectContaining({ projectRoot: authenticTarget.rootPath }),
+          expect.anything()
         );
         await act(async () => releaseB.resolve());
         if (bFails) expect(await screen.findByRole("alert")).toHaveTextContent(bReadError);

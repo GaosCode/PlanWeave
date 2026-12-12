@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, waitFor } from "@testing-library/react";
 import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -551,7 +552,10 @@ describe("read-only current canvas reload", () => {
       route === "B" ? otherProject() : project,
       route === "B" ? "canvas-b" : "canvas-main"
     );
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.getDesktopProjectSnapshot).not.toHaveBeenCalled();
     expect(h.bridge.selectTaskCanvas).not.toHaveBeenCalled();
   });
@@ -572,7 +576,10 @@ describe("read-only current canvas reload", () => {
       await Promise.all([explicit, reload]);
     });
     expectScope(h, project, "canvas-b");
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, "canvas-b");
   });
 
@@ -663,9 +670,9 @@ describe("read-only current canvas reload", () => {
         return original(...args);
       });
     } else {
-      readSnapshot.mockImplementationOnce(async (ref) => {
+      readSnapshot.mockImplementationOnce(async (...args) => {
         await suspended.promise;
-        return originalSnapshot(ref);
+        return originalSnapshot(...args);
       });
     }
     const established = vi.mocked(h.bridge.watchPackageFiles).mock.lastCall?.[0];
@@ -675,9 +682,14 @@ describe("read-only current canvas reload", () => {
     const redo = h.result.current.local.handleRedoGraph();
     const reload = h.result.current.session.reloadCurrentCanvas();
     await waitFor(() =>
-      expect(
-        stage === "package" ? h.bridge.refreshPackageFileChanges : readSnapshot
-      ).toHaveBeenCalledWith(expect.objectContaining({ canvasId: "default" }))
+      stage === "package"
+        ? expect(h.bridge.refreshPackageFileChanges).toHaveBeenCalledWith(
+            expect.objectContaining({ canvasId: "default" })
+          )
+        : expect(readSnapshot).toHaveBeenCalledWith(
+            expect.objectContaining({ canvasId: "default" }),
+            projectInstanceIdentity(project)
+          )
     );
     await act(async () => {
       commit.resolve({

@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type {
@@ -89,10 +90,13 @@ describe("refreshing the project catalog during a canvas selection", () => {
     expectScope(h, project, selected);
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
     expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalled();
-    expect(snapshots).toHaveBeenCalledExactlyOnceWith({
-      projectRoot: project.rootPath,
-      canvasId: selected
-    });
+    expect(snapshots).toHaveBeenCalledExactlyOnceWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: selected
+      },
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.watchPackageFiles).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ canvasId: selected })
     );
@@ -112,7 +116,10 @@ describe("refreshing the project catalog during a canvas selection", () => {
 
     expect(h.result.current.state.selectedCanvasId).toBe(selected);
     expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${selected}`);
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(project.rootPath, selected);
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ canvasId: selected })
@@ -183,14 +190,20 @@ describe("refreshing the project catalog during a canvas selection", () => {
       expect(await selection).toBeInstanceOf(Error);
       expect(await refresh).toBe(true);
     });
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expect(h.result.current.state.selectedCanvasId).toBe(replacement);
     expect(h.result.current.state.selectedProject?.activeCanvasId).toBe(replacement);
     expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:${replacement}`);
-    expect(h.bridge.getDesktopProjectSnapshot).toHaveBeenCalledExactlyOnceWith({
-      projectRoot: project.rootPath,
-      canvasId: replacement
-    });
+    expect(h.bridge.getDesktopProjectSnapshot).toHaveBeenCalledExactlyOnceWith(
+      {
+        projectRoot: project.rootPath,
+        canvasId: replacement
+      },
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ canvasId: replacement })
     );
@@ -233,7 +246,10 @@ describe("project catalog ownership during a newer navigation", () => {
       );
       navigation = h.result.current.local.openLocalProject(bravo, undefined, { onOpened });
     });
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(bravo.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      bravo.rootPath,
+      projectInstanceIdentity(bravo)
+    );
 
     const compatible = { ...project, name: "Updated current project" };
     await act(async () => {
@@ -345,7 +361,10 @@ describe("project catalog ownership during a newer navigation", () => {
       refresh = h.result.current.state.refreshProjects();
     });
     if (phase === "active ID read")
-      expect(active).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+      expect(active).toHaveBeenCalledExactlyOnceWith(
+        project.rootPath,
+        projectInstanceIdentity(project)
+      );
     else expect(active).not.toHaveBeenCalled();
     let navigation!: Promise<void>;
     act(() => {
@@ -505,7 +524,10 @@ describe("opening a project's map while its canvas choices are settling", () => 
       else later.resolve(finalCanvas);
       await Promise.all([first, second, map]);
     });
-    expect(read).toHaveBeenCalledExactlyOnceWith(project.rootPath);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expectScope(h, project, finalCanvas);
     expect(h.bridge.watchPackageFiles).toHaveBeenLastCalledWith(
       expect.objectContaining({ canvasId: finalCanvas })
@@ -531,7 +553,10 @@ describe("opening a project's map while its canvas choices are settling", () => 
       await Promise.all([started, map]);
     });
     expectScope(h, project, "canvas-main");
-    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expect(h.bridge.selectTaskCanvas).toHaveBeenCalledExactlyOnceWith(
       project.rootPath,
       finalCanvas
@@ -562,7 +587,10 @@ describe("opening a project's map while its canvas choices are settling", () => 
       write.resolve(finalCanvas);
       await Promise.all([selecting, map]);
     });
-    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalledWith(project.rootPath);
+    expect(h.bridge.getActiveTaskCanvasId).not.toHaveBeenCalledWith(
+      project.rootPath,
+      projectInstanceIdentity(project)
+    );
     expectScope(
       h,
       destination === "another project" ? target : project,
@@ -590,7 +618,10 @@ describe("opening a project's map while its canvas choices are settling", () => 
     });
     await act(async () => write.resolve(finalCanvas));
     await waitFor(() =>
-      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(project.rootPath)
+      expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledWith(
+        project.rootPath,
+        projectInstanceIdentity(project)
+      )
     );
     await act(async () => h.result.current.local.openLocalProject(target));
     h.setError("latest error");

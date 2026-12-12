@@ -157,6 +157,14 @@ export const desktopBridgeInvokeChannels = {
   watchRuntimeState: "planweave:watchRuntimeState"
 } as const satisfies Record<DesktopBridgeInvokeMethod, string>;
 
+export const desktopCommandChannels: ReadonlySet<string> = new Set([
+  desktopBridgeInvokeChannels.updateProjectPrompt,
+  desktopBridgeInvokeChannels.getDesktopProjectSnapshot,
+  desktopBridgeInvokeChannels.readProjectPrompt,
+  desktopBridgeInvokeChannels.readProjectPromptPolicy,
+  desktopBridgeInvokeChannels.getActiveTaskCanvasId
+]);
+
 export const packageFileChangedChannel = "planweave:packageFileChanged";
 export const runtimeStateChangedChannel = "planweave:runtimeStateChanged";
 export const autoRunChangedChannel = "planweave:autoRunChanged";

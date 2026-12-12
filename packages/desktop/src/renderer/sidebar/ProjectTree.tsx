@@ -1,5 +1,5 @@
 import type { ProjectRenameHandler, TaskCanvasRenameHandler } from "../renameResult";
-import { matchesProjectIdentity } from "../hooks/useProjectPinSettings";
+import { compareProjectInstances } from "@planweave-ai/runtime/browser";
 import { PlusIcon, RefreshCwIcon } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import type { DesktopGraphViewModel, DesktopProjectSummary } from "@planweave-ai/runtime";
@@ -75,16 +75,8 @@ export function matchesProjectRenameTarget(
   project: DesktopProjectSummary,
   target: DesktopProjectSummary
 ): boolean {
-  if (!matchesProjectIdentity(project, target)) return false;
-  const currentDirectory = project.managedDirectoryIdentity;
-  const targetDirectory = target.managedDirectoryIdentity;
-  return (
-    !currentDirectory ||
-    !targetDirectory ||
-    (currentDirectory.dev === targetDirectory.dev &&
-      currentDirectory.ino === targetDirectory.ino &&
-      currentDirectory.birthtimeMs === targetDirectory.birthtimeMs)
-  );
+  const status = compareProjectInstances(project, target);
+  return status === "same" || status === "unverified";
 }
 
 export function ProjectTree({

@@ -1,3 +1,4 @@
+import { projectDirectoryFields } from "../projectInstance.js";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { prettifyError, ZodError } from "zod";
@@ -6,7 +7,6 @@ import { assertCurrentCanvasWorkspaceIdentity } from "../package/assertCurrentCa
 import {
   assertProjectRootIdentity,
   captureProjectRootIdentity,
-  hasReliableProjectRootIdentity,
   type ProjectRootIdentity
 } from "../fs/projectRootIdentity.js";
 import { optionalStat } from "../fs/optionalFile.js";
@@ -130,7 +130,7 @@ function managedProjectSummary(
     rootPath: workspace.workspaceRoot,
     sourceRoot: null,
     workspaceRoot: workspace.workspaceRoot,
-    ...(hasReliableProjectRootIdentity(identity) ? { managedDirectoryIdentity: identity } : {}),
+    ...projectDirectoryFields("managed", identity),
     activeCanvasId,
     taskCanvases
   };

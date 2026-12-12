@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -73,8 +74,9 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       ...initialProject,
       kind: "managed",
       sourceRoot: null,
-      rootPath: "/tmp/sidebar-rename-test/projects/managed",
-      workspaceRoot: "/tmp/sidebar-rename-test/projects/managed"
+      rootPath: "/tmp/sidebar-rename-test/projects/P-001",
+      workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001",
+      managedDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 123 }
     };
     const moved = {
       ...managed,
@@ -149,7 +151,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
 
     if (navigation !== "none") {
       await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
-      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+      expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+        secondProject.rootPath,
+        projectInstanceIdentity(secondProject)
+      );
       if (delivery === "rename first") {
         await act(async () => renameResult.resolve());
         expect(screen.getByRole("button", { name: moved.name })).toBeVisible();
@@ -206,7 +211,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       expect(screen.getByRole("button", { name: newerThird.name })).toBeVisible();
     }
     if (supersedesRecovery) {
-      expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(moved.rootPath);
+      expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(
+        moved.rootPath,
+        projectInstanceIdentity(moved)
+      );
       await userEvent.click(screen.getByRole("button", { name: thirdProject.name }));
       await waitFor(() => expect(output).toHaveTextContent('"task":"C task"'));
       await act(async () => recoveryResult.resolve());
@@ -396,7 +404,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     }
 
     await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
-    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      secondProject.rootPath,
+      projectInstanceIdentity(secondProject)
+    );
     if (order === "rename before navigation" || order === "an earlier manual refresh") {
       await act(async () => rename.resolve());
       expect(output).toHaveTextContent(`"selected":"${initialProject.projectId}"`);
@@ -613,7 +624,7 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
       vi
         .mocked(api.getActiveTaskCanvasId)
         .mock.calls.filter(([root]) => root === secondProject.rootPath)
-    ).toEqual([[secondProject.rootPath]]);
+    ).toEqual([[secondProject.rootPath, projectInstanceIdentity(secondProject)]]);
     const publishFileEdit = async (selected: DesktopProjectSummary, title: string) => {
       const watch = vi.mocked(api.watchPackageFiles).mock.lastCall?.[0];
       expect(watch).toMatchObject({
@@ -659,7 +670,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     await waitFor(() => expect(output).toHaveTextContent('"task":"Final managed task"'));
     expect(output).toHaveTextContent(`"selected":"${finalProject.projectId}"`);
     expect(output).toHaveTextContent(`"canvas":"${finalProject.activeCanvasId}"`);
-    expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(finalProject.rootPath);
+    expect(api.getActiveTaskCanvasId).toHaveBeenLastCalledWith(
+      finalProject.rootPath,
+      projectInstanceIdentity(finalProject)
+    );
     await publishFileEdit(finalProject, "Final task after one file change");
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();
     if (waitsForNewerCatalog || (navigation === "failure" && destination === "third"))
@@ -737,7 +751,10 @@ export function sidebarRenameNavigationScenarios(bridgeState: RenameBridgeState)
     expect(output).toHaveTextContent(`"selected":"${secondProject.projectId}"`);
     expect(output).toHaveTextContent('"canvas":"canvas-main"');
     expect(output).toHaveTextContent('"graph":"Current B graph"');
-    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(secondProject.rootPath);
+    expect(api.getActiveTaskCanvasId).toHaveBeenCalledExactlyOnceWith(
+      secondProject.rootPath,
+      projectInstanceIdentity(secondProject)
+    );
     expect(api.watchPackageFiles).toHaveBeenLastCalledWith(reference);
     expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(reference);
     expect(api.selectTaskCanvas).not.toHaveBeenCalled();

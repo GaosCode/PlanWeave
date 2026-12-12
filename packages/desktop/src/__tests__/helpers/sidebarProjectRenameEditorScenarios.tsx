@@ -17,6 +17,8 @@ const managed: DesktopProjectSummary = {
   ...initialProject,
   kind: "managed",
   sourceRoot: null,
+  rootPath: "/tmp/sidebar-rename-test/projects/P-001",
+  workspaceRoot: "/tmp/sidebar-rename-test/projects/P-001",
   managedDirectoryIdentity: { dev: 1, ino: 11, birthtimeMs: 12345 }
 };
 const replacement: DesktopProjectSummary = {
