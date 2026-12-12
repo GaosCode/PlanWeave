@@ -53,6 +53,7 @@ import { credentialStorageSettingsInvokeChannels } from "../shared/credentialSto
 import {
   autoRunActivityChangedChannel,
   autoRunChangedChannel,
+  desktopBridgeInvokeChannels,
   packageFileChangedChannel,
   runnerRecordEventChannel,
   runnerRecordSubscribeChannel,
@@ -109,7 +110,9 @@ import { createDesktopBridgeInvokeApi } from "./bridgeInvocation.js";
 import { createWorkspaceExecutionPreloadApi } from "./workspaceExecutionPreloadBridge.js";
 
 const invokeApi = createDesktopBridgeInvokeApi((channel, ...args) =>
-  ipcRenderer.invoke(channel, ...args)
+  channel === desktopBridgeInvokeChannels.updateProjectPrompt
+    ? invokeDesktopCommand(channel, ...args)
+    : ipcRenderer.invoke(channel, ...args)
 );
 let lastSmokeRevealPath: string | null = null;
 let runnerRecordSubscriptionSequence = 0;

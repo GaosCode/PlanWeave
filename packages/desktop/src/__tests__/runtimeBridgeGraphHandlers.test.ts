@@ -37,6 +37,50 @@ describe("runtime bridge handlers: graph and project", () => {
     await restoreRuntimeBridgeEnv();
   });
 
+  it("preserves prompt conflicts and Home admission through the registered handler and preload", async () => {
+    const { initManagedProject } = await import("@planweave-ai/runtime");
+    const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
+    const { bindDesktopInspectorHome } = await import("../main/desktopInspectorHome");
+    const { DesktopCommandError } = await import("../shared/desktopCommandFailure");
+    registerRuntimeBridgeHandlers();
+    const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } =
+      await initManagedProject("IPC prompt owner");
+    const identity = {
+      projectId,
+      createdAt,
+      kind,
+      rootPath,
+      workspaceRoot,
+      managedDirectoryIdentity
+    };
+    try {
+      await import("../preload/preload");
+      const { bridge } = await import("../renderer/bridge");
+      if (!bridge) throw new Error("Missing preload API");
+      await expect(bridge.updateProjectPrompt(rootPath, "saved", identity)).resolves.toBe("saved");
+      const conflict = bridge.updateProjectPrompt(rootPath, "stale", {
+        ...identity,
+        createdAt: "2020-01-01T00:00:00.000Z"
+      });
+      await expect(conflict).rejects.toBeInstanceOf(DesktopCommandError);
+      await expect(conflict).rejects.toMatchObject({
+        kind: "conflict",
+        code: "project_prompt_owner_changed",
+        retryable: false
+      });
+      bindDesktopInspectorHome(electronMock.primarySender as Electron.WebContents, {
+        home: "previous",
+        generation: -1
+      });
+      await expect(bridge.updateProjectPrompt(rootPath, "obsolete", identity)).rejects.toThrow(
+        "previous PlanWeave Home"
+      );
+      expect(await readFile(join(workspaceRoot, "policy/project-prompt.md"), "utf8")).toBe("saved");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps project Doctor checks and repairs as distinct bridge operations", async () => {
     const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
     registerRuntimeBridgeHandlers();

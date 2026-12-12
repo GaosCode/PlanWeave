@@ -10,6 +10,7 @@ import {
   autoRunChangedChannel,
   desktopBridgeInvokeChannels
 } from "../shared/ipcChannels.js";
+import { handleDesktopCommand } from "./desktopCommandHandler.js";
 import { runtimeBridgeHandlers } from "./runtimeBridgeHandlerRegistry.js";
 import { registerRunnerRecordBridgeHandlers } from "./runnerRecordBridge.js";
 import {
@@ -25,7 +26,12 @@ function registerRuntimeHandler<M extends DesktopBridgeMainInvokeMethod>(method:
     assertDesktopInspectorHomeCurrent(event.sender);
     return handler(event, ...args);
   };
-  ipcMain.handle(desktopBridgeInvokeChannels[method], admitted);
+  const channel = desktopBridgeInvokeChannels[method];
+  if (method === "updateProjectPrompt") {
+    handleDesktopCommand(channel, admitted);
+  } else {
+    ipcMain.handle(channel, admitted);
+  }
 }
 
 let unsubscribeAutoRunBroadcast: (() => void) | null = null;

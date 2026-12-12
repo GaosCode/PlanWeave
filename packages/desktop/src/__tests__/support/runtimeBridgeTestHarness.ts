@@ -89,6 +89,12 @@ const electronMock = vi.hoisted(() => {
   }> = [];
   return {
     handlers,
+    primarySender,
+    contextBridge: {
+      exposeInMainWorld: vi.fn((name: string, api: object) => {
+        if (name === "planweave") vi.stubGlobal("window", { planweave: Object.freeze(api) });
+      })
+    },
     windows,
     userDataDir: "/tmp/planweave-desktop-test",
     app: {
@@ -533,6 +539,17 @@ vi.mock("electron", () => ({
   BrowserWindow: electronMock.BrowserWindow,
   dialog: { showOpenDialog: vi.fn() },
   ipcMain: electronMock.ipcMain,
+  contextBridge: electronMock.contextBridge,
+  ipcRenderer: {
+    invoke: async (channel: string, ...args: unknown[]) => {
+      const handler = registeredHandler(channel);
+      try {
+        return structuredClone(await handler(null, ...structuredClone(args)));
+      } catch (error) {
+        throw new Error(error instanceof Error ? error.message : String(error));
+      }
+    }
+  },
   shell: electronMock.shell
 }));
 
