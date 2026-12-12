@@ -466,6 +466,8 @@ export function useDesktopProject({
 
   const promptSelection = captureProjectSelection();
   const state = {
+    captureErrorClear,
+    isRenderedSelectionCurrent,
     acceptEmptyProject,
     awaitingReplacementPrompt,
     beginProjectNavigation,

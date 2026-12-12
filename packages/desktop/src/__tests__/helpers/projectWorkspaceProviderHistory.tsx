@@ -201,10 +201,13 @@ export function registerProjectWorkspaceHistoryTests() {
         const operation = undo
           ? ui.current().graphWorkspace.handleUndoGraph()
           : ui.current().graphWorkspace.handleRedoGraph();
-        expect(run).toHaveBeenCalledWith({
-          projectRoot: source.rootPath,
-          canvasId: source.activeCanvasId
-        });
+        expect(run).toHaveBeenCalledWith(
+          {
+            projectRoot: source.rootPath,
+            canvasId: source.activeCanvasId
+          },
+          projectInstanceIdentity(source)
+        );
         const pendingOverview = delay.startsWith("overview");
         if (pendingOverview) {
           command.resolve({ ok: true });

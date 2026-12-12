@@ -1,3 +1,9 @@
+import { sameProjectInstance, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { projectIdentityKey } from "./projectRenameIdentity";
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -12,7 +18,6 @@ type OpenProjectInSession = ReturnType<typeof useDesktopProjectSession>["openPro
 type RefreshProjectDerivedState = (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
 
 type PendingProjectCommit = {
-  rootPath: string;
   reading?: DesktopSelectionReceipt;
 };
 
@@ -34,6 +39,8 @@ export function useGraphHistoryActions({
   acceptEmptyProject,
   beginProjectNavigation,
   captureProjectSelection,
+  captureErrorClear,
+  isRenderedSelectionCurrent,
   onHistoryCommit,
   openProjectInSession,
   projectLoading,
@@ -45,7 +52,9 @@ export function useGraphHistoryActions({
   acceptEmptyProject: (project: DesktopProjectSummary) => void;
   beginProjectNavigation: () => DesktopSelectionReceipt;
   captureProjectSelection: () => DesktopSelectionReceipt;
-  onHistoryCommit: (workspaceRoot: string) => void;
+  captureErrorClear?: CaptureDesktopErrorClear;
+  isRenderedSelectionCurrent: () => boolean;
+  onHistoryCommit: (project: DesktopProjectSummary) => void;
   openProjectInSession: OpenProjectInSession;
   projectLoading: boolean;
   refreshProjectDerivedState: RefreshProjectDerivedState;
@@ -54,14 +63,24 @@ export function useGraphHistoryActions({
   setError: (message: string | null) => void;
 }) {
   const history = useRef<HistorySession | null>(null);
-  const preparing = useRef<{ workspaceRoot: string } | null>(null);
+  const preparing = useRef<{ project: DesktopProjectSummary } | null>(null);
   const pendingCommits = useRef(new Map<string, PendingProjectCommit>());
   const refreshSelectedProject = useRef<(() => Promise<void>) | null>(null);
   const runGraphHistoryCommand = useCallback(
     async (command: "undo" | "redo" | "synchronize") => {
-      if (!bridge || !selectedProject) return;
+      if (!bridge || !selectedProject || !isRenderedSelectionCurrent()) return;
       const api = bridge;
-      if (command !== "synchronize") beginProjectNavigation();
+      const navigation = command !== "synchronize" ? beginProjectNavigation() : undefined;
+      const updateError = captureDesktopErrorPublisher(
+        captureErrorClear,
+        setError,
+        navigation ? "foreground" : "background"
+      );
+      const reportError = (message: string | null) => {
+        if (navigation && !navigation.isCurrent()) return;
+        updateError(message);
+      };
+      const key = projectIdentityKey(selectedProject);
       if (command === "synchronize" && history.current?.selection.isCurrent()) {
         history.current.needsSync = true;
         await history.current.command.synchronize?.();
@@ -86,10 +105,10 @@ export function useGraphHistoryActions({
       let syncId = 0;
       const publishErrors = () => {
         const errors = [commandError, syncError, openError].filter((error) => error !== null);
-        if (errors.length) setError(errors.join("\n"));
+        if (errors.length) reportError(errors.join("\n"));
       };
       const openCanvas = async (project: DesktopProjectSummary, canvasId: string | null) => {
-        const target = { workspaceRoot: project.workspaceRoot };
+        const target = { project };
         preparing.current = target;
         let selection = session.selection;
         const ownsTarget = () => ownsCommand() && preparing.current === target;
@@ -110,12 +129,14 @@ export function useGraphHistoryActions({
               ownsOpening
             );
             if (!snapshot || !ownsOpening()) return false;
+            if (navigation && !commandError) reportError(null);
             const loading = openProjectInSession(project, canvasId, {
               preparedSnapshot: snapshot,
               recordCanvasSelection: false,
               preserveNavigation: true,
               throwOnErrors: true,
-              preserveError: command === "synchronize",
+              preserveError: true,
+              reportError,
               isOwnerCurrent: ownsTarget
             });
             selection = captureProjectSelection();
@@ -139,11 +160,13 @@ export function useGraphHistoryActions({
         const ownsRequest = () => ownsCommand() && syncId === request;
         const isCurrent = () => ownsRequest() && session.selection.isCurrent();
         try {
-          const pending = pendingCommits.current.get(selectedProject.workspaceRoot);
+          const pending = pendingCommits.current.get(key);
           const overview = await api.getProjectOverview(selectedProject.rootPath);
           if (!isCurrent()) return;
-          if (pending && pendingCommits.current.get(selectedProject.workspaceRoot) === pending) {
-            pendingCommits.current.delete(selectedProject.workspaceRoot);
+          if (!sameProjectInstance(selectedProject, overview))
+            throw new Error("The project registration changed. Refresh projects and try again.");
+          if (pending && pendingCommits.current.get(key) === pending) {
+            pendingCommits.current.delete(key);
           }
           const previousSyncError = syncError;
           syncError = null;
@@ -160,7 +183,7 @@ export function useGraphHistoryActions({
           }
           if (!isCurrent()) return;
           session.needsSync = false;
-          if (previousSyncError !== null && commandError === null) setError(null);
+          if (previousSyncError !== null && commandError === null) reportError(null);
           else publishErrors();
         } catch (caught) {
           if (isCurrent()) {
@@ -176,8 +199,11 @@ export function useGraphHistoryActions({
         return;
       }
       const canvas = desktopCanvasReference(selectedProject, session.canvasId);
+      const identity = projectInstanceIdentity(selectedProject);
       const mutation =
-        command === "undo" ? api.undoPlanGraphCommand(canvas) : api.redoPlanGraphCommand(canvas);
+        command === "undo"
+          ? api.undoPlanGraphCommand(canvas, identity)
+          : api.redoPlanGraphCommand(canvas, identity);
       if (session.needsOpen) void openCanvas(selectedProject, session.canvasId);
       let committed = false;
       try {
@@ -189,15 +215,13 @@ export function useGraphHistoryActions({
         commandError = errorMessage(caught);
       }
       if (committed) {
-        if (preparing.current?.workspaceRoot === selectedProject.workspaceRoot)
+        if (preparing.current && sameProjectInstance(preparing.current.project, selectedProject))
           preparing.current = null;
-        onHistoryCommit(selectedProject.workspaceRoot);
+        onHistoryCommit(selectedProject);
       }
       if (!session.selection.isCurrent()) {
         if (committed) {
-          pendingCommits.current.set(selectedProject.workspaceRoot, {
-            rootPath: selectedProject.rootPath
-          });
+          pendingCommits.current.set(key, {});
           await refreshSelectedProject.current?.();
         }
         return;
@@ -215,6 +239,8 @@ export function useGraphHistoryActions({
       acceptEmptyProject,
       beginProjectNavigation,
       captureProjectSelection,
+      captureErrorClear,
+      isRenderedSelectionCurrent,
       onHistoryCommit,
       openProjectInSession,
       refreshProjectDerivedState,
@@ -228,9 +254,8 @@ export function useGraphHistoryActions({
     const selection = captureProjectSelection();
     const refresh = async () => {
       if (!selectedProject || projectLoading || !selection.isCurrent()) return;
-      const pending = pendingCommits.current.get(selectedProject.workspaceRoot);
-      if (!pending || pending.rootPath !== selectedProject.rootPath || pending.reading?.isCurrent())
-        return;
+      const pending = pendingCommits.current.get(projectIdentityKey(selectedProject));
+      if (!pending || pending.reading?.isCurrent()) return;
       pending.reading = selection;
       await runGraphHistoryCommand("synchronize");
     };

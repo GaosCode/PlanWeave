@@ -1,10 +1,16 @@
 import {
+  projectDirectoryFields,
+  sameProjectInstance,
+  type ProjectIdentity
+} from "./projectInstance.js";
+import {
   capturePackageStorageIdentity,
   assertPackageStorageIdentity
 } from "./package/packageStorageIdentity.js";
 import { readFileSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import {
+  captureProjectRootIdentity,
   captureProjectRootIdentitySync,
   type ProjectRootIdentity
 } from "./fs/projectRootIdentity.js";
@@ -273,12 +279,16 @@ export async function requireInitializedProjectWorkspace(
 }
 
 /** Revalidate a captured workspace while its mutation or storage admission is held. */
-export async function assertCurrentProjectWorkspace(workspace: ProjectWorkspace): Promise<void> {
-  await resolveCurrentProjectWorkspace(workspace);
+export async function assertCurrentProjectWorkspace(
+  workspace: ProjectWorkspace,
+  expected?: ProjectIdentity
+): Promise<void> {
+  await resolveCurrentProjectWorkspace(workspace, expected);
 }
 
 export async function resolveCurrentProjectWorkspace(
-  workspace: ProjectWorkspace
+  workspace: ProjectWorkspace,
+  expected?: ProjectIdentity
 ): Promise<ProjectWorkspace> {
   const current = await resolveProjectWorkspaceInHome(workspace.rootPath, workspace.planweaveHome);
   const project = await readProjectMetadataFile(current.projectFile);
@@ -287,6 +297,18 @@ export async function resolveCurrentProjectWorkspace(
     project.id !== workspace.id ||
     workspace.projectCreatedAt === null ||
     project.createdAt !== workspace.projectCreatedAt ||
+    (expected &&
+      !sameProjectInstance(expected, {
+        projectId: current.id,
+        createdAt: project.createdAt,
+        rootPath: current.rootPath,
+        workspaceRoot: current.workspaceRoot,
+        kind: current.kind,
+        ...projectDirectoryFields(
+          current.kind,
+          await captureProjectRootIdentity(current.workspaceRoot)
+        )
+      })) ||
     (await canonicalFileTarget(current.projectFile)) !==
       (await canonicalFileTarget(workspace.projectFile))
   ) {

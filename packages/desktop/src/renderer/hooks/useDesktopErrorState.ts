@@ -39,11 +39,11 @@ export function useDesktopErrorState() {
   return { error, setError, captureErrorClear };
 }
 
-export function captureDesktopErrorPublisher(
+export function captureDesktopErrorPublisher<Message extends string | null>(
   captureErrorClear: CaptureDesktopErrorClear | undefined,
-  publish: (message: string) => void,
+  publish: (message: Message) => void,
   source: ErrorSource = "background"
 ) {
   const current = captureErrorClear?.(source);
-  return current ? (message: string) => current(() => publish(message)) : publish;
+  return current ? (message: Message) => current(() => publish(message)) : publish;
 }

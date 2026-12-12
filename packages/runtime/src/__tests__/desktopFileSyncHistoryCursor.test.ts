@@ -1,9 +1,22 @@
-import { lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import * as locks from "../fs/withProjectMutationLock.js";
+import { projectInstanceIdentity } from "../projectInstance.js";
+import {
+  cp,
+  rename,
+  lstat,
+  mkdir,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile
+} from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createDesktopPackageFileSnapshot,
   detectDesktopPackageFileChanges,
+  getProjectOverview,
   getGraphViewModel,
   redoDesktopPlanGraphCommand,
   refreshPackageFileChanges,
@@ -90,6 +103,70 @@ async function setup(link: boolean, earlier: boolean) {
 }
 
 describe("file sync preserves the current undo and redo position", () => {
+  it.each([
+    ["undo", "before"],
+    ["redo", "before"],
+    ["undo", "queued"],
+    ["redo", "queued"]
+  ] as const)("refuses %s from the original instance on an identical restored workspace (%s)", async (direction, timing) => {
+    const { root, canvas, peer } = await mixedCanvases();
+    await selectTaskCanvas(root, "peer");
+    const owner = projectInstanceIdentity(await getProjectOverview(root));
+    if (direction === "redo") expect((await undoDesktopPlanGraphCommand(peer)).ok).toBe(true);
+    const cursor = await position(canvas);
+    const readActive = () =>
+      readFile(join(owner.workspaceRoot, "desktop", "active-canvas.json"), "utf8");
+    const before = await readActive();
+    const original = `${owner.workspaceRoot}-original`;
+    const replace = async () => {
+      await rename(owner.workspaceRoot, original);
+      await cp(original, owner.workspaceRoot, { recursive: true });
+    };
+    const apply = direction === "undo" ? undoDesktopPlanGraphCommand : redoDesktopPlanGraphCommand;
+    const resolveTarget = () =>
+      resolveProjectCanvasWorkspace(root, direction === "undo" ? "peer" : "default");
+    if (timing === "before") {
+      await replace();
+      await expect(apply(await resolveTarget(), owner)).rejects.toThrow(
+        /project workspace identity changed/
+      );
+    } else {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const held = locks.withProjectMutationLock(owner.workspaceRoot, async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      await Promise.race([entered.promise, held]);
+      const lock = vi.spyOn(locks, "withProjectMutationLock");
+      const rejected = expect(apply(await resolveTarget(), owner)).rejects.toThrow(
+        /project workspace identity changed/
+      );
+      try {
+        await vi.waitFor(() =>
+          expect(lock).toHaveBeenCalledWith(owner.workspaceRoot, expect.any(Function))
+        );
+        await replace();
+      } finally {
+        release.resolve();
+        lock.mockRestore();
+        await held;
+      }
+      await rejected;
+    }
+    const replacement = projectInstanceIdentity(await getProjectOverview(root));
+    expect(replacement.workspaceDirectoryIdentity).not.toEqual(owner.workspaceDirectoryIdentity);
+    expect(await readActive()).toEqual(before);
+    const target = await resolveTarget();
+    expect(await position(target)).toEqual(cursor);
+    expect((await apply(target, replacement)).ok).toBe(true);
+    expect(JSON.parse(await readActive()).activeCanvasId).toBe(
+      direction === "undo" ? "default" : "peer"
+    );
+    expect(await position(target)).toMatchObject(
+      direction === "undo" ? { cursor: null, redo: 1 } : { cursor: 1, redo: null }
+    );
+  });
   it.each([
     "peer",
     "same-canvas",

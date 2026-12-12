@@ -8,6 +8,7 @@ import {
   desktopAddBlockInputSchema,
   desktopAddTaskInputSchema,
   desktopCanvasReferenceSchema,
+  desktopProjectReadRequestSchema,
   desktopGraphEditValidationInputSchema,
   desktopLayoutFileSchema,
   desktopPromptSaveOptionsSchema,
@@ -53,10 +54,17 @@ async function invokeGraphEdit(promise: Promise<GraphEditResult>): Promise<Deskt
 const pendingHistory = new Map<string, Promise<DesktopGraphEditResult>>();
 
 async function invokeGraphHistory(
-  ref: DesktopCanvasReference,
+  input: DesktopCanvasReference,
+  expectedIdentity: unknown,
   command: typeof undoDesktopPlanGraphCommand
 ) {
-  const apply = async () => invokeGraphEdit(command(await resolveDesktopCanvasReference(ref)));
+  const ref = desktopCanvasReferenceSchema.parse(input);
+  const request = desktopProjectReadRequestSchema.parse({
+    projectRoot: ref.projectRoot,
+    expectedIdentity
+  });
+  const apply = async () =>
+    invokeGraphEdit(command(await resolveDesktopCanvasReference(ref), request.expectedIdentity));
   const previous = pendingHistory.get(ref.projectRoot);
   const result = previous ? previous.then(apply, apply) : apply();
   pendingHistory.set(ref.projectRoot, result);
@@ -205,8 +213,10 @@ export const runtimeBridgeGraphHandlers = {
         layoutSnapshot === undefined ? undefined : desktopLayoutFileSchema.parse(layoutSnapshot)
       )
     ),
-  undoPlanGraphCommand: async (_event, ref) => invokeGraphHistory(ref, undoDesktopPlanGraphCommand),
-  redoPlanGraphCommand: async (_event, ref) => invokeGraphHistory(ref, redoDesktopPlanGraphCommand),
+  undoPlanGraphCommand: async (_event, ref, owner) =>
+    invokeGraphHistory(ref, owner, undoDesktopPlanGraphCommand),
+  redoPlanGraphCommand: async (_event, ref, owner) =>
+    invokeGraphHistory(ref, owner, redoDesktopPlanGraphCommand),
   getDesktopLayout: async (_event, ref) =>
     getDesktopLayout(await resolveDesktopCanvasReference(ref)),
   saveDesktopLayout: async (_event, ref, layout) =>

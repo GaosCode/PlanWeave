@@ -1,3 +1,4 @@
+import { useDesktopErrorState } from "../../renderer/hooks/useDesktopErrorState";
 import { collaborationOperationScopeFixture } from "./collaborationOperationScopeFixture";
 // @vitest-environment jsdom
 
@@ -434,6 +435,14 @@ export function ProviderHarness({
 }) {
   const [activeView, setActiveView, appHistory, captureViewNavigation] = useAppViewHistory("graph");
   const [settings, setSettings] = useState(initialSettings);
+  const { captureErrorClear, setError } = useDesktopErrorState();
+  const reportError = useCallback<ProjectWorkspaceShellInput["setError"]>(
+    (message) => {
+      setError(message);
+      onError?.(message);
+    },
+    [onError, setError]
+  );
   const updateSettings = useCallback((update: DesktopSettingsUpdate) => {
     setSettings((current) =>
       mergeDesktopSettings(current, typeof update === "function" ? update(current) : update)
@@ -443,7 +452,7 @@ export function ProviderHarness({
   useEffect(() => onUpdateSettings?.(updateSettings), [onUpdateSettings, updateSettings]);
   const shell = useMemo<ProjectWorkspaceShellInput>(
     () => ({
-      captureErrorClear: () => vi.fn(),
+      captureErrorClear,
       activeView,
       appHistory,
       captureViewNavigation,
@@ -456,7 +465,7 @@ export function ProviderHarness({
       refreshSettings: vi.fn(),
       runtimeTools: { tmux: { available: false, command: "tmux" } },
       setActiveView,
-      setError: onError ?? stubs.sync,
+      setError: reportError,
       setSuccessMessage: onSuccess ?? stubs.sync,
       settings,
       settingsHydrated: true,
@@ -470,7 +479,8 @@ export function ProviderHarness({
       activeView,
       appHistory,
       captureViewNavigation,
-      onError,
+      captureErrorClear,
+      reportError,
       onSuccess,
       setActiveView,
       settings,

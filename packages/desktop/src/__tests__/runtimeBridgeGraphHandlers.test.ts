@@ -210,11 +210,25 @@ describe("runtime bridge handlers: graph and project", () => {
       .mockImplementationOnce(resolve)
       .mockImplementationOnce(resolve)
       .mockImplementationOnce(resolve);
-    const undo = undoHistory(null, { projectRoot: "/project", canvasId: "first" });
-    const redo = redoHistory(null, { projectRoot: "/project", canvasId: "next" });
+    const identity = (rootPath: string) => ({
+      projectId: "sample",
+      kind: "external",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      rootPath,
+      workspaceRoot: "/workspace"
+    });
+    const first = { projectRoot: "/project", canvasId: "first" };
+    await expect(undoHistory(null, first)).rejects.toThrow(/expectedIdentity/);
+    await expect(redoHistory(null, first, identity("/other"))).rejects.toThrow(/selected project/);
+    const undo = undoHistory(null, first, identity("/project"));
+    const redo = redoHistory(
+      null,
+      { projectRoot: "/project", canvasId: "next" },
+      identity("/project")
+    );
     const done = Promise.allSettled([undo, redo]);
     await expect(
-      undoHistory(null, { projectRoot: "/other", canvasId: "independent" })
+      undoHistory(null, { projectRoot: "/other", canvasId: "independent" }, identity("/other"))
     ).rejects.toThrow("independent");
     const beforeRelease = [...timeline];
     release();

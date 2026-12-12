@@ -1,4 +1,5 @@
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { captureDesktopErrorPublisher } from "./useDesktopErrorState";
+import { projectInstanceIdentity, sameProjectInstance } from "@planweave-ai/runtime/browser";
 import { useCallback, useRef } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
@@ -12,7 +13,7 @@ import { useGraphHistoryActions } from "./useGraphHistoryActions";
 
 type OpenProject = ReturnType<typeof useDesktopProjectSession>["openProject"];
 type OpenOptions = NonNullable<Parameters<OpenProject>[2]> & { onOpened?: () => void };
-type PendingCanvasRead = { workspaceRoot: string; invalidated: boolean };
+type PendingCanvasRead = { project: DesktopProjectSummary; invalidated: boolean };
 
 export function useLocalProjectActions({
   desktopProject,
@@ -27,7 +28,7 @@ export function useLocalProjectActions({
   clearRemoteWorkspace: () => void;
   captureViewNavigation: () => () => boolean;
   getPendingCanvasWrites: ReturnType<typeof useDesktopProjectSession>["getPendingCanvasWrites"];
-  invalidateCanvasReload: (workspaceRoot: string) => void;
+  invalidateCanvasReload: ReturnType<typeof useDesktopProjectSession>["invalidateCanvasReload"];
   openProjectInSession: OpenProject;
   setError: (message: string | null) => void;
 }) {
@@ -35,10 +36,10 @@ export function useLocalProjectActions({
     desktopProject;
   const pendingReads = useRef(new Set<PendingCanvasRead>());
   const onHistoryCommit = useCallback(
-    (workspaceRoot: string) => {
-      invalidateCanvasReload(workspaceRoot);
+    (project: DesktopProjectSummary) => {
+      invalidateCanvasReload(project);
       for (const read of pendingReads.current) {
-        if (read.workspaceRoot === workspaceRoot) read.invalidated = true;
+        if (sameProjectInstance(read.project, project)) read.invalidated = true;
       }
     },
     [invalidateCanvasReload]
@@ -47,6 +48,8 @@ export function useLocalProjectActions({
     acceptEmptyProject: desktopProject.acceptEmptyProject,
     beginProjectNavigation,
     captureProjectSelection,
+    captureErrorClear: desktopProject.captureErrorClear,
+    isRenderedSelectionCurrent: desktopProject.isRenderedSelectionCurrent,
     onHistoryCommit,
     openProjectInSession,
     projectLoading: desktopProject.projectLoading,
@@ -58,6 +61,11 @@ export function useLocalProjectActions({
   const openLocalProject = useCallback(
     async (project: DesktopProjectSummary, canvasId?: string | null, options?: OpenOptions) => {
       const projectIntent = beginProjectOpen();
+      const reportError = captureDesktopErrorPublisher(
+        desktopProject.captureErrorClear,
+        setError,
+        "foreground"
+      );
       const viewIsCurrent = captureViewNavigation();
       const hasExternalOwner = () => options?.isOwnerCurrent?.() !== false;
       const ownsNavigation = () => projectIntent.isCurrent() && hasExternalOwner();
@@ -68,14 +76,14 @@ export function useLocalProjectActions({
         (canvasId === undefined ||
           project.managedDirectoryIdentity ||
           project.workspaceDirectoryIdentity)
-          ? { workspaceRoot: project.workspaceRoot, invalidated: false }
+          ? { project, invalidated: false }
           : null;
       if (read) pendingReads.current.add(read);
       try {
         let attempts = 0;
         while (isCurrent()) {
           if (++attempts > 3) {
-            setError("The active canvas keeps changing. Reopen the project.");
+            reportError("The active canvas keeps changing. Reopen the project.");
             return;
           }
           let selectedProject = project;
@@ -101,7 +109,7 @@ export function useLocalProjectActions({
             } catch (caught) {
               if (read.invalidated) continue;
               if (isCurrent())
-                setError(
+                reportError(
                   caught && typeof caught === "object" && "message" in caught
                     ? String(caught.message)
                     : String(caught)
@@ -113,10 +121,12 @@ export function useLocalProjectActions({
           }
           if (read && canvasId !== undefined) pendingReads.current.delete(read);
           clearRemoteWorkspace();
+          if (!options?.preserveError) reportError(null);
           const loading = openProjectInSession(selectedProject, selectedCanvasId, {
             ...options,
+            preserveError: true,
             reportError: (message) => {
-              if (isCurrent() && !read?.invalidated) setError(message);
+              if (isCurrent() && !read?.invalidated) reportError(message);
             },
             isOwnerCurrent: hasExternalOwner,
             preserveNavigation: true,
@@ -139,13 +149,13 @@ export function useLocalProjectActions({
               return;
             }
 
-            const recovery = { workspaceRoot: project.workspaceRoot, invalidated: false };
+            const recovery = { project: selectedProject, invalidated: false };
             pendingReads.current.add(recovery);
             const reportRecoveryError = (message: string) => {
               if (ownsSelection() && projectIntent.isCurrent() && !recovery.invalidated)
-                setError(`${caught.message}\n${message}`);
+                reportError(`${caught.message}\n${message}`);
             };
-            if (projectIntent.isCurrent()) setError(caught.message);
+            if (projectIntent.isCurrent()) reportError(caught.message);
             try {
               do {
                 recovery.invalidated = false;
@@ -195,6 +205,7 @@ export function useLocalProjectActions({
       captureProjectSelection,
       captureViewNavigation,
       clearRemoteWorkspace,
+      desktopProject.captureErrorClear,
       desktopProject.selectedProject?.rootPath,
       getPendingCanvasWrites,
       openProjectInSession,

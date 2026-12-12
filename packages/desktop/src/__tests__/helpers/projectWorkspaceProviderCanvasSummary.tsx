@@ -133,7 +133,11 @@ export function registerCanvasSummaryTests() {
     expect(ui.snapshot).not.toHaveBeenCalled();
     expect(ui.error).not.toHaveBeenCalled();
     expect(opened).not.toHaveBeenCalled();
-    expect(write).toHaveBeenCalledExactlyOnceWith(source.rootPath, source.activeCanvasId);
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      source.rootPath,
+      source.activeCanvasId,
+      projectInstanceIdentity(source)
+    );
   });
 
   it.each([

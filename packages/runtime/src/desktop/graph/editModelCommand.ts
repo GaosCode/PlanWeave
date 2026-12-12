@@ -1,3 +1,4 @@
+import type { ProjectIdentity } from "../../projectInstance.js";
 import { compileTaskGraph } from "../../graph/compileTaskGraph.js";
 import { withPackageFileConsistency } from "../../package/packageFileConsistency.js";
 import { layoutPathForWorkspace } from "../layoutStore.js";
@@ -80,17 +81,25 @@ export async function executeDesktopPlanGraphCommand(
 }
 
 export async function undoDesktopPlanGraphCommand(
-  projectRoot: PackageWorkspaceRef
+  projectRoot: PackageWorkspaceRef,
+  expectedIdentity?: ProjectIdentity
 ): Promise<GraphEditResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
-  return finishDesktopCommand(workspace, await undoPlanGraphCommand({ projectRoot: workspace }));
+  return finishDesktopCommand(
+    workspace,
+    await undoPlanGraphCommand({ projectRoot: workspace, expectedIdentity })
+  );
 }
 
 export async function redoDesktopPlanGraphCommand(
-  projectRoot: PackageWorkspaceRef
+  projectRoot: PackageWorkspaceRef,
+  expectedIdentity?: ProjectIdentity
 ): Promise<GraphEditResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
-  return finishDesktopCommand(workspace, await redoPlanGraphCommand({ projectRoot: workspace }));
+  return finishDesktopCommand(
+    workspace,
+    await redoPlanGraphCommand({ projectRoot: workspace, expectedIdentity })
+  );
 }
 
 async function applyLayoutNodeSideEffects(

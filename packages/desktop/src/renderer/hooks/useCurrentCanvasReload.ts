@@ -1,4 +1,4 @@
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { projectInstanceIdentity, sameProjectInstance } from "@planweave-ai/runtime/browser";
 import { useCallback, useRef } from "react";
 import type { DesktopProjectSnapshot, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -34,16 +34,17 @@ export function useCurrentCanvasReload(
   const owner = useRef<ReturnType<typeof captureProjectSelection> | null>(null);
   if (!owner.current?.isCurrent()) owner.current = captureProjectSelection();
   const source = owner.current;
-  const pending = useRef<{ workspaceRoot: string; invalidated: boolean } | null>(null);
-  const invalidateCanvasReload = useCallback((workspaceRoot: string) => {
-    if (pending.current?.workspaceRoot === workspaceRoot) pending.current.invalidated = true;
+  const pending = useRef<{ project: DesktopProjectSummary; invalidated: boolean } | null>(null);
+  const invalidateCanvasReload = useCallback((project: DesktopProjectSummary) => {
+    if (pending.current && sameProjectInstance(pending.current.project, project))
+      pending.current.invalidated = true;
   }, []);
 
   const reloadCurrentCanvas = useCallback(async () => {
     if (!bridge || !selectedProject || !source.isCurrent()) return;
     const navigation = captureProjectNavigation();
     let selection = source;
-    const read = { workspaceRoot: selectedProject.workspaceRoot, invalidated: false };
+    const read = { project: selectedProject, invalidated: false };
     pending.current = read;
     const ownsReload = () => pending.current === read && navigation.isCurrent();
     const isCurrent = () => ownsReload() && selection.isCurrent();

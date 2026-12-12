@@ -1,3 +1,4 @@
+import type { ProjectIdentity } from "../projectInstance.js";
 import { canvasFieldEdit, canvasEditTargetPrompts } from "./canvasPromptEdit.js";
 import { withLegacyLayoutWork } from "./sqlite/legacyLayoutSearch.js";
 import { legacyCommittedFieldSource } from "./legacyFieldManifestVersion.js";
@@ -88,6 +89,7 @@ export type ExecutePlanGraphCommandOptions = {
 };
 
 export type PlanGraphHistoryOptions = {
+  expectedIdentity?: ProjectIdentity;
   projectRoot: PackageWorkspaceRef;
   indexPath?: string;
   dependencies?: Partial<PlanGraphCommandDependencies>;
@@ -114,14 +116,15 @@ function canvasReplayTargetMismatch(): PlanGraphCommandDiagnostic {
 
 async function withCommandProjectLock(
   projectRoot: PackageWorkspaceRef,
-  apply: (workspace: ProjectWorkspace) => Promise<PlanGraphCommandResult>
+  apply: (workspace: ProjectWorkspace) => Promise<PlanGraphCommandResult>,
+  expectedIdentity?: ProjectIdentity
 ): Promise<PlanGraphCommandResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
   return withLegacyLayoutWork((validate) =>
     withProjectMutationLock(dirname(workspace.projectFile), async () => {
       const rejected = await validate?.();
       if (rejected) return rejected;
-      await assertCurrentProjectWorkspace(workspace);
+      await assertCurrentProjectWorkspace(workspace, expectedIdentity);
       return apply(workspace);
     })
   );
@@ -982,16 +985,20 @@ async function commandForHistoryReplay(
 export async function undoPlanGraphCommand(
   options: PlanGraphHistoryOptions
 ): Promise<PlanGraphCommandResult> {
-  return withCommandProjectLock(options.projectRoot, (workspace) =>
-    replayPlanGraphHistory({ ...options, projectRoot: workspace }, "undo")
+  return withCommandProjectLock(
+    options.projectRoot,
+    (workspace) => replayPlanGraphHistory({ ...options, projectRoot: workspace }, "undo"),
+    options.expectedIdentity
   );
 }
 
 export async function redoPlanGraphCommand(
   options: PlanGraphHistoryOptions
 ): Promise<PlanGraphCommandResult> {
-  return withCommandProjectLock(options.projectRoot, (workspace) =>
-    replayPlanGraphHistory({ ...options, projectRoot: workspace }, "redo")
+  return withCommandProjectLock(
+    options.projectRoot,
+    (workspace) => replayPlanGraphHistory({ ...options, projectRoot: workspace }, "redo"),
+    options.expectedIdentity
   );
 }
 

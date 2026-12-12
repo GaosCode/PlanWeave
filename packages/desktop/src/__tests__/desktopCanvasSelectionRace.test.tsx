@@ -11,8 +11,10 @@ import {
 } from "./helpers/desktopProjectFixtures";
 import { expectScope, harness, otherProject } from "./helpers/desktopCanvasSelectionHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
+import { registerDesktopHistoryOwnershipTests } from "./helpers/desktopHistoryOwnership";
 
 afterEach(cleanupRendererTestEnvironment);
+registerDesktopHistoryOwnershipTests();
 
 describe("failed local canvas selection", () => {
   const error = new Error("canvas selection timed out");

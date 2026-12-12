@@ -504,8 +504,14 @@ export type DesktopBridgeApi = {
     baseGraphVersion?: string,
     layoutSnapshot?: DesktopLayout
   ): Promise<DesktopGraphEditResult>;
-  undoPlanGraphCommand(ref: DesktopCanvasReference): Promise<DesktopGraphEditResult>;
-  redoPlanGraphCommand(ref: DesktopCanvasReference): Promise<DesktopGraphEditResult>;
+  undoPlanGraphCommand(
+    ref: DesktopCanvasReference,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<DesktopGraphEditResult>;
+  redoPlanGraphCommand(
+    ref: DesktopCanvasReference,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<DesktopGraphEditResult>;
   getDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
   saveDesktopLayout(ref: DesktopCanvasReference, layout: DesktopLayout): Promise<DesktopLayout>;
   resetDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
