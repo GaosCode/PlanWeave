@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import type { DesktopGraphEditResult, DesktopTaskDetail } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -160,7 +161,11 @@ describe("Task Prompt conflict reload", () => {
       await hook.result.current.handlePromptSave("T-ALPHA");
     });
     expect(hook.write).toHaveBeenLastCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       "next edit",
       { baseGraphVersion: "remote-version", basePromptHash: "remote-hash" }

@@ -5,12 +5,18 @@ import { recordDesktopError, redactDiagnostic } from "./desktopDiagnosticsLog.js
 /** Expected command failures retain their classification across Electron's serialization boundary. */
 export function handleDesktopCommand(
   channel: string,
-  handler: Parameters<typeof ipcMain.handle>[1]
+  handler: Parameters<typeof ipcMain.handle>[1],
+  conflictsOnly = false
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) => {
     try {
       return await handler(event, ...args);
     } catch (error) {
+      if (
+        conflictsOnly &&
+        !(error instanceof Error && "kind" in error && error.kind === "conflict")
+      )
+        throw error;
       await recordDesktopError(channel, error);
       const record = error && typeof error === "object" ? error : {};
       const kind = "kind" in record && typeof record.kind === "string" ? record.kind : "unknown";

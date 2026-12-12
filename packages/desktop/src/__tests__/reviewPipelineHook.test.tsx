@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type {
   DesktopGraphViewModel,
@@ -144,7 +145,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.updateReviewPipeline).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       {
         packageDefaults: {
@@ -218,7 +223,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(updateReviewPipeline).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       {
         packageDefaults: {

@@ -1,3 +1,5 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
+import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { preparePromptLinkRestores } from "./promptLinkRestorePlan.js";
 import { validatePromptLinkRestore } from "./promptLink.js";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
@@ -8,6 +10,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  realpath,
   rm,
   symlink,
   writeFile
@@ -25,7 +28,10 @@ import { withCanvasStorageMutation } from "../package/withCanvasStorageMutation.
 import { loadPackage } from "../package/loadPackage.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import { assertNoPendingImportTransactionWrite } from "../package/importTransaction.js";
-import { resolvePackagePath } from "../package/resolvePackagePath.js";
+import {
+  createPackagePathTargetResolver,
+  resolvePackagePath
+} from "../package/resolvePackagePath.js";
 import { stableJson } from "../plangraph/hash.js";
 import type { CanvasOperationHistoryWrite } from "../plangraph/ports.js";
 import { assertCanvasReplayWriteAllowed } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
@@ -164,6 +170,7 @@ async function backupSideEffectTarget(
 }
 
 async function restoreSideEffectBackup(backup: SideEffectBackup): Promise<void> {
+  assertWorkspaceWriteAuthority();
   if (backup.kind === "absent") {
     await rm(backup.targetPath, { recursive: true, force: true });
     return;
@@ -212,14 +219,17 @@ async function applyMutationSideEffectsWithRollback(
       const targetPath = await sideEffectTargetPath(packageDir, sideEffect);
       if (sideEffect.kind === "writePrompt") {
         await mkdir(dirname(targetPath), { recursive: true });
+        assertWorkspaceWriteAuthority();
         await writeFile(targetPath, sideEffect.markdown, "utf8");
       } else if (sideEffect.kind === "restorePromptLink") {
         const link = await validatePromptLinkRestore(packageDir, sideEffect);
         if (!link.exists) {
           await mkdir(dirname(targetPath), { recursive: true });
+          assertWorkspaceWriteAuthority();
           await symlink(sideEffect.linkTarget, targetPath);
         }
       } else {
+        assertWorkspaceWriteAuthority();
         await rm(targetPath, { force: true });
       }
     }
@@ -336,13 +346,44 @@ export async function commitStagedPlanPackageGraphMutation(options: {
               )
             ]
           );
-        const rejected = await options.beforeWrite?.(target, current.noncanonicalManifestText);
-        if (rejected) return result(current.manifest, [], [rejected]);
-        await applyMutationSideEffectsWithRollback(workspace.packageDir, sideEffects, () =>
+        const writeManifest = () =>
           restore === undefined
             ? writeJsonFile(workspace.manifestFile, target)
-            : writeTextFileAtomically(workspace.manifestFile, restore)
-        );
+            : writeTextFileAtomically(workspace.manifestFile, restore);
+        const authorize = () => options.beforeWrite?.(target, current.noncanonicalManifestText);
+        if (
+          assertWorkspaceWriteAuthority() &&
+          sideEffects.every((effect) => effect.kind === "writePrompt")
+        ) {
+          let rejected: ValidationIssue | undefined;
+          await publishWorkspaceFiles(
+            async () => {
+              const resolveTarget = createPackagePathTargetResolver(
+                workspace.packageDir,
+                await realpath(workspace.packageDir)
+              );
+              for (const effect of sideEffects)
+                await writeTextFileAtomically(
+                  await resolveTarget(effect.packagePath),
+                  effect.markdown
+                );
+              await writeManifest();
+            },
+            async () => {
+              rejected = await authorize();
+              return rejected === undefined;
+            }
+          );
+          if (rejected) return result(current.manifest, [], [rejected]);
+        } else {
+          const rejected = await authorize();
+          if (rejected) return result(current.manifest, [], [rejected]);
+          await applyMutationSideEffectsWithRollback(
+            workspace.packageDir,
+            sideEffects,
+            writeManifest
+          );
+        }
         return result(
           prepared.value.manifest,
           options.mutation.affectedTasks,

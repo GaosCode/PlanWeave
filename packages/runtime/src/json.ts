@@ -1,3 +1,5 @@
+import { assertWorkspaceWriteAuthority } from "./fs/workspaceWriteAuthority.js";
+import { stageWorkspaceText } from "./fs/workspacePublication.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -35,6 +37,7 @@ export async function renameWithRetry(
   attempt = 0
 ): Promise<void> {
   try {
+    assertWorkspaceWriteAuthority();
     await renameFile(temporaryPath, targetPath);
   } catch (error) {
     const retryDelayMs = renameRetryDelaysMs[attempt];
@@ -63,6 +66,8 @@ export async function writeTextFileAtomically(
   text: string,
   options?: WriteJsonFileOptions
 ): Promise<void> {
+  const owner = assertWorkspaceWriteAuthority();
+  if (owner && !options?.rename && (await stageWorkspaceText(path, text))) return;
   const directory = dirname(path);
   const temporaryPath = join(
     directory,
@@ -71,9 +76,11 @@ export async function writeTextFileAtomically(
   const doRename = options?.rename ?? rename;
   await mkdir(directory, { recursive: true });
   try {
+    assertWorkspaceWriteAuthority();
     await writeFile(temporaryPath, text, "utf8");
     await renameWithRetry(doRename, temporaryPath, path);
   } catch (error) {
+    assertWorkspaceWriteAuthority();
     await rm(temporaryPath, { force: true });
     throw error;
   }

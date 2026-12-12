@@ -60,6 +60,7 @@ export function registerHistoryRevisitTests() {
     expect(ui.current().shell.selectedCanvasId).toBe(committed.activeCanvasId);
     expect(ui.snapshot).toHaveBeenLastCalledWith(
       {
+        expectedIdentity: projectInstanceIdentity(source),
         projectRoot: source.rootPath,
         canvasId: committed.activeCanvasId
       },

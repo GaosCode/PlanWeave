@@ -1,3 +1,5 @@
+import * as relocation from "./displacedLockLease.js";
+import { confirmWorkspaceWriteAuthority } from "./workspaceWriteAuthority.js";
 import { dirname, join } from "node:path";
 import { withAdvisoryDirectoryLock } from "./advisoryDirectoryLock.js";
 
@@ -35,8 +37,12 @@ export async function withCanvasLock<T>(
   return withAdvisoryDirectoryLock(
     {
       lockPath: join(lockDir, LOCK_DIR_NAME),
-      operation
+      operation,
+      relocation
     },
-    fn
+    async () => {
+      await confirmWorkspaceWriteAuthority();
+      return fn();
+    }
   );
 }

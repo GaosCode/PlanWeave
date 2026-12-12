@@ -1,3 +1,4 @@
+import type { ProjectIdentity } from "@planweave-ai/runtime/browser";
 import type {
   DesktopRemoteAcpConversationInput,
   DesktopRemoteAcpConversationResult,
@@ -196,7 +197,8 @@ export type DesktopWorkspaceExecutionResponse = z.infer<
 
 export interface PlanWeaveWorkspaceExecutionApi {
   cancelWorkspaceExecutionStart(
-    input: DesktopWorkspaceExecutionStartCancellationInput
+    input: DesktopWorkspaceExecutionStartCancellationInput,
+    expectedIdentity?: ProjectIdentity
   ): Promise<z.infer<typeof desktopWorkspaceExecutionStartCancellationSchema>>;
   recoverWorkspaceExecutionCancellations(
     input: z.infer<typeof desktopWorkspaceExecutionCancellationRecoveryInputSchema>
@@ -205,19 +207,23 @@ export interface PlanWeaveWorkspaceExecutionApi {
     input: DesktopRemoteAcpConversationInput
   ): Promise<DesktopRemoteAcpConversationPage>;
   startWorkspaceExecution(
-    input: DesktopWorkspaceExecutionStartInput
+    input: DesktopWorkspaceExecutionStartInput,
+    expectedIdentity?: ProjectIdentity
   ): Promise<DesktopWorkspaceExecutionResponse>;
   followWorkspaceExecution(
-    input: DesktopWorkspaceExecutionFollowInput
+    input: DesktopWorkspaceExecutionFollowInput,
+    expectedIdentity?: ProjectIdentity
   ): Promise<DesktopWorkspaceExecutionResponse>;
   resumeWorkspaceExecution?(
     input: DesktopWorkspaceExecutionResumeInput
   ): Promise<DesktopWorkspaceExecutionResumeResult>;
   cancelWorkspaceExecution(
-    input: DesktopWorkspaceExecutionCancelInput
+    input: DesktopWorkspaceExecutionCancelInput,
+    expectedIdentity?: ProjectIdentity
   ): Promise<DesktopWorkspaceExecutionResponse>;
   respondWorkspaceExecution(
-    input: DesktopWorkspaceExecutionRespondInput
+    input: DesktopWorkspaceExecutionRespondInput,
+    expectedIdentity?: ProjectIdentity
   ): Promise<DesktopWorkspaceExecutionResponse>;
 }
 

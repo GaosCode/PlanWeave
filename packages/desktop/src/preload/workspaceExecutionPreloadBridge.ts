@@ -1,3 +1,4 @@
+import type { ProjectIdentity } from "@planweave-ai/runtime/browser";
 import {
   desktopRemoteAcpConversationInputSchema,
   desktopRemoteAcpConversationResultSchema
@@ -21,10 +22,21 @@ import {
   workspaceExecutionIpcResultSchema
 } from "../shared/workspaceExecutionIpc.js";
 
-type Invoke = (channel: string, input: unknown) => Promise<unknown>;
+type Invoke = (
+  channel: string,
+  input: unknown,
+  expectedIdentity?: ProjectIdentity
+) => Promise<unknown>;
 
-async function invokeWorkspaceExecution(invoke: Invoke, channel: string, input: unknown) {
-  const result = workspaceExecutionIpcResultSchema.parse(await invoke(channel, input));
+async function invokeWorkspaceExecution(
+  invoke: Invoke,
+  channel: string,
+  input: unknown,
+  expectedIdentity?: ProjectIdentity
+) {
+  const result = workspaceExecutionIpcResultSchema.parse(
+    await invoke(channel, input, ...(expectedIdentity ? [expectedIdentity] : []))
+  );
   if (!result.ok) throw new Error(result.error.code);
   return desktopWorkspaceExecutionResponseSchema.parse(result.value);
 }
@@ -33,11 +45,12 @@ export function createWorkspaceExecutionPreloadApi(
   invoke: Invoke
 ): PlanWeaveWorkspaceExecutionPreloadApi {
   return {
-    cancelWorkspaceExecutionStart: async (input) => {
+    cancelWorkspaceExecutionStart: async (input, expectedIdentity) => {
       const result = workspaceExecutionIpcResultSchema.parse(
         await invoke(
           workspaceExecutionInvokeChannels.cancelStart,
-          desktopWorkspaceExecutionStartCancellationInputSchema.parse(input)
+          desktopWorkspaceExecutionStartCancellationInputSchema.parse(input),
+          ...(expectedIdentity ? [expectedIdentity] : [])
         )
       );
       if (!result.ok) throw new Error(result.error.code);
@@ -62,17 +75,19 @@ export function createWorkspaceExecutionPreloadApi(
       );
       return result;
     },
-    startWorkspaceExecution: (input) =>
+    startWorkspaceExecution: (input, expectedIdentity) =>
       invokeWorkspaceExecution(
         invoke,
         workspaceExecutionInvokeChannels.start,
-        desktopWorkspaceExecutionStartInputSchema.parse(input)
+        desktopWorkspaceExecutionStartInputSchema.parse(input),
+        expectedIdentity
       ),
-    followWorkspaceExecution: (input) =>
+    followWorkspaceExecution: (input, expectedIdentity) =>
       invokeWorkspaceExecution(
         invoke,
         workspaceExecutionInvokeChannels.follow,
-        desktopWorkspaceExecutionFollowInputSchema.parse(input)
+        desktopWorkspaceExecutionFollowInputSchema.parse(input),
+        expectedIdentity
       ),
     resumeWorkspaceExecution: async (input) => {
       const result = workspaceExecutionIpcResultSchema.parse(
@@ -84,17 +99,19 @@ export function createWorkspaceExecutionPreloadApi(
       if (!result.ok) throw new Error(result.error.code);
       return desktopWorkspaceExecutionResumeResultSchema.parse(result.value);
     },
-    respondWorkspaceExecution: (input) =>
+    respondWorkspaceExecution: (input, expectedIdentity) =>
       invokeWorkspaceExecution(
         invoke,
         workspaceExecutionInvokeChannels.respond,
-        desktopWorkspaceExecutionRespondInputSchema.parse(input)
+        desktopWorkspaceExecutionRespondInputSchema.parse(input),
+        expectedIdentity
       ),
-    cancelWorkspaceExecution: (input) =>
+    cancelWorkspaceExecution: (input, expectedIdentity) =>
       invokeWorkspaceExecution(
         invoke,
         workspaceExecutionInvokeChannels.cancel,
-        desktopWorkspaceExecutionCancelInputSchema.parse(input)
+        desktopWorkspaceExecutionCancelInputSchema.parse(input),
+        expectedIdentity
       )
   };
 }

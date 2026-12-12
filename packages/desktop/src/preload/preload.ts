@@ -222,8 +222,8 @@ const cliInstallationApi: PlanWeaveCliInstallationApi = {
 };
 contextBridge.exposeInMainWorld("planweaveCliInstallation", cliInstallationApi);
 
-const workspaceExecutionApi = createWorkspaceExecutionPreloadApi((channel, input) =>
-  ipcRenderer.invoke(channel, input)
+const workspaceExecutionApi = createWorkspaceExecutionPreloadApi((channel, input, ...owner) =>
+  ipcRenderer.invoke(channel, input, ...owner)
 );
 
 contextBridge.exposeInMainWorld("planweaveWorkspaceExecution", workspaceExecutionApi);

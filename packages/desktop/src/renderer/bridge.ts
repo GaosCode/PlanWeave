@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceExecutionRendererApi } from "./workspaceExecutionBridge";
 import { desktopCommandBridge } from "./desktopCommandBridge.js";
 import type {
@@ -54,6 +55,28 @@ export function desktopCanvasReference(
 ): DesktopCanvasReference {
   return {
     projectRoot: project.rootPath,
+    expectedIdentity: projectInstanceIdentity(project),
     canvasId
+  };
+}
+
+export function taskWorkspaceBridge(
+  api: DesktopBridgeApi | null,
+  project: DesktopProjectSummary | null
+) {
+  if (!api || !project) return api;
+  const owner = projectInstanceIdentity(project);
+  return {
+    ...api,
+    retryTaskWorkspaceRun: (identity: Parameters<DesktopBridgeApi["retryTaskWorkspaceRun"]>[0]) =>
+      api.retryTaskWorkspaceRun(identity, owner),
+    recoverTaskWorkspaceAcpRun: (
+      identity: Parameters<DesktopBridgeApi["recoverTaskWorkspaceAcpRun"]>[0],
+      audit: Parameters<DesktopBridgeApi["recoverTaskWorkspaceAcpRun"]>[1]
+    ) => api.recoverTaskWorkspaceAcpRun(identity, audit, owner),
+    sendAgentPrompt: (request: Parameters<DesktopBridgeApi["sendAgentPrompt"]>[0]) =>
+      api.sendAgentPrompt(request, owner),
+    cancelAgentPromptTurn: (identity: Parameters<DesktopBridgeApi["cancelAgentPromptTurn"]>[0]) =>
+      api.cancelAgentPromptTurn(identity, owner)
   };
 }

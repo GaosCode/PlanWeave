@@ -1,3 +1,4 @@
+import type { DesktopCanvasReference } from "@planweave-ai/runtime";
 import { resolvePlanweaveHome } from "@planweave-ai/runtime";
 import type { WebContents } from "electron";
 
@@ -14,7 +15,16 @@ export function captureDesktopInspectorHome(): InspectorHome {
   return currentHome;
 }
 
-export function bindDesktopInspectorHome(sender: WebContents, home: InspectorHome): void {
+const inspectorCanvases = new WeakMap<WebContents, DesktopCanvasReference>();
+export function desktopInspectorCanvas(sender: WebContents) {
+  return inspectorCanvases.get(sender);
+}
+export function bindDesktopInspectorHome(
+  sender: WebContents,
+  home: InspectorHome,
+  canvas?: DesktopCanvasReference
+): void {
+  if (canvas) inspectorCanvases.set(sender, canvas);
   inspectorHomes.set(sender, home);
 }
 

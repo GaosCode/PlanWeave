@@ -1,5 +1,6 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -145,7 +146,7 @@ afterEach(async () => {
 });
 
 async function setup() {
-  const root = await mkdtemp(join(tmpdir(), "planweave-inspector-home-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "planweave-inspector-home-")));
   roots.push(root);
   const sourceRoot = join(root, "source");
   await mkdir(sourceRoot);
@@ -161,6 +162,7 @@ async function setup() {
   expect(await runtime.updateBlockTitle(a, "T-INSPECTOR#B-001", "A block")).toMatchObject({
     ok: true
   });
+  const ownerA = projectInstanceIdentity(await runtime.getProjectOverview(sourceRoot));
   process.env.PLANWEAVE_HOME = homeB;
   const b = (await runtime.initWorkspace({ projectRoot: sourceRoot })).workspace;
   expect(
@@ -170,6 +172,7 @@ async function setup() {
   expect(await runtime.updateBlockTitle(b, "T-INSPECTOR#B-001", "B block")).toMatchObject({
     ok: true
   });
+  const ownerB = projectInstanceIdentity(await runtime.getProjectOverview(sourceRoot));
   process.env.PLANWEAVE_HOME = homeA;
   const { DesktopSettingsStore } = await import("../main/desktopSettingsStore.js");
   const store = new DesktopSettingsStore({
@@ -183,6 +186,10 @@ async function setup() {
   registerRuntimeBridgeHandlers();
   const main = sender();
   const canvas = { projectRoot: sourceRoot, canvasId: "default" };
+  const selectedCanvas = () => ({
+    ...canvas,
+    expectedIdentity: runtime.resolvePlanweaveHome() === homeB ? ownerB : ownerA
+  });
   const save = (patch: unknown) =>
     invoke(desktopSettingsInvokeChannels.saveDesktopSettings, main, patch);
   const open = (kind: "task" | "block") =>
@@ -192,7 +199,7 @@ async function setup() {
         : desktopBridgeInvokeChannels.openBlockInspectorWindow,
       main,
       {
-        canvas,
+        canvas: selectedCanvas(),
         language: "en",
         ...(kind === "task" ? { taskId: "T-INSPECTOR" } : { blockRef: "T-INSPECTOR#B-001" })
       }
@@ -203,7 +210,7 @@ async function setup() {
         ? desktopBridgeInvokeChannels.updateTaskTitle
         : desktopBridgeInvokeChannels.updateBlockTitle,
       owner,
-      canvas,
+      owner === main ? selectedCanvas() : canvas,
       kind === "task" ? "T-INSPECTOR" : "T-INSPECTOR#B-001",
       title
     );
@@ -213,7 +220,7 @@ async function setup() {
     if (task?.type !== "task") throw new Error("Inspector fixture task missing.");
     return { task: task.title, block: task.blocks[0].title };
   }
-  return { a, b, homeA, homeB, sourceRoot, main, canvas, store, save, open, write, titles };
+  return { a, b, homeA, homeB, ownerB, sourceRoot, main, canvas, store, save, open, write, titles };
 }
 
 describe("Inspector Home admission through Main IPC", () => {
@@ -265,7 +272,7 @@ describe("Inspector Home admission through Main IPC", () => {
     const loaded = deferred();
     state.nextLoad = loaded.promise;
     const opening = fixture.open(kind);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(state.windows[0]).toBeDefined());
     const old = state.windows[0];
     expect(old).toBeDefined();
     await fixture.save({ planweaveHome: fixture.homeB });
@@ -299,7 +306,7 @@ describe("Inspector Home admission through Main IPC", () => {
     expect(state.windows).toHaveLength(1);
   });
 
-  it("allows already admitted writes to finish against captured A while refusing subsequent old-window requests", async () => {
+  it("rejects a Home change during admission and refuses subsequent old-window requests", async () => {
     const fixture = await setup();
     await fixture.open("task");
     const owner = state.windows[0].webContents;
@@ -314,8 +321,11 @@ describe("Inspector Home admission through Main IPC", () => {
     await entered.promise;
     await fixture.save({ planweaveHome: fixture.homeB });
     released.resolve();
-    await admitted;
-    expect((await fixture.titles(fixture.a)).task).toBe("admitted A draft");
+    await expect(admitted).resolves.toMatchObject({
+      desktopCommandFailure: true,
+      error: { kind: "conflict" }
+    });
+    expect((await fixture.titles(fixture.a)).task).toBe("A task");
     expect((await fixture.titles(fixture.b)).task).toBe("B task");
     await expect(fixture.write("task", owner, "next stale draft")).rejects.toThrow(
       "previous PlanWeave Home"
@@ -509,7 +519,7 @@ describe("Inspector Home admission through Main IPC", () => {
       });
       expect(remotePort).toHaveBeenCalledOnce();
       await expect(
-        invoke(workspaceExecutionInvokeChannels.start, fixture.main, start)
+        invoke(workspaceExecutionInvokeChannels.start, fixture.main, start, fixture.ownerB)
       ).resolves.toMatchObject({
         ok: false,
         error: { code: "workspace_execution_authority_mismatch" }

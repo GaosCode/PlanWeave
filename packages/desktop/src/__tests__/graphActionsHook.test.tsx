@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type {
   DesktopBlockDetail,
@@ -136,7 +137,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.removeDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       "T-BETA",
       "pgv-after",
@@ -353,7 +358,11 @@ describe("desktop renderer hook interfaces", () => {
     });
     expect(removeDependencyEdge).toHaveBeenCalledTimes(1);
     expect(removeDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T",
       "A",
       graph.graphVersion,
@@ -483,7 +492,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.addDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       "T-BETA",
       "pgv-before",
@@ -541,7 +554,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.reconnectDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       "T-BETA",
       "T-BETA",
@@ -600,7 +617,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(addTaskNode).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       expect.objectContaining({ layoutPosition: { x: 42, y: 64 } })
     );
     expect(bridge.saveDesktopLayout).not.toHaveBeenCalled();
@@ -643,7 +664,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.removeTaskNode).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA"
     );
     expect(clearReviewTaskSelection).toHaveBeenCalledWith("T-ALPHA");
@@ -710,7 +735,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.removeBlock).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       selectedBlock.ref
     );
     expect(refreshProjectDerivedState).toHaveBeenCalledTimes(1);

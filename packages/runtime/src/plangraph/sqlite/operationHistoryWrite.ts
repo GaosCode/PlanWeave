@@ -1,11 +1,14 @@
+import { assertWorkspaceWriteAuthority } from "../../fs/workspaceWriteAuthority.js";
 import type { PlanGraphOperationLogAppend } from "../ports.js";
 import { jsonString } from "./columns.js";
 import type { SqliteDatabase, SqliteRunResult } from "./connection.js";
 
 export function operationHistoryTransaction<T>(db: SqliteDatabase, write: () => T): T {
+  assertWorkspaceWriteAuthority();
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = write();
+    assertWorkspaceWriteAuthority();
     db.exec("COMMIT");
     return result;
   } catch (error) {

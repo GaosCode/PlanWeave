@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
 /* @vitest-environment jsdom */
 
@@ -282,7 +283,11 @@ describe("CanvasMapView agent scope layout", () => {
 
     await waitFor(() =>
       expect(bridgeMock.updateCanvasExecutionPolicy).toHaveBeenCalledWith(
-        { projectRoot: longProjectRoot, canvasId: "default" },
+        {
+          expectedIdentity: projectInstanceIdentity(project),
+          projectRoot: longProjectRoot,
+          canvasId: "default"
+        },
         { defaultExecutor: "grok", parallelEnabled: true, maxConcurrent: 3 }
       )
     );

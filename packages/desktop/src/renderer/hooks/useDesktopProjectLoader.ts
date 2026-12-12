@@ -994,7 +994,7 @@ export function useDesktopProjectLoader({
         return;
       }
       const request = captureProjectSelection("projects");
-      await bridge.removeProject(project.projectId);
+      await bridge.removeProject(project.projectId, projectInstanceIdentity(project));
       if (!request.isCurrent()) return;
       await readProjectCatalog(bridge, request.isCurrent, async (nextProjects) => {
         publishProjectCatalog(nextProjects);

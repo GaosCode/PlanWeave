@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { writeProjectGraph } from "./loadProjectGraph.js";
 import {
   resolveDefaultCanvasMigrationStorage,
@@ -353,7 +354,9 @@ async function copyIfExists(
   if (!(await optionalStat(from))) {
     return;
   }
+  assertWorkspaceWriteAuthority();
   await mkdir(dirname(to), { recursive: true });
+  assertWorkspaceWriteAuthority();
   await cp(from, to, { recursive: options?.recursive ?? false, force: true });
 }
 
@@ -378,17 +381,21 @@ async function quarantineLegacyPaths(
     `default-canvas-root-${Date.now()}`
   );
   const backupPaths: Partial<DefaultCanvasWorkspacePaths> & { workspaceRoot?: string } = {};
+  assertWorkspaceWriteAuthority();
   await mkdir(quarantineRoot, { recursive: true });
   if (await optionalStat(legacyPaths.packageDir)) {
     backupPaths.packageDir = join(quarantineRoot, "package");
+    assertWorkspaceWriteAuthority();
     await rename(legacyPaths.packageDir, backupPaths.packageDir);
   }
   if (await optionalStat(legacyPaths.stateFile)) {
     backupPaths.stateFile = join(quarantineRoot, "state.json");
+    assertWorkspaceWriteAuthority();
     await rename(legacyPaths.stateFile, backupPaths.stateFile);
   }
   if (await optionalStat(legacyPaths.resultsDir)) {
     backupPaths.resultsDir = join(quarantineRoot, "results");
+    assertWorkspaceWriteAuthority();
     await rename(legacyPaths.resultsDir, backupPaths.resultsDir);
   }
   if (backupPaths.packageDir || backupPaths.stateFile || backupPaths.resultsDir) {

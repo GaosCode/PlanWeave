@@ -1,3 +1,5 @@
+import { withDesktopWorkspaceWrite } from "@planweave-ai/runtime";
+import { isRecord } from "./runtimeBridgeValidationFailure.js";
 import { remoteAcpConversation } from "./remoteAcpConversation.js";
 import { remoteAcpConversationResult } from "./remoteAcpConversationResult.js";
 import { ipcMain } from "electron";
@@ -17,14 +19,47 @@ import type { CollaborationService } from "./collaboration/collaborationService.
 import { getOperatorControlService } from "./operatorControl/operatorControlHandlers.js";
 import { WorkspaceExecutionDesktopService } from "./workspaceExecutionDesktopService.js";
 import { workspaceExecutionHandlerResult } from "./workspaceExecutionIpcResult.js";
-import { assertDesktopInspectorHomeCurrent } from "./desktopInspectorHome.js";
+import {
+  assertDesktopInspectorHomeCurrent,
+  captureDesktopInspectorHome,
+  desktopInspectorCanvas
+} from "./desktopInspectorHome.js";
 
 function handleWorkspaceExecution<T>(
-  channel: string,
+  channel: (typeof workspaceExecutionInvokeChannels)[keyof typeof workspaceExecutionInvokeChannels],
   operation: (input: unknown) => Promise<T>
 ): void {
-  ipcMain.handle(channel, (event, rawInput: unknown) => {
+  ipcMain.handle(channel, (event, rawInput: unknown, expectedIdentity: unknown) => {
     assertDesktopInspectorHomeCurrent(event.sender);
+    const channels = workspaceExecutionInvokeChannels;
+    const request =
+      channel === channels.cancelStart && isRecord(rawInput) ? rawInput.input : rawInput;
+    if (
+      isRecord(request) &&
+      isRecord(request.locator) &&
+      request.locator.kind === "owner_canvas" &&
+      (channel === channels.start ||
+        channel === channels.cancel ||
+        channel === channels.cancelStart ||
+        channel === channels.respond ||
+        (channel === channels.follow && !("operationId" in request)))
+    ) {
+      const home = captureDesktopInspectorHome();
+      const inspector = desktopInspectorCanvas(event.sender);
+      const { projectRoot, canvasId } = request.locator;
+      return withDesktopWorkspaceWrite(
+        {
+          projectRoot,
+          expectedIdentity: inspector ? inspector.expectedIdentity : expectedIdentity,
+          checkSession: () =>
+            captureDesktopInspectorHome() === home &&
+            (!inspector ||
+              ((inspector.canvasId ?? "default") === canvasId &&
+                inspector.projectRoot === projectRoot))
+        },
+        () => operation(rawInput)
+      );
+    }
     return operation(rawInput);
   });
 }

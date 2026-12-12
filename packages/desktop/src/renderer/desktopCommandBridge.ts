@@ -1,3 +1,4 @@
+import { workspaceWritePolicy } from "../shared/workspaceWritePolicy.js";
 import type {
   DesktopPackageFileChangeEvent,
   DesktopRuntimeStateChangeEvent
@@ -108,6 +109,19 @@ export function desktopCommandBridge<T extends object>(
                 (_previous, next) => next
               );
             }
+          }
+          const first = args[0];
+          if (
+            typeof property === "string" &&
+            Object.hasOwn(workspaceWritePolicy, property) &&
+            Reflect.get(workspaceWritePolicy, property) !== "canvas" &&
+            first &&
+            typeof first === "object" &&
+            "expectedIdentity" in first &&
+            "projectRoot" in first
+          ) {
+            const { expectedIdentity, ...ref } = first;
+            args[0] = ref;
           }
           const result: unknown = Reflect.apply(value, api, args);
           if (!(result instanceof Promise)) return result;

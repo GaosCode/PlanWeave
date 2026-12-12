@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type * as React from "react";
 import type { Edge, Node } from "@xyflow/react";
@@ -150,7 +151,11 @@ describe("useGraphPaletteActions layout snapshots", () => {
 
     expect(getLayoutNodes).toHaveBeenCalledTimes(1);
     expect(saveDesktopLayout).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       {
         ...layout,
         nodes: [
@@ -239,21 +244,33 @@ describe("useGraphPaletteActions layout snapshots", () => {
     });
 
     expect(addDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       "T-ALPHA",
       "T-BETA",
       "pgv-before",
       expectedSnapshot
     );
     expect(removeDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       "T-ALPHA",
       "T-BETA",
       "pgv-before",
       expectedSnapshot
     );
     expect(reconnectDependencyEdge).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       "T-ALPHA",
       "T-BETA",
       "T-BETA",

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -136,13 +137,18 @@ for (const queue of ["manual", "watcher"] as const) {
       });
       if (queue === "manual")
         expect(mock.refreshPackageFileChanges).toHaveBeenNthCalledWith(2, {
+          expectedIdentity: projectInstanceIdentity(project),
           projectRoot: project.rootPath,
           canvasId: "B"
         });
       else
         expect(mock.refreshPackageFileChanges).toHaveBeenNthCalledWith(
           2,
-          { projectRoot: project.rootPath, canvasId: "B" },
+          {
+            expectedIdentity: projectInstanceIdentity(project),
+            projectRoot: project.rootPath,
+            canvasId: "B"
+          },
           { changedPaths: ["package/nodes/T-B/prompt.md"] }
         );
       expect(hook.result.current.fileSync.fileSyncDiagnostics).toEqual(

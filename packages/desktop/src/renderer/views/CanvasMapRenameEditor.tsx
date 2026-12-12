@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DesktopCanvasNodeViewModel, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -23,12 +24,13 @@ export function CanvasMapRenameEditor({
   onSave,
   t
 }: CanvasMapRenameEditorProps) {
+  const [editingProject] = useState(project);
   const rename = useInlineRename({
     active: true,
     name: canvas.title,
     scopeKey,
     onClose,
-    onSave: (name, request) => onSave(project, canvas.canvasId, name, request)
+    onSave: (name, request) => onSave(editingProject, canvas.canvasId, name, request)
   });
   return (
     <Card size="sm">

@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useMemo } from "react";
 import type { DesktopGraphViewModel, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { desktopCanvasReference } from "../bridge";
@@ -29,7 +30,7 @@ export function usePromptDrafts({
 }: UsePromptDraftsArgs) {
   const localTitleScope =
     graph && selectedProject
-      ? JSON.stringify([selectedProject.projectId, selectedProject.rootPath, selectedCanvasId])
+      ? JSON.stringify([projectInstanceIdentity(selectedProject), selectedCanvasId])
       : null;
   const sharedAuthority = workspaceCanvas?.sessionAuthority;
   const replicaAuthority = workspaceCanvas?.projection?.authorityId;

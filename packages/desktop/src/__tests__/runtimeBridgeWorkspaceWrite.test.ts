@@ -1,0 +1,350 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { createHash } from "node:crypto";
+import { cp, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  getRuntimeBridgeMocks,
+  resetRuntimeBridgeMocks,
+  restoreRuntimeBridgeEnv
+} from "./support/runtimeBridgeTestHarness.js";
+
+import { desktopBridgeInvokeChannels } from "../shared/ipcChannels.js";
+import { needsWorkspaceOwner, workspaceWritePolicy } from "../shared/workspaceWritePolicy.js";
+import { withProjectMutationLock } from "../../../runtime/src/fs/withProjectMutationLock.js";
+
+const checkpoints = vi.hoisted(() => ({
+  lock: vi.fn<() => void>(),
+  staged: vi.fn<(path: string) => Promise<void>>()
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    rename: async (...args: Parameters<typeof fs.rename>) => {
+      try {
+        return await fs.rename(...args);
+      } catch (error) {
+        if (String(args[1]).includes("/project-locks/")) checkpoints.lock();
+        throw error;
+      }
+    },
+    writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
+      await fs.writeFile(...args);
+      if (typeof args[0] === "string" && args[0].endsWith(".tmp"))
+        await checkpoints.staged(args[0]);
+    }
+  };
+});
+
+beforeEach(async () => {
+  await resetRuntimeBridgeMocks();
+  vi.doUnmock("@planweave-ai/runtime");
+});
+
+afterEach(async () => {
+  checkpoints.staged.mockReset();
+  checkpoints.lock.mockReset();
+  vi.unstubAllGlobals();
+  await restoreRuntimeBridgeEnv();
+});
+
+async function disk(root: string) {
+  const paths = await readdir(root, { recursive: true });
+  const hashes: Record<string, string> = {};
+  for (const name of paths.sort()) {
+    const path = join(root, name);
+    if ((await stat(path)).isFile())
+      hashes[name] = createHash("sha256")
+        .update(await readFile(path))
+        .digest("hex");
+  }
+  const pkg = join(root, "canvases", "default", "package");
+  return {
+    hashes,
+    canvas: JSON.parse(await readFile(join(root, "project-graph.json"), "utf8")).canvases[0].title,
+    title: JSON.parse(await readFile(join(pkg, "manifest.json"), "utf8")).nodes[0].title,
+    prompt: await readFile(join(pkg, "nodes", "T-ORIGINAL-TASK", "prompt.md"), "utf8")
+  };
+}
+
+async function start(kind: "managed" | "external") {
+  const { electronMock } = getRuntimeBridgeMocks();
+  const base = electronMock.userDataDir;
+  const source = join(base, "source");
+  await mkdir(source);
+  const runtime = await import("@planweave-ai/runtime");
+  const { registerRuntimeBridgeHandlers } = await import("../main/runtimeBridgeHandlers");
+  registerRuntimeBridgeHandlers();
+  await import("../preload/preload");
+  const { bridge, desktopCanvasReference } = await import("../renderer/bridge");
+  if (!bridge) throw new Error("Desktop bridge missing");
+  const project =
+    kind === "managed"
+      ? await runtime.initManagedProject("Managed")
+      : await runtime.initOrOpenProject(source);
+  const ref = desktopCanvasReference(project, "default");
+  const ws = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+  expect(
+    await runtime.addTaskNode(ws, {
+      title: "Original task",
+      promptMarkdown: "Existing instructions",
+      acceptance: ["Saved"],
+      blockTypes: ["implementation"]
+    })
+  ).toMatchObject({ ok: true });
+  const graph = await runtime.getGraphViewModel(ws);
+  const task = graph.tasks[0];
+  if (!task?.promptHash) throw new Error("Expected an editable fixture task");
+  await runtime.saveDesktopLayout(ws, {
+    version: "desktop-layout/v1",
+    projectId: ws.id,
+    nodes: [{ nodeId: task.taskId, x: 60, y: 80 }],
+    updatedAt: new Date(0).toISOString()
+  });
+  const root = project.workspaceRoot;
+  const original = join(base, "original");
+  const edit = (operation: "title" | "prompt" | "canvas") => {
+    if (operation === "title")
+      return bridge.updateTaskTitle(ref, task.taskId, "Stale title edit", {
+        baseTitle: task.title
+      });
+    if (operation === "prompt")
+      return bridge.updateTaskPrompt(ref, task.taskId, "Stale task instructions", {
+        baseGraphVersion: graph.graphVersion,
+        basePromptHash: task.promptHash
+      });
+    return bridge.renameTaskCanvas(
+      project.rootPath,
+      "default",
+      "Stale canvas rename",
+      projectInstanceIdentity(project)
+    );
+  };
+  const backup = join(base, "backup");
+  await cp(root, backup, { recursive: true });
+  const replace = async () => {
+    await rename(root, original);
+    await rename(backup, root);
+  };
+  return {
+    root,
+    original,
+    edit,
+    replace,
+    project,
+    bridge,
+    runtime,
+    desktopCanvasReference,
+    electronMock
+  };
+}
+
+it("classifies every bridge method and refuses missing workspace credentials", async () => {
+  const { electronMock, project } = await start("managed");
+  expect(Object.keys(workspaceWritePolicy).sort()).toEqual(
+    Object.keys(desktopBridgeInvokeChannels).sort()
+  );
+  for (const method of Object.keys(workspaceWritePolicy) as (keyof typeof workspaceWritePolicy)[]) {
+    if (!needsWorkspaceOwner(method)) continue;
+    const handler = electronMock.handlers.get(desktopBridgeInvokeChannels[method]);
+    if (!handler) throw new Error(method);
+    const request = { projectRoot: project.rootPath, canvasId: "default" };
+    const rule = workspaceWritePolicy[method];
+    const first =
+      rule === "root"
+        ? project.rootPath
+        : rule === "id"
+          ? project.projectId
+          : rule === "inspector"
+            ? { canvas: request }
+            : request;
+    await expect(
+      Promise.resolve().then(() => handler(null, first)),
+      method
+    ).rejects.toThrow(/expected object|unrecognized|invalid input|run ID/i);
+  }
+});
+
+describe.each(["managed", "external"] as const)("workspace write owners for %s", (kind) => {
+  for (const point of ["ipc", "lock", "publication"] as const) {
+    it.each([
+      "title",
+      "prompt",
+      "canvas"
+    ] as const)(`protects %s when a backup replaces its workspace at ${point}`, async (operation) => {
+      const { root, original, edit, replace, electronMock } = await start(kind);
+      const before = await disk(root);
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let held: Promise<void> | undefined;
+      if (point === "ipc") {
+        const channel =
+          desktopBridgeInvokeChannels[
+            operation === "title"
+              ? "updateTaskTitle"
+              : operation === "prompt"
+                ? "updateTaskPrompt"
+                : "renameTaskCanvas"
+          ];
+        const handler = electronMock.handlers.get(channel);
+        if (!handler) throw new Error(channel);
+        electronMock.handlers.set(channel, async (...args) => {
+          entered.resolve();
+          await gate.promise;
+          return handler(...args);
+        });
+      } else if (point === "lock") {
+        const ready = Promise.withResolvers<void>();
+        held = withProjectMutationLock(root, async () => {
+          ready.resolve();
+          await gate.promise;
+        });
+        await ready.promise;
+        checkpoints.lock.mockImplementationOnce(() => entered.resolve());
+      } else {
+        checkpoints.staged.mockImplementation(async (path) => {
+          if (
+            !basename(path).startsWith(
+              operation === "canvas" ? ".project-graph.json." : ".manifest.json."
+            )
+          )
+            return;
+          entered.resolve();
+          await gate.promise;
+        });
+      }
+      const transient: Record<string, string> = {};
+      const result = Promise.allSettled([edit(operation)]);
+      try {
+        await Promise.race([
+          entered.promise,
+          result.then(() => {
+            throw new Error("Write completed before " + point);
+          })
+        ]);
+        const during = await disk(root);
+        for (const [path, hash] of Object.entries(during.hashes)) {
+          if (!(path in before.hashes)) {
+            expect(path).toMatch(
+              /^canvases\/default\/\.planweave\.lock\/lease-v2-[^/]+\/holder\.json$/
+            );
+            expect(JSON.parse(await readFile(join(root, path), "utf8")).pid).toBe(process.pid);
+            transient[path] = hash;
+          }
+        }
+        await replace();
+      } finally {
+        gate.resolve();
+        await held;
+      }
+      const [attempt] = await result;
+      expect(attempt).toMatchObject({ status: "rejected", reason: { kind: "conflict" } });
+      expect(await disk(original)).toEqual({
+        ...before,
+        hashes: { ...before.hashes, ...transient }
+      });
+      expect(await disk(root)).toEqual(before);
+      if (point === "publication") {
+        await rename(root, root + "-copy");
+        await rename(original, root);
+        const accepted = await edit(operation);
+        if (operation !== "canvas") expect(accepted).toMatchObject({ ok: true });
+        expect((await disk(root))[operation]).toContain("Stale");
+        expect(await disk(root + "-copy")).toEqual(before);
+      }
+    });
+  }
+  it("checks the copy source and reserves a distinct managed destination", async () => {
+    const { root, original, replace, bridge, project, runtime } = await start(kind);
+    const owner = projectInstanceIdentity(project);
+    const copy = (name: string) =>
+      bridge.createProjectFromTaskCanvas(project.rootPath, "default", { name }, owner);
+    const target = await copy("Valid destination");
+    expect(target.workspaceRoot).not.toBe(root);
+    expect((await disk(target.workspaceRoot)).title).toBe("Original task");
+    const before = await disk(root);
+    await replace();
+    await expect(copy("Wrong destination")).rejects.toMatchObject({ kind: "conflict" });
+    expect((await runtime.listProjects()).map((entry) => entry.name)).not.toContain(
+      "Wrong destination"
+    );
+    expect(await disk(original)).toEqual(before);
+    expect(await disk(root)).toEqual(before);
+  });
+  it("leaves a copied lock untouched and only retires the drained original lease", async () => {
+    const { root, original, edit } = await start(kind);
+    let moved = false;
+    checkpoints.staged.mockImplementation(async (path) => {
+      if (moved || !basename(path).startsWith(".manifest.json.")) return;
+      moved = true;
+      await rename(root, original);
+      await cp(original, root, { recursive: true });
+    });
+    await expect(edit("title")).rejects.toMatchObject({ kind: "conflict" });
+    expect(moved).toBe(true);
+    const copy = await disk(root);
+    const lease = Object.keys(copy.hashes).find((path) => path.endsWith("/holder.json"));
+    expect(lease).toBeDefined();
+    expect(copy).toEqual(await disk(original));
+    const replacement = `${root}-copy`;
+    await rename(root, replacement);
+    await rename(original, root);
+    expect(await edit("title")).toMatchObject({ ok: true });
+    expect(Object.keys((await disk(root)).hashes)).not.toContain(lease);
+    expect(await disk(replacement)).toEqual(copy);
+  });
+  it("accepts an explicit new edit after reopening the restored instance", async () => {
+    const { root, original, replace, bridge, project, runtime, desktopCanvasReference } =
+      await start(kind);
+    const before = await disk(root);
+    await replace();
+    const reopened = await runtime.openProject({ projectId: project.projectId });
+    expect(
+      await bridge.updateTaskTitle(
+        desktopCanvasReference(reopened, "default"),
+        "T-ORIGINAL-TASK",
+        "New owner",
+        { baseTitle: before.title }
+      )
+    ).toMatchObject({ ok: true });
+    expect((await disk(root)).title).toBe("New owner");
+    expect(await disk(original)).toEqual(before);
+  });
+  it.each([
+    "title",
+    "prompt",
+    "canvas"
+  ] as const)("rejects %s edits after restoration of an identical backup", async (operation) => {
+    const { root, original, edit } = await start(kind);
+    const before = await disk(root);
+    const inode = (await stat(root)).ino;
+    await rename(root, original);
+    await cp(original, root, { recursive: true });
+    expect((await stat(root)).ino).not.toBe(inode);
+    expect(await disk(root)).toEqual(before);
+    const [attempt] = await Promise.allSettled([edit(operation)]);
+    expect(await disk(original)).toEqual(before);
+    expect.soft(await disk(root)).toEqual(before);
+    expect(attempt).toMatchObject({ status: "rejected", reason: { kind: "conflict" } });
+  });
+  it.each([
+    "title",
+    "prompt",
+    "canvas"
+  ] as const)("accepts %s edits to the original instance", async (operation) => {
+    const { root, edit } = await start(kind);
+    const before = await disk(root);
+    const result = await edit(operation);
+    if (operation !== "canvas") expect(result).toMatchObject({ ok: true });
+    const saved = await disk(root);
+    expect(saved).not.toEqual(before);
+    expect(saved[operation]).toContain(
+      {
+        title: "Stale title edit",
+        prompt: "Stale task instructions",
+        canvas: "Stale canvas rename"
+      }[operation]
+    );
+  });
+});

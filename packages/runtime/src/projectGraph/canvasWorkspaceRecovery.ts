@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withCanvasStorageReplacement } from "../package/withCanvasStorageMutation.js";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -112,8 +113,10 @@ export async function stageCanvasWorkspaceWrite(
     );
   }
   const parent = canvasStagingRoot(projectWorkspace);
+  assertWorkspaceWriteAuthority();
   await mkdir(parent, { recursive: true });
   const stagingRoot = await uniqueRecoveryDirectory(parent, options.canvasId);
+  assertWorkspaceWriteAuthority();
   await mkdir(stagingRoot, { recursive: true });
   return {
     canvasId: options.canvasId,
@@ -137,7 +140,9 @@ export async function commitCanvasWorkspaceWrite(
           `Task canvas workspace '${toPosixPath(relative(projectWorkspace.workspaceRoot, staged.finalRoot))}' already exists.`
         );
       }
+      assertWorkspaceWriteAuthority();
       await mkdir(dirname(staged.finalRoot), { recursive: true });
+      assertWorkspaceWriteAuthority();
       await rename(staged.stagingRoot, staged.finalRoot);
     }
   );
@@ -153,8 +158,10 @@ export async function quarantineCanvasWorkspace(
       return null;
     }
     const parent = canvasQuarantineRoot(projectWorkspace);
+    assertWorkspaceWriteAuthority();
     await mkdir(parent, { recursive: true });
     const quarantineRoot = await uniqueRecoveryDirectory(parent, options.canvasId);
+    assertWorkspaceWriteAuthority();
     await rename(options.workspace.workspaceRoot, quarantineRoot);
     return quarantineRoot;
   });
@@ -175,7 +182,9 @@ export async function restoreQuarantinedCanvasWorkspace(
         `Task canvas workspace '${toPosixPath(relative(projectWorkspace.workspaceRoot, options.workspace.workspaceRoot))}' already exists.`
       );
     }
+    assertWorkspaceWriteAuthority();
     await mkdir(dirname(options.workspace.workspaceRoot), { recursive: true });
+    assertWorkspaceWriteAuthority();
     await rename(options.quarantineRoot, options.workspace.workspaceRoot);
   });
 }
@@ -191,6 +200,7 @@ export async function removeCanvasStagingWorkspace(
   if (!relativeTarget || relativeTarget.startsWith("..") || isAbsolute(relativeTarget)) {
     throw new Error(`Canvas staging path '${path}' is outside the staging directory.`);
   }
+  assertWorkspaceWriteAuthority();
   await rm(path, { recursive: true, force: true });
 }
 

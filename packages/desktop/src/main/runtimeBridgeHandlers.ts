@@ -1,5 +1,8 @@
+import { needsWorkspaceOwner } from "../shared/workspaceWritePolicy.js";
+import { invokeWorkspaceCommand } from "./runtimeBridgeWorkspaceWrite.js";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
+  type DesktopBridgeApi,
   resolvePlanweaveHome,
   subscribeAutoRunActivityEvents,
   subscribeAutoRunEvents
@@ -18,18 +21,18 @@ import {
   assertDesktopInspectorHomeCurrent,
   isDesktopInspectorHomeCurrent
 } from "./desktopInspectorHome.js";
-import type { RuntimeBridgeHandler, RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
+import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
 
 function registerRuntimeHandler<M extends DesktopBridgeMainInvokeMethod>(method: M): void {
   const handlers: RuntimeBridgeHandlerMap = runtimeBridgeHandlers;
   const handler = handlers[method];
-  const admitted: RuntimeBridgeHandler<M> = (event: IpcMainInvokeEvent, ...args) => {
+  const admitted = (event: IpcMainInvokeEvent, ...args: Parameters<DesktopBridgeApi[M]>) => {
     assertDesktopInspectorHomeCurrent(event.sender);
-    return handler(event, ...args);
+    return invokeWorkspaceCommand(method, event, args, () => handler(event, ...args));
   };
   const channel = desktopBridgeInvokeChannels[method];
   if (desktopCommandChannels.has(channel)) {
-    handleDesktopCommand(channel, admitted);
+    handleDesktopCommand(channel, admitted, needsWorkspaceOwner(method));
   } else {
     ipcMain.handle(channel, admitted);
   }

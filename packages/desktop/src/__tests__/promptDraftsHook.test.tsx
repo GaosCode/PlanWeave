@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import type { DesktopBlockDetail, DesktopTaskDetail } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -348,7 +349,11 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.updateBlockPrompt).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA#B-001",
       "# Local block",
       { baseGraphVersion: "pgv-before", basePromptHash: "hash-before" }

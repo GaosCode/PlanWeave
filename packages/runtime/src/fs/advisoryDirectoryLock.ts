@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { type AdvisoryLockScope, createLockWriterScope } from "../process/lockWriterGroup.js";
-import { type AdvisoryLockClock, acquireDirectoryLockLease } from "./advisoryLockLease.js";
+import {
+  type AdvisoryLockClock,
+  type DirectoryLockLease,
+  acquireDirectoryLockLease
+} from "./advisoryLockLease.js";
 import {
   type AdvisoryLockFs,
   defaultLockFs,
@@ -16,6 +20,10 @@ const DEFAULT_ACQUIRE_TIMEOUT_MS = 10_000;
 const DEFAULT_RETRY_DELAY_MS = 25;
 export type WithAdvisoryDirectoryLockOptions = {
   lockPath: string;
+  relocation?: {
+    releaseDisplacedLease: (path: string) => Promise<void>;
+    captureLeaseLocation: (lease: DirectoryLockLease) => () => boolean;
+  };
   /** Non-empty operation name recorded on the holder and timeout diagnostics. */
   operation: string;
   timeoutMs?: number;
@@ -83,6 +91,7 @@ export async function withAdvisoryDirectoryLock<T>(
 
   const nextHeld = new Map(existing ?? []);
   try {
+    if (options.relocation) await options.relocation.releaseDisplacedLease(lockPath);
     const lease = await acquireDirectoryLockLease({
       lockPath,
       operation,
@@ -93,6 +102,7 @@ export async function withAdvisoryDirectoryLock<T>(
       fs: fsAdapter,
       clock
     });
+    const releaseHere = options.relocation?.captureLeaseLocation(lease);
     const writer = createLockWriterScope(lease.ownerPath, fsAdapter);
     nextHeld.set(lockPath, writer.scope);
     let result: { ok: true; value: T } | { ok: false; error: unknown };
@@ -126,6 +136,10 @@ export async function withAdvisoryDirectoryLock<T>(
           `Directory lock writer drain failed at '${lockPath}'`
         );
       throw drainState.error;
+    }
+    if (releaseHere && !releaseHere()) {
+      if (!result.ok) throw result.error;
+      return result.value;
     }
     try {
       await removeExactLockOwner(lockPath, lease.name, fsAdapter);

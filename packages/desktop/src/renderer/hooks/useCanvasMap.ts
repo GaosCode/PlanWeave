@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   DesktopCanvasGraphViewModel,
@@ -32,6 +33,8 @@ export function useCanvasMap({ activeCanvasId, selectedProject, setError }: UseC
 
   /** Single epoch across load/save/reset so a late response cannot cross a newer mutation. */
   const layoutEpochRef = useRef(0);
+  const scopeKey = JSON.stringify(selectedProject && projectInstanceIdentity(selectedProject));
+  const scopeRef = useRef<string | null>(null);
   const projectRootRef = useRef<string | null>(null);
   const workingLayoutRef = useRef<DesktopCanvasMapLayout | null>(null);
   const layoutDirtyRef = useRef(false);
@@ -46,7 +49,8 @@ export function useCanvasMap({ activeCanvasId, selectedProject, setError }: UseC
 
   useEffect(() => {
     const nextRoot = selectedProject?.rootPath ?? null;
-    if (projectRootRef.current !== nextRoot) {
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
       projectRootRef.current = nextRoot;
       setCanvasGraph(null);
       setCanvasMapLayout(null);
@@ -56,7 +60,7 @@ export function useCanvasMap({ activeCanvasId, selectedProject, setError }: UseC
       setSelectedMapCanvasId(null);
       layoutEpochRef.current += 1;
     }
-  }, [selectedProject?.rootPath]);
+  }, [selectedProject?.rootPath, scopeKey]);
 
   const loadCanvasMap = useCallback(
     async (isOwnerCurrent: () => boolean = () => true) => {
@@ -143,7 +147,11 @@ export function useCanvasMap({ activeCanvasId, selectedProject, setError }: UseC
       setError(null);
 
       try {
-        const saved = await bridge.saveCanvasMapLayout(projectRoot, workingLayout);
+        const saved = await bridge.saveCanvasMapLayout(
+          projectRoot,
+          workingLayout,
+          projectInstanceIdentity(selectedProject)
+        );
         if (layoutEpochRef.current !== epoch || projectRootRef.current !== projectRoot) {
           return;
         }
@@ -204,7 +212,10 @@ export function useCanvasMap({ activeCanvasId, selectedProject, setError }: UseC
     setError(null);
 
     try {
-      const reset = await bridge.resetCanvasMapLayout(projectRoot);
+      const reset = await bridge.resetCanvasMapLayout(
+        projectRoot,
+        projectInstanceIdentity(selectedProject)
+      );
       if (layoutEpochRef.current !== epoch || projectRootRef.current !== projectRoot) {
         return;
       }

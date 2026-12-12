@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../../fs/workspaceWriteAuthority.js";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -43,7 +44,11 @@ export async function openDatabase(
   indexPath: string,
   options: { readOnly?: boolean } = {}
 ): Promise<SqliteDatabase> {
-  if (!options.readOnly) await mkdir(dirname(indexPath), { recursive: true });
+  if (!options.readOnly) {
+    assertWorkspaceWriteAuthority();
+    await mkdir(dirname(indexPath), { recursive: true });
+    assertWorkspaceWriteAuthority();
+  }
   const sqlite = loadSqliteModule();
   const db = new sqlite.DatabaseSync(indexPath, options);
   try {

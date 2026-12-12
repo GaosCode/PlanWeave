@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import type {
   DesktopBridgeApi,
@@ -160,7 +161,11 @@ describe("desktop renderer hook interfaces", () => {
     });
     expect(bridge.updateTaskPrompt).toHaveBeenCalledTimes(2);
     expect(bridge.updateTaskPrompt).toHaveBeenLastCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       "T-ALPHA",
       "third",
       { baseGraphVersion: "first", basePromptHash: "hash-first" }

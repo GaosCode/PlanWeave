@@ -330,7 +330,11 @@ export function useDesktopProjectSession({
       }
       const selection = projectState.captureProjectSelection();
       try {
-        const canvas = await bridge.createTaskCanvas(project.rootPath);
+        const canvas = await bridge.createTaskCanvas(
+          project.rootPath,
+          undefined,
+          projectInstanceIdentity(project)
+        );
         if (!selection.isCurrent()) return canvas;
         const refreshed = await projectState.refreshProjectSummary(project.rootPath);
         if (!selection.isCurrent()) return canvas;
@@ -351,7 +355,12 @@ export function useDesktopProjectSession({
       }
       const selection = projectState.captureProjectSelection();
       try {
-        const canvas = await bridge.duplicateTaskCanvas(project.rootPath, canvasId);
+        const canvas = await bridge.duplicateTaskCanvas(
+          project.rootPath,
+          canvasId,
+          undefined,
+          projectInstanceIdentity(project)
+        );
         if (!selection.isCurrent()) return canvas;
         const refreshed = await projectState.refreshProjectSummary(project.rootPath);
         if (!selection.isCurrent()) return canvas;
@@ -372,7 +381,12 @@ export function useDesktopProjectSession({
       }
       const selection = projectState.captureProjectSelection();
       try {
-        const createdProject = await bridge.createProjectFromTaskCanvas(project.rootPath, canvasId);
+        const createdProject = await bridge.createProjectFromTaskCanvas(
+          project.rootPath,
+          canvasId,
+          undefined,
+          projectInstanceIdentity(project)
+        );
         if (!selection.isCurrent()) return createdProject;
         await projectState.refreshProjects({ selectProjectId: createdProject.projectId });
         return createdProject;
@@ -391,7 +405,11 @@ export function useDesktopProjectSession({
       }
       const selection = projectState.captureProjectSelection();
       try {
-        const canvases = await bridge.removeTaskCanvas(project.rootPath, canvasId);
+        const canvases = await bridge.removeTaskCanvas(
+          project.rootPath,
+          canvasId,
+          projectInstanceIdentity(project)
+        );
         if (!selection.isCurrent()) return;
         const nextCanvasId = canvases[0]?.canvasId ?? null;
         const refreshed = await projectState.refreshProjectSummary(project.rootPath);
@@ -432,7 +450,12 @@ export function useDesktopProjectSession({
       if (!isCurrent() || !name.trim()) return { status: "cancelled" };
       try {
         if (!bridge) throw new Error("Desktop bridge is unavailable");
-        await bridge.renameTaskCanvas(project.rootPath, canvasId, name.trim());
+        await bridge.renameTaskCanvas(
+          project.rootPath,
+          canvasId,
+          name.trim(),
+          projectInstanceIdentity(project)
+        );
         if (!isCurrent()) return { status: "cancelled" };
         const refreshed = await projectState.refreshProjectSummary(
           project.rootPath,

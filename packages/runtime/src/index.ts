@@ -1,3 +1,4 @@
+export { withDesktopWorkspaceWrite } from "./desktop/workspaceWrite.js";
 export { sameFileIdentity } from "./projectInstance.js";
 export { PlanWeaveWorkspaceNotInitializedError } from "./errors.js";
 export {

@@ -104,7 +104,11 @@ describe("desktop import recovery hook", () => {
       rollbackResult = await result.current.rollbackPendingImportRecovery("import-tx-1");
     });
 
-    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(project.rootPath, "import-tx-1");
+    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(
+      project.rootPath,
+      "import-tx-1",
+      projectInstanceIdentity(project)
+    );
     expect(rollbackResult).toEqual({ status: "rolledBack", transactionId: "import-tx-1" });
     expect(getDesktopProjectSnapshot).toHaveBeenCalledWith(
       {
@@ -159,7 +163,11 @@ describe("desktop import recovery hook", () => {
       rollbackResult = await result.current.rollbackPendingImportRecovery("import-tx-1");
     });
 
-    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(project.rootPath, "import-tx-1");
+    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(
+      project.rootPath,
+      "import-tx-1",
+      projectInstanceIdentity(project)
+    );
     expect(rollbackResult).toEqual({
       status: "rollbackFailed",
       transactionId: "import-tx-1",
@@ -216,7 +224,11 @@ describe("desktop import recovery hook", () => {
       rollbackResult = await result.current.rollbackPendingImportRecovery("import-tx-1");
     });
 
-    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(project.rootPath, "import-tx-1");
+    expect(rollbackPendingImportRecovery).toHaveBeenCalledWith(
+      project.rootPath,
+      "import-tx-1",
+      projectInstanceIdentity(project)
+    );
     expect(rollbackResult).toEqual({
       status: "refreshFailed",
       transactionId: "import-tx-1",

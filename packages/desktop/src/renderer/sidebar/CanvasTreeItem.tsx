@@ -95,13 +95,17 @@ export function CanvasTreeItem({
   const openTaskCanvasLabel = fileManagerLabel(t, "taskCanvas");
   const openTaskLabel = fileManagerLabel(t, "task");
   const resetOnlyCanvas = canvas.canvasId === "default" || project.taskCanvases.length === 1;
-  const [isRenaming, setIsRenaming] = useState(false);
+  const [editingProject, setEditingProject] = useState<DesktopProjectSummary | null>(null);
+  const isRenaming = editingProject !== null;
   const rename = useInlineRename({
     active: isRenaming,
     name: canvasLabel,
     scopeKey: renameScopeKey,
-    onClose: () => setIsRenaming(false),
-    onSave: (name, request) => handleRenameTaskCanvas(project, canvas.canvasId, name, request)
+    onClose: () => setEditingProject(null),
+    onSave: (name, request) =>
+      editingProject
+        ? handleRenameTaskCanvas(editingProject, canvas.canvasId, name, request)
+        : Promise.resolve({ status: "cancelled" })
   });
 
   return (
@@ -194,7 +198,7 @@ export function CanvasTreeItem({
               <ContextMenuItem
                 onSelect={() => {
                   onRenameStart();
-                  setIsRenaming(true);
+                  setEditingProject(project);
                 }}
               >
                 <PencilIcon data-icon="inline-start" />

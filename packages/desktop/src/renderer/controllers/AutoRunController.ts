@@ -10,7 +10,7 @@ import type {
   ValidationIssue
 } from "@planweave-ai/runtime";
 import { desktopWatchScopeKey } from "../desktopWatchRegistration";
-import { bridge } from "../bridge";
+import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { FloatingControlPosition } from "../types";
 import { useAutoRunControl } from "../hooks/useAutoRunControl";
@@ -260,7 +260,9 @@ export function useFileSyncController({
           if (!bridge) {
             throw new Error(t("bridgeUnavailable"));
           }
-          await bridge.applyCanvasLaneLayout(ref);
+          if (!selectedProject || ref.projectRoot !== selectedProject.rootPath)
+            throw new Error("Project selection changed.");
+          await bridge.applyCanvasLaneLayout(desktopCanvasReference(selectedProject, ref.canvasId));
         },
         copyText: async (text: string) => {
           if (!navigator.clipboard?.writeText) {
@@ -277,6 +279,7 @@ export function useFileSyncController({
         setError
       }),
     [
+      selectedProject,
       fileSyncDiagnostics,
       fileSyncResult,
       lastFileChange,

@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type {
@@ -225,7 +226,7 @@ export function useAutoRunControl({
     selectedProject?.rootPath ?? null,
     selectedCanvasId,
     canvasLocator,
-    selectedProject?.workspaceRoot ?? null
+    selectedProject ? JSON.stringify(projectInstanceIdentity(selectedProject)) : null
   );
 
   const autoRunControlRef = useCallback((element: HTMLDivElement | null) => {
@@ -248,7 +249,7 @@ export function useAutoRunControl({
   const controlExistingAutoRun = useCallback(
     async (command: "pause" | "resume" | "stop", owner: DesktopAutoRunState) => {
       const { runId, statePath, eventLogPath } = owner;
-      if (!bridge) return;
+      if (!bridge || !selectedProject) return;
       const request = captureSelection();
       try {
         const current = await bridge.getAutoRunState(runId);
@@ -263,10 +264,18 @@ export function useAutoRunControl({
         }
         const next =
           command === "pause"
-            ? await bridge.pauseAutoRun(runId, statePath)
+            ? await bridge.pauseAutoRun(runId, statePath, projectInstanceIdentity(selectedProject))
             : command === "resume"
-              ? await bridge.resumeAutoRun(runId, statePath)
-              : await bridge.stopAutoRun(runId, statePath);
+              ? await bridge.resumeAutoRun(
+                  runId,
+                  statePath,
+                  projectInstanceIdentity(selectedProject)
+                )
+              : await bridge.stopAutoRun(
+                  runId,
+                  statePath,
+                  projectInstanceIdentity(selectedProject)
+                );
         if (!request.isCurrent()) return;
         if (
           !request.matchesRun(next) ||
@@ -281,7 +290,7 @@ export function useAutoRunControl({
           setError(caught instanceof Error ? caught.message : String(caught));
       }
     },
-    [applyAutoRunState, captureSelection, setError]
+    [applyAutoRunState, captureSelection, selectedProject, setError]
   );
   const autoRunRunId = autoRunState?.runId ?? null;
   const activeRunId = isActiveAutoRunState(autoRunState) ? autoRunRunId : null;

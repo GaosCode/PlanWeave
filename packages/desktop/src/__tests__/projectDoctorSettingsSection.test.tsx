@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -140,7 +141,8 @@ describe("SettingsProjectDoctorSection", () => {
     expect(window.confirm).toHaveBeenCalledTimes(1);
     expect(bridgeMock.repairProjectDoctor).toHaveBeenCalledWith(
       { projectId: "project-a" },
-      { confirmation: "repair_project_runtime_drift" }
+      { confirmation: "repair_project_runtime_drift" },
+      projectInstanceIdentity(project)
     );
     expect(await screen.findByText("Repair applied")).toBeInTheDocument();
   });

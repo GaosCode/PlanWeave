@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useState } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type {
@@ -287,7 +288,11 @@ describe("desktop Home watcher recovery", () => {
       "package/b.prompt.md"
     ]);
     expect(h.source.refreshPackageFileChanges).toHaveBeenCalledExactlyOnceWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { changedPaths: ["package/a.prompt.md", "package/b.prompt.md"] }
     );
     expect(h.source.getGraphViewModel).toHaveBeenCalledOnce();
@@ -322,7 +327,11 @@ describe("desktop Home watcher recovery", () => {
     expect(h.source.getGraphViewModel).not.toHaveBeenCalled();
     expect(vi.mocked(h.source.refreshPackageFileChanges).mock.calls).toEqual([
       [
-        { projectRoot: project.rootPath, canvasId: project.activeCanvasId },
+        {
+          expectedIdentity: projectInstanceIdentity(project),
+          projectRoot: project.rootPath,
+          canvasId: project.activeCanvasId
+        },
         { observedPackageFingerprint: bGraph.packageFingerprint }
       ]
     ]);

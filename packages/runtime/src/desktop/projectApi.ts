@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import {
   projectDirectoryFields,
   sameProjectInstance,
@@ -476,6 +477,7 @@ export async function removeProject(projectId: string): Promise<void> {
     ) {
       throw new Error(`PlanWeave project workspace identity changed at '${workspaceRoot}'.`);
     }
+    assertWorkspaceWriteAuthority();
     await rm(workspaceRoot, { recursive: true, force: true });
     if (entry) invalidateDesktopProjectProjection(entry.project.rootPath);
   });

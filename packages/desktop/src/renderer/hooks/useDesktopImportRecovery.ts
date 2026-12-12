@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
@@ -39,7 +40,11 @@ export function useDesktopImportRecovery({
       const selection = captureProjectSelection();
       let status: "rollbackFailed" | "refreshFailed" = "rollbackFailed";
       try {
-        await bridge.rollbackPendingImportRecovery(selectedProject.rootPath, transactionId);
+        await bridge.rollbackPendingImportRecovery(
+          selectedProject.rootPath,
+          transactionId,
+          projectInstanceIdentity(selectedProject)
+        );
         status = "refreshFailed";
         if (selection.isCurrent()) {
           await refreshProjects({ throwOnErrors: true });

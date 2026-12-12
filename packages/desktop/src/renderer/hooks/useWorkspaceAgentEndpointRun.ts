@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceScopeCancellation } from "../collaboration/workspaceScopeCancellation";
 import {
   restoreWorkspaceScopeCancellation,
@@ -224,10 +225,20 @@ export function useWorkspaceAgentEndpointRun(
   input: WorkspaceAgentEndpointRunInput
 ): WorkspaceAgentEndpointScopeController {
   const api = input.api === undefined ? collaborationBridge : input.api;
-  const executionApi =
-    input.workspaceExecutionApi === undefined
-      ? workspaceExecutionBridge
-      : input.workspaceExecutionApi;
+  const executionApi = useMemo(() => {
+    if (input.workspaceExecutionApi !== undefined) return input.workspaceExecutionApi;
+    const api = workspaceExecutionBridge;
+    if (!api || input.canvasBinding || !input.selectedProject) return api;
+    const owner = projectInstanceIdentity(input.selectedProject);
+    return {
+      ...api,
+      startWorkspaceExecution: (request) => api.startWorkspaceExecution(request, owner),
+      followWorkspaceExecution: (request) => api.followWorkspaceExecution(request, owner),
+      cancelWorkspaceExecution: (request) => api.cancelWorkspaceExecution(request, owner),
+      cancelWorkspaceExecutionStart: (request) => api.cancelWorkspaceExecutionStart(request, owner),
+      respondWorkspaceExecution: (request) => api.respondWorkspaceExecution(request, owner)
+    } satisfies PlanWeaveWorkspaceExecutionApi;
+  }, [input.workspaceExecutionApi, input.selectedProject, input.canvasBinding]);
   const createId = input.createId ?? createDispatchId;
   const activeEndpointScopeRun = useRef<ActiveEndpointScopeRun | null>(null);
   const retainedRuns = useRef(new Map<string, ActiveEndpointScopeRun>());
@@ -236,8 +247,7 @@ export function useWorkspaceAgentEndpointRun(
     ? (input.workspaceRuntimeAuthorityKey ??
       `${input.canvasBinding.workspaceId}:${input.canvasBinding.projectId}:${input.canvasBinding.canvasId}`)
     : JSON.stringify([
-        input.selectedProject?.rootPath ?? null,
-        input.selectedProject?.workspaceRoot ?? null,
+        input.selectedProject && projectInstanceIdentity(input.selectedProject),
         input.selectedCanvasId
       ]);
   const previousExecutionScopeIdentity = useRef(executionScopeIdentity);
@@ -537,7 +547,12 @@ export function useWorkspaceAgentEndpointRun(
         input.stopLocal ??
         (async (runId: string, expectedStatePath: string) => {
           if (!bridge) throw new Error("desktop_bridge_unavailable");
-          return bridge.stopAutoRun(runId, expectedStatePath);
+          if (!selectedProject) throw new Error("content_local_canvas_binding_required");
+          return bridge.stopAutoRun(
+            runId,
+            expectedStatePath,
+            projectInstanceIdentity(selectedProject)
+          );
         });
       const previewClaimNext =
         input.previewClaimNext ??

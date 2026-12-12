@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type {
   DesktopPackageFileChangeEvent,
@@ -96,6 +97,7 @@ describe("desktop renderer hook interfaces", () => {
     });
 
     expect(bridge.refreshPackageFileChanges).toHaveBeenCalledWith({
+      expectedIdentity: projectInstanceIdentity(project),
       projectRoot: project.rootPath,
       canvasId: "canvas-main"
     });
@@ -214,7 +216,11 @@ describe("desktop renderer hook interfaces", () => {
 
     await waitFor(() =>
       expect(bridge.refreshPackageFileChanges).toHaveBeenCalledWith(
-        { projectRoot: project.rootPath, canvasId: "canvas-main" },
+        {
+          expectedIdentity: projectInstanceIdentity(project),
+          projectRoot: project.rootPath,
+          canvasId: "canvas-main"
+        },
         { changedPaths: event.paths }
       )
     );
@@ -296,7 +302,11 @@ describe("desktop renderer hook interfaces", () => {
     expect(bridge.refreshPackageFileChanges).toHaveBeenCalledTimes(1);
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(
       1,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { changedPaths: ["package/nodes/T-ALPHA/blocks/B-002.prompt.md"] }
     );
     expect(setLastFileChange).toHaveBeenNthCalledWith(1, firstEvent);
@@ -309,7 +319,11 @@ describe("desktop renderer hook interfaces", () => {
     await waitFor(() => expect(bridge.refreshPackageFileChanges).toHaveBeenCalledTimes(2));
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(
       2,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       {
         changedPaths: [
           "package/nodes/T-ALPHA/blocks/B-001.prompt.md",
@@ -472,7 +486,11 @@ describe("desktop renderer hook interfaces", () => {
     });
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(
       1,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { changedPaths: ["package/nodes/T-ALPHA/blocks/B-001.prompt.md"] }
     );
 
@@ -506,7 +524,11 @@ describe("desktop renderer hook interfaces", () => {
     await waitFor(() => expect(bridge.refreshPackageFileChanges).toHaveBeenCalledTimes(2));
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(
       2,
-      { projectRoot: project.rootPath, canvasId: "canvas-next" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-next"
+      },
       { changedPaths: ["package/nodes/T-BETA/blocks/B-001.prompt.md"] }
     );
 
@@ -598,6 +620,7 @@ describe("desktop renderer hook interfaces", () => {
 
     await waitFor(() => expect(bridge.refreshPackageFileChanges).toHaveBeenCalledTimes(2));
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(2, {
+      expectedIdentity: projectInstanceIdentity(project),
       projectRoot: project.rootPath,
       canvasId: "canvas-next"
     });
@@ -665,6 +688,7 @@ describe("desktop renderer hook interfaces", () => {
 
     await waitFor(() => expect(bridge.refreshPackageFileChanges).toHaveBeenCalledTimes(2));
     expect(bridge.refreshPackageFileChanges).toHaveBeenNthCalledWith(2, {
+      expectedIdentity: projectInstanceIdentity(project),
       projectRoot: project.rootPath,
       canvasId: "canvas-main"
     });
@@ -730,7 +754,11 @@ describe("desktop renderer hook interfaces", () => {
     await waitFor(() => expect(reloadCurrentCanvas).toHaveBeenCalledTimes(1));
     expect(refreshProjectDerivedState).not.toHaveBeenCalled();
     expect(bridge.refreshPackageFileChanges).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { changedPaths: event.paths }
     );
   });

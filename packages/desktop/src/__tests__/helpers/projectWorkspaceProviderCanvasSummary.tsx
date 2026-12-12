@@ -94,6 +94,7 @@ export function registerCanvasSummaryTests() {
     expect(ui.current().shell.selectedCanvasId).toBe(restored.activeCanvasId);
     expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
       {
+        expectedIdentity: projectInstanceIdentity(source),
         projectRoot: source.rootPath,
         canvasId: restored.activeCanvasId
       },
@@ -395,6 +396,7 @@ export function registerCanvasSummaryTests() {
     await waitFor(() =>
       expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: source.activeCanvasId
         },

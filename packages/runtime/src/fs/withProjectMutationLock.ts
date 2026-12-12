@@ -1,3 +1,4 @@
+import { confirmWorkspaceWriteAuthority } from "./workspaceWriteAuthority.js";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { userInfo } from "node:os";
@@ -46,7 +47,10 @@ export async function withProjectMutationLock<T>(
   ].sort();
   async function acquire(index: number): Promise<T> {
     const key = keys[index];
-    if (!key) return fn();
+    if (!key) {
+      await confirmWorkspaceWriteAuthority();
+      return fn();
+    }
     return withAdvisoryDirectoryLock(
       {
         lockPath: join(lockRoot, key),

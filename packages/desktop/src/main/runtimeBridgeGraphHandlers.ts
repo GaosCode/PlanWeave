@@ -1,4 +1,6 @@
+import { captureDesktopInspectorHome } from "./desktopInspectorHome.js";
 import {
+  withDesktopWorkspaceWrite,
   addBlock,
   addDependencyEdge,
   addTaskNode,
@@ -63,8 +65,13 @@ async function invokeGraphHistory(
     projectRoot: ref.projectRoot,
     expectedIdentity
   });
-  const apply = async () =>
-    invokeGraphEdit(command(await resolveDesktopCanvasReference(ref), request.expectedIdentity));
+  const home = captureDesktopInspectorHome();
+  const apply = () =>
+    withDesktopWorkspaceWrite(
+      { ...request, checkSession: () => captureDesktopInspectorHome() === home },
+      async () =>
+        invokeGraphEdit(command(await resolveDesktopCanvasReference(ref), request.expectedIdentity))
+    );
   const previous = pendingHistory.get(ref.projectRoot);
   const result = previous ? previous.then(apply, apply) : apply();
   pendingHistory.set(ref.projectRoot, result);

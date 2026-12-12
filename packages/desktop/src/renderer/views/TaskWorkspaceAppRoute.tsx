@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { bridge } from "../bridge";
+import { bridge as desktop, desktopCanvasReference, taskWorkspaceBridge } from "../bridge";
 import {
   lookupBlockAssigneeChip,
   lookupTaskAssigneeChip
@@ -35,9 +35,13 @@ export function TaskWorkspaceAppRoute() {
   const navigation = taskWorkspace.navigation;
   const localNavigation =
     navigation && !isWorkspaceTaskWorkspaceNavigation(navigation) ? navigation : null;
-  const localCanvasRef = localNavigation
-    ? { canvasId: localNavigation.canvasId, projectRoot: localNavigation.projectRoot }
-    : null;
+  const project =
+    localNavigation && shell.selectedProject?.rootPath === localNavigation.projectRoot
+      ? shell.selectedProject
+      : null;
+  const bridge = useMemo(() => taskWorkspaceBridge(desktop, project), [project]);
+  const localCanvasRef =
+    localNavigation && project ? desktopCanvasReference(project, localNavigation.canvasId) : null;
   const composerController = useTaskWorkspaceComposerController({
     api: bridge,
     runnerModel: localNavigation ? taskWorkspace.runnerModel : null,
@@ -45,7 +49,7 @@ export function TaskWorkspaceAppRoute() {
     scopeKey: JSON.stringify(
       localNavigation
         ? [
-            shell.selectedProject?.projectId,
+            localCanvasRef?.expectedIdentity,
             localNavigation.projectRoot,
             localNavigation.canvasId,
             localNavigation.taskId

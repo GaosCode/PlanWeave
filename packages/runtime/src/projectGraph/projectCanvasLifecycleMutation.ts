@@ -1,3 +1,5 @@
+import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
@@ -99,9 +101,11 @@ async function resetCanvasWorkspace(workspace: ProjectWorkspace, title: string):
   await withCanvasStorageReplacement(workspace, () =>
     withCanvasStorageMutation(workspace, async () => {
       await writeNewCanvasStorageIdentity(workspace);
+      assertWorkspaceWriteAuthority();
       await rm(workspace.packageDir, { recursive: true, force: true });
       await writeJsonFile(workspace.manifestFile, initialManifest(title));
       await writeJsonFile(workspace.stateFile, createEmptyState());
+      assertWorkspaceWriteAuthority();
       await rm(workspace.resultsDir, { recursive: true, force: true });
       await mkdir(workspace.resultsDir, { recursive: true });
     })
@@ -215,37 +219,44 @@ export async function renameProjectCanvas(input: {
         ? join(project.workspaceRoot, "desktop", "canvases.json")
         : projectGraphPath(project);
       // The full target set is acquired together; nested title/graph writes reenter these keys.
-      return withPackageFileConsistency([workspace.packageDir, graphTarget], async () => {
-        const previousTitle = await writeManifestTitle(workspace, name);
-        const nextCanvas = { ...canvas, title: name };
-        let registryRecord: TaskCanvasRecord | null = null;
-        try {
-          const registry = await commitLifecycleGraph(snapshot, {
-            ...snapshot.loaded.manifest,
-            canvases: snapshot.loaded.manifest.canvases.map((candidate) =>
-              candidate.id === canvas.id ? nextCanvas : candidate
-            )
-          });
-          registryRecord =
-            registry?.canvases.find((record) => record.canvasId === canvas.id) ?? null;
-        } catch (primary) {
+      return withPackageFileConsistency([workspace.packageDir, graphTarget], () =>
+        publishWorkspaceFiles(async () => {
+          const previousTitle = await writeManifestTitle(workspace, name);
+          const nextCanvas = { ...canvas, title: name };
+          let registryRecord: TaskCanvasRecord | null = null;
           try {
-            await writeManifestTitle(workspace, previousTitle);
-          } catch (rollback) {
-            throw new Error(
-              `Task canvas '${canvas.id}' rename failed: ${errorMessage(primary)}; rollback failed: ${errorMessage(rollback)}`,
-              {
-                cause: new AggregateError(
-                  [primary, rollback],
-                  "Canvas rename and compensation failed"
-                )
-              }
-            );
+            const registry = await commitLifecycleGraph(snapshot, {
+              ...snapshot.loaded.manifest,
+              canvases: snapshot.loaded.manifest.canvases.map((candidate) =>
+                candidate.id === canvas.id ? nextCanvas : candidate
+              )
+            });
+            registryRecord =
+              registry?.canvases.find((record) => record.canvasId === canvas.id) ?? null;
+          } catch (primary) {
+            if (assertWorkspaceWriteAuthority()) throw primary;
+            try {
+              await writeManifestTitle(workspace, previousTitle);
+            } catch (rollback) {
+              throw new Error(
+                `Task canvas '${canvas.id}' rename failed: ${errorMessage(primary)}; rollback failed: ${errorMessage(rollback)}`,
+                {
+                  cause: new AggregateError(
+                    [primary, rollback],
+                    "Canvas rename and compensation failed"
+                  )
+                }
+              );
+            }
+            throw primary;
           }
-          throw primary;
-        }
-        return { projectWorkspace: snapshot.loaded.workspace, canvas: nextCanvas, registryRecord };
-      });
+          return {
+            projectWorkspace: snapshot.loaded.workspace,
+            canvas: nextCanvas,
+            registryRecord
+          };
+        })
+      );
     }
   );
 }

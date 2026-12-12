@@ -558,6 +558,7 @@ vi.mock("@planweave-ai/runtime", async () => {
     await vi.importActual<typeof import("@planweave-ai/runtime")>("@planweave-ai/runtime");
   return {
     ...actual,
+    withDesktopWorkspaceWrite: <T>(_input: unknown, invoke: () => T) => invoke(),
     applyCanvasLaneLayout: runtimeMock.applyCanvasLaneLayout,
     checkDesktopProjectDoctor: runtimeMock.checkDesktopProjectDoctor,
     getDesktopProjectSnapshot: runtimeMock.getDesktopProjectSnapshot,

@@ -1,3 +1,4 @@
+import { withWorkspaceWriteTarget } from "../fs/workspaceWriteAuthority.js";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
@@ -124,14 +125,16 @@ export async function withManagedProjectCreation<T>(
         reservationClaimed = true;
         owned = true;
       }
-      initialized = await initManagedWorkspace({
-        name: input.name,
-        planweaveHome: input.planweaveHome,
-        projectGraph: true,
-        ...(input.reservationToken
-          ? { contentReplicaReservationToken: input.reservationToken }
-          : {})
-      });
+      initialized = await withWorkspaceWriteTarget(root, identity, () =>
+        initManagedWorkspace({
+          name: input.name,
+          planweaveHome: input.planweaveHome,
+          projectGraph: true,
+          ...(input.reservationToken
+            ? { contentReplicaReservationToken: input.reservationToken }
+            : {})
+        })
+      );
       if (!initialized.created && !input.resumeReservedProject) {
         throw new Error("content_local_project_name_conflict");
       }
@@ -145,7 +148,7 @@ export async function withManagedProjectCreation<T>(
           if ((await recoveryTargets()).some((target) => !targets.includes(target))) {
             throw new Error("content_local_project_recovery_targets_changed");
           }
-          return await apply(creation);
+          return await withWorkspaceWriteTarget(root, identity, () => apply(creation));
         } catch (error) {
           return compensate(error);
         }

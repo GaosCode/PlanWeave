@@ -1,3 +1,4 @@
+import { needsWorkspaceOwner } from "./workspaceWritePolicy.js";
 import type { DesktopBridgeApi } from "@planweave-ai/runtime";
 
 export type DesktopBridgeSubscriptionMethod =
@@ -158,6 +159,9 @@ export const desktopBridgeInvokeChannels = {
 } as const satisfies Record<DesktopBridgeInvokeMethod, string>;
 
 export const desktopCommandChannels: ReadonlySet<string> = new Set([
+  ...(Object.keys(desktopBridgeInvokeChannels) as DesktopBridgeInvokeMethod[])
+    .filter(needsWorkspaceOwner)
+    .map((method) => desktopBridgeInvokeChannels[method]),
   desktopBridgeInvokeChannels.updateProjectPrompt,
   desktopBridgeInvokeChannels.updateProjectPromptPolicy,
   desktopBridgeInvokeChannels.getDesktopProjectSnapshot,

@@ -19,7 +19,7 @@ import { ClipboardIcon, FolderOpenIcon, GitBranchIcon, RotateCcwIcon } from "luc
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { bridge } from "../bridge";
+import { bridge, desktopCanvasReference } from "../bridge";
 import { writeAgentScopePromptToClipboard } from "../agentPrompt";
 import { fileManagerLabel } from "../fileManagerLabels";
 import type { createTranslator } from "../i18n";
@@ -311,7 +311,7 @@ export function CanvasMapView({
       }
       try {
         await bridge.updateCanvasExecutionPolicy(
-          { projectRoot: selectedProject.rootPath, canvasId },
+          desktopCanvasReference(selectedProject, canvasId),
           input
         );
         await loadCanvasMap();

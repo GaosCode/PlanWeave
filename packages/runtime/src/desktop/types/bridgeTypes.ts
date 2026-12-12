@@ -257,7 +257,10 @@ export type DesktopRunTerminalAvailability = {
   unavailableReason: DesktopRunTerminalUnavailableReason | null;
 };
 
+type DesktopWriteOwner = DesktopProjectPromptRequest["expectedIdentity"];
+
 export type DesktopCanvasReference = {
+  expectedIdentity?: DesktopWriteOwner;
   projectRoot: string;
   canvasId?: string | null;
 };
@@ -279,7 +282,8 @@ export type DesktopBridgeApi = {
   checkProjectDoctor(reference: DesktopProjectReference): Promise<ProjectDoctorReport>;
   repairProjectDoctor(
     reference: DesktopProjectReference,
-    confirmation: DesktopProjectDoctorRepairConfirmation
+    confirmation: DesktopProjectDoctorRepairConfirmation,
+    expectedIdentity: DesktopWriteOwner
   ): Promise<ProjectDoctorReport>;
   chooseProjectFolder(): Promise<string | null>;
   chooseSourceRootFolder(): Promise<string | null>;
@@ -321,34 +325,49 @@ export type DesktopBridgeApi = {
   }): Promise<void>;
   openProject(input: { projectId?: string; rootPath?: string }): Promise<DesktopProjectSummary>;
   initOrOpenProject(rootPath: string): Promise<DesktopProjectSummary>;
-  removeProject(projectId: string): Promise<void>;
+  removeProject(projectId: string, expectedIdentity: DesktopWriteOwner): Promise<void>;
   renameProject(
     projectId: string,
     name: string,
     expectedIdentity: DesktopProjectRenameIdentity
   ): Promise<DesktopProjectSummary>;
-  linkProjectSourceRoot(projectId: string, sourceRoot: string): Promise<DesktopProjectSummary>;
-  unlinkProjectSourceRoot(projectId: string): Promise<DesktopProjectSummary>;
+  linkProjectSourceRoot(
+    projectId: string,
+    sourceRoot: string,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopProjectSummary>;
+  unlinkProjectSourceRoot(
+    projectId: string,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopProjectSummary>;
   createTaskCanvas(
     projectRoot: string,
-    input?: { name?: string | null }
+    input: undefined | { name?: string | null },
+    expectedIdentity: DesktopWriteOwner
   ): Promise<DesktopTaskCanvasSummary>;
   duplicateTaskCanvas(
     projectRoot: string,
     canvasId: string,
-    input?: { name?: string | null }
+    input: undefined | { name?: string | null },
+    expectedIdentity: DesktopWriteOwner
   ): Promise<DesktopTaskCanvasSummary>;
   createProjectFromTaskCanvas(
     projectRoot: string,
     canvasId: string,
-    input?: { name?: string | null }
+    input: undefined | { name?: string | null },
+    expectedIdentity: DesktopWriteOwner
   ): Promise<DesktopProjectSummary>;
   renameTaskCanvas(
     projectRoot: string,
     canvasId: string,
-    name: string
+    name: string,
+    expectedIdentity: DesktopWriteOwner
   ): Promise<DesktopTaskCanvasSummary>;
-  removeTaskCanvas(projectRoot: string, canvasId: string): Promise<DesktopTaskCanvasSummary[]>;
+  removeTaskCanvas(
+    projectRoot: string,
+    canvasId: string,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopTaskCanvasSummary[]>;
   selectTaskCanvas(
     projectRoot: string,
     canvasId: string,
@@ -365,8 +384,15 @@ export type DesktopBridgeApi = {
    * Transport payload is untrusted. Callers may pass a structured layout object;
    * main/runtime must Zod-parse before write (see saveCanvasMapLayout runtime API).
    */
-  saveCanvasMapLayout(projectRoot: string, layout: unknown): Promise<DesktopCanvasMapLayout>;
-  resetCanvasMapLayout(projectRoot: string): Promise<DesktopCanvasMapLayout>;
+  saveCanvasMapLayout(
+    projectRoot: string,
+    layout: unknown,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopCanvasMapLayout>;
+  resetCanvasMapLayout(
+    projectRoot: string,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopCanvasMapLayout>;
   getDesktopProjectSnapshot(
     ref: DesktopCanvasReference,
     expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
@@ -377,10 +403,14 @@ export type DesktopBridgeApi = {
   getTaskWorkspace(input: TaskWorkspaceInput): Promise<TaskWorkspace>;
   listTaskWorkspaceRuns(input: TaskWorkspaceListRunsInput): Promise<TaskWorkspaceRunsPage>;
   getTaskWorkspaceRunDetail(input: TaskWorkspaceRunDetailInput): Promise<TaskWorkspaceRunDetail>;
-  retryTaskWorkspaceRun(identity: TaskWorkspaceRetryIdentity): Promise<DesktopAutoRunState>;
+  retryTaskWorkspaceRun(
+    identity: TaskWorkspaceRetryIdentity,
+    expectedIdentity?: DesktopWriteOwner
+  ): Promise<DesktopAutoRunState>;
   recoverTaskWorkspaceAcpRun(
     identity: TaskWorkspaceAcpRecoveryIdentity,
-    audit: { source: string; reason: string }
+    audit: { source: string; reason: string },
+    expectedIdentity?: DesktopWriteOwner
   ): Promise<TaskWorkspaceAcpRecoveryActionResult>;
   getBlockDetail(ref: DesktopCanvasReference, blockRef: string): Promise<DesktopBlockDetail>;
   getTaskExecutionOrder(
@@ -410,7 +440,11 @@ export type DesktopBridgeApi = {
     expectedIdentity: DesktopProjectPromptPolicyRequest["expectedIdentity"]
   ): Promise<ProjectPromptPolicy>;
   listPendingImportRecoveries(projectRoot: string): Promise<PendingImportTransaction[]>;
-  rollbackPendingImportRecovery(projectRoot: string, transactionId: string): Promise<void>;
+  rollbackPendingImportRecovery(
+    projectRoot: string,
+    transactionId: string,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<void>;
   listBlockRunRecords(
     ref: DesktopCanvasReference,
     blockRef: string
@@ -574,7 +608,10 @@ export type DesktopBridgeApi = {
     recordId: string,
     identity: DesktopAgentSessionActionIdentity
   ): Promise<void>;
-  sendAgentPrompt(request: DesktopSendAgentPromptRequest): Promise<DesktopAgentPromptTurnState>;
+  sendAgentPrompt(
+    request: DesktopSendAgentPromptRequest,
+    expectedIdentity?: DesktopWriteOwner
+  ): Promise<DesktopAgentPromptTurnState>;
   getAgentPromptTurn(
     identity: DesktopAgentPromptTurnIdentity
   ): Promise<DesktopAgentPromptTurnQueryResult>;
@@ -582,7 +619,8 @@ export type DesktopBridgeApi = {
     identity: DesktopAgentPromptIdentity
   ): Promise<DesktopAgentPromptTurnQueryResult>;
   cancelAgentPromptTurn(
-    identity: DesktopAgentPromptTurnIdentity
+    identity: DesktopAgentPromptTurnIdentity,
+    expectedIdentity?: DesktopWriteOwner
   ): Promise<DesktopAgentPromptTurnCancelResult>;
   startAutoRun(
     ref: DesktopCanvasReference,
@@ -613,9 +651,21 @@ export type DesktopBridgeApi = {
    * Returns ClaimResult so the UI can surface refused dispatch reasons.
    */
   dispatchBlock(ref: DesktopCanvasReference, blockRef: string): Promise<ClaimResult>;
-  pauseAutoRun(runId: string, expectedStatePath?: string): Promise<DesktopAutoRunState>;
-  resumeAutoRun(runId: string, expectedStatePath?: string): Promise<DesktopAutoRunState>;
-  stopAutoRun(runId: string, expectedStatePath?: string): Promise<DesktopAutoRunState>;
+  pauseAutoRun(
+    runId: string,
+    expectedStatePath: string | undefined,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopAutoRunState>;
+  resumeAutoRun(
+    runId: string,
+    expectedStatePath: string | undefined,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopAutoRunState>;
+  stopAutoRun(
+    runId: string,
+    expectedStatePath: string | undefined,
+    expectedIdentity: DesktopWriteOwner
+  ): Promise<DesktopAutoRunState>;
   getAutoRunState(runId: string): Promise<DesktopAutoRunState>;
   getLatestAutoRunSummary(ref: DesktopCanvasReference): Promise<DesktopAutoRunState | null>;
   listActiveAutoRunBlockRefs(ref: DesktopCanvasReference): Promise<string[]>;

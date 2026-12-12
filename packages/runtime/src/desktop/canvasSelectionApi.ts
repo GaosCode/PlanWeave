@@ -1,3 +1,4 @@
+import { runWithWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import {
   sameProjectInstance,
   projectDirectoryFields,
@@ -59,7 +60,16 @@ export function selectTaskCanvas(
       })
     )
       throw new Error("The project workspace changed. Refresh projects and try again.");
-    return selectTaskCanvasForWorkspace(projectWorkspace, canvasId, admittedIdentity);
+    const apply = () => selectTaskCanvasForWorkspace(projectWorkspace, canvasId, admittedIdentity);
+    if (!expected) return apply();
+    return runWithWorkspaceWriteAuthority(
+      {
+        expected,
+        checkSession: () => projectWorkspace.planweaveHome === home,
+        confirm: () => assertCurrentProjectWorkspace(projectWorkspace)
+      },
+      apply
+    );
   });
   const tail = operation.then(
     () => undefined,

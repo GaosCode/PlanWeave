@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useLayoutEffect, useRef, useState } from "react";
 import type {
   DesktopProjectSummary,
@@ -111,7 +112,7 @@ export function SettingsProjectDoctorSection({
   };
 
   const runRepair = async () => {
-    if (!projectReference || !bridge || !report) return;
+    if (!selectedProject || !projectReference || !bridge || !report) return;
     if (!window.confirm(t("projectDoctorRepairConfirm"))) return;
     const { projectId } = projectReference;
     const requestId = requestSequence.current + 1;
@@ -124,7 +125,8 @@ export function SettingsProjectDoctorSection({
         { projectId },
         {
           confirmation: "repair_project_runtime_drift"
-        }
+        },
+        projectInstanceIdentity(selectedProject)
       );
       if (requestIsCurrent(requestId, projectId)) {
         setReportForProject({ projectId, report: nextReport });

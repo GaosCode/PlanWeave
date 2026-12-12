@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import type {
   DesktopLatestAutoRunSummary,
@@ -420,7 +421,11 @@ describe("Desktop Auto Run selection ownership", () => {
     await act(async () => {
       pending = result.current.handleAutoRunClick();
     });
-    expect(bridge.pauseAutoRun).toHaveBeenCalledWith(state.runId, state.statePath);
+    expect(bridge.pauseAutoRun).toHaveBeenCalledWith(
+      state.runId,
+      state.statePath,
+      projectInstanceIdentity(project)
+    );
     rerender({ canvas: "canvas-b" });
     await act(async () => {
       if (mode === "resolve") pendingControl.resolve({ ...state, phase: "paused" });
@@ -595,7 +600,11 @@ describe("Desktop runtime mutation continuations", () => {
       await pending;
     });
     expect(h.bridge.startAutoRun).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-a" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-a"
+      },
       { kind: "block", blockRef: retryAction.ref },
       20,
       { tmuxEnabled: false }

@@ -51,7 +51,7 @@ async function loadTaskWindow(
 
 export async function openTaskInspectorWindow(input: OpenTaskInspectorWindowInput): Promise<void> {
   const home = captureDesktopInspectorHome();
-  const key = `${home.generation}:${taskWindowKey(input)}`;
+  const key = `${home.generation}:${JSON.stringify(input.canvas.expectedIdentity)}:${taskWindowKey(input)}`;
   const existing = taskInspectorWindows.get(key);
   if (existing && !existing.isDestroyed()) {
     existing.focus();
@@ -75,7 +75,7 @@ export async function openTaskInspectorWindow(input: OpenTaskInspectorWindowInpu
     }
   });
 
-  bindDesktopInspectorHome(window.webContents, home);
+  bindDesktopInspectorHome(window.webContents, home, input.canvas);
   configureExternalLinkHandling(window);
   configureNavigationHandling(window, {
     isDev: Boolean(devServerUrl)

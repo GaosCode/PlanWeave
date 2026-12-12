@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
 import { bridge } from "../bridge";
@@ -111,7 +112,11 @@ export function useDesktopProjectActions({
         return;
       }
       try {
-        const updated = await bridge.linkProjectSourceRoot(project.projectId, sourceRoot);
+        const updated = await bridge.linkProjectSourceRoot(
+          project.projectId,
+          sourceRoot,
+          projectInstanceIdentity(project)
+        );
         await refreshProjectSummary(updated.rootPath);
         setError(null);
       } catch (caught) {
@@ -161,7 +166,10 @@ export function useDesktopProjectActions({
         return;
       }
       try {
-        const updated = await bridge.unlinkProjectSourceRoot(project.projectId);
+        const updated = await bridge.unlinkProjectSourceRoot(
+          project.projectId,
+          projectInstanceIdentity(project)
+        );
         await refreshProjectSummary(updated.rootPath);
         setError(null);
       } catch (caught) {

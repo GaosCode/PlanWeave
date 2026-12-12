@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { projectDirectoryFields } from "../projectInstance.js";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -219,9 +220,12 @@ export async function createProjectFromTaskCanvas(
           ],
           async () => {
             await assertCurrentCanvasWorkspaceIdentity(source.workspace);
+            assertWorkspaceWriteAuthority();
             await rm(targetWorkspace.packageDir, { recursive: true, force: true });
             await populateDuplicatedCanvasWorkspace(source.workspace, targetWorkspace, projectName);
+            assertWorkspaceWriteAuthority();
             await rm(targetWorkspace.resultsDir, { recursive: true, force: true });
+            assertWorkspaceWriteAuthority();
             await mkdir(targetWorkspace.resultsDir, { recursive: true });
           }
         );

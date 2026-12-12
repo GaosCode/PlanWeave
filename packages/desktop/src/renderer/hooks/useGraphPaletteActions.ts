@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type * as React from "react";
 import type { Connection, Edge, Node, ReactFlowInstance } from "@xyflow/react";
@@ -116,7 +117,11 @@ export function useGraphPaletteActions({
   workspaceCanvas = null
 }: UseGraphPaletteActionsArgs) {
   const scopeGeneration = useRef(0);
-  const scopeKey = JSON.stringify([selectedProject?.rootPath, selectedCanvasId, canvasLocator]);
+  const scopeKey = JSON.stringify([
+    selectedProject && projectInstanceIdentity(selectedProject),
+    selectedCanvasId,
+    canvasLocator
+  ]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: every navigation identity change invalidates in-flight graph operations.
   useLayoutEffect(() => {
     scopeGeneration.current += 1;

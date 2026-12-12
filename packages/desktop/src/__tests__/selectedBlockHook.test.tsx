@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type {
   AutoRunExplanation,
@@ -607,7 +608,7 @@ describe("selected block asynchronous ownership", () => {
     expect(bridge.listBlockRunRecords).toHaveBeenCalledWith(canvas, blockDetail.ref);
     expect(bridge.getRunRecord).toHaveBeenCalledWith(canvas, runRecordSummary.recordId);
     expect(bridge.updateBlockPrompt).toHaveBeenCalledWith(
-      canvas,
+      { ...canvas, expectedIdentity: projectInstanceIdentity(project) },
       blockDetail.ref,
       blockDetail.promptMarkdown,
       expect.any(Object)

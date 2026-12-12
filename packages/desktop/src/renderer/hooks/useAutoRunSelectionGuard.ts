@@ -7,7 +7,7 @@ export function useAutoRunSelectionGuard(
   projectRoot: string | null,
   canvasId: string | null,
   locator?: CanvasLocator | null,
-  workspaceRoot: string | null = null
+  instanceKey: string | null = null
 ) {
   const locatorKind = locator?.kind ?? null;
   const locatorProject = locator?.projectId ?? null;
@@ -17,7 +17,7 @@ export function useAutoRunSelectionGuard(
   const selection = useMemo(
     () => ({
       projectRoot,
-      workspaceRoot,
+      instanceKey,
       canvasId,
       locatorKind,
       locatorProject,
@@ -27,7 +27,7 @@ export function useAutoRunSelectionGuard(
     }),
     [
       projectRoot,
-      workspaceRoot,
+      instanceKey,
       canvasId,
       locatorKind,
       locatorProject,

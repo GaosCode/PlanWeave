@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
 import { writeNewCanvasStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
@@ -63,7 +64,9 @@ async function copyOptionalCanvasLayout(
     return;
   }
   const targetLayoutFile = join(targetWorkspace.workspaceRoot, "desktop", "layout.json");
+  assertWorkspaceWriteAuthority();
   await mkdir(dirname(targetLayoutFile), { recursive: true });
+  assertWorkspaceWriteAuthority();
   await cp(sourceLayoutFile, targetLayoutFile);
 }
 
@@ -73,7 +76,9 @@ export async function writeEmptyCanvasWorkspace(
   title: string
 ): Promise<void> {
   await withPackageFileConsistency([workspace.packageDir], async () => {
+    assertWorkspaceWriteAuthority();
     await mkdir(join(workspace.packageDir, "nodes"), { recursive: true });
+    assertWorkspaceWriteAuthority();
     await mkdir(workspace.resultsDir, { recursive: true });
     await writeNewCanvasStorageIdentity(workspace);
     await writeJsonFile(workspace.manifestFile, initialManifest(title));
@@ -98,9 +103,11 @@ export async function populateDuplicatedCanvasWorkspace(
       join(targetWorkspace.workspaceRoot, "desktop", "layout.json")
     ],
     async () => {
+      assertWorkspaceWriteAuthority();
       await cp(sourceWorkspace.packageDir, targetWorkspace.packageDir, { recursive: true });
       await writeManifestTitle(targetWorkspace, title);
       await writeJsonFile(targetWorkspace.stateFile, createEmptyState());
+      assertWorkspaceWriteAuthority();
       await mkdir(targetWorkspace.resultsDir, { recursive: true });
       await writeNewCanvasStorageIdentity(targetWorkspace);
       await copyOptionalCanvasLayout(sourceWorkspace, targetWorkspace);

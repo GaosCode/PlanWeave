@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
 import {
@@ -194,6 +195,7 @@ export async function saveDesktopLayoutDirect(
             manifest
           );
           const path = layoutPathForWorkspace(workspace);
+          assertWorkspaceWriteAuthority();
           await mkdir(dirname(path), { recursive: true });
           await writeJsonFile(path, next);
           return next;
@@ -218,6 +220,7 @@ export async function resetDesktopLayoutDirect(
             workspaceRoot: dirname(workspace.projectFile),
             target: layoutPathForWorkspace(workspace)
           });
+          assertWorkspaceWriteAuthority();
           await rm(layoutPathForWorkspace(workspace), { force: true });
           return defaultDesktopLayout(workspace.id);
         }

@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type {
   DesktopGraphViewModel,
@@ -59,7 +60,7 @@ export function useReviewPipeline({
   const [reviewTaskId, setReviewTaskId] = useState<string | null>(null);
   const scope =
     selectedProject && reviewTaskId
-      ? JSON.stringify([selectedProject.rootPath, selectedCanvasId, reviewTaskId])
+      ? JSON.stringify([projectInstanceIdentity(selectedProject), selectedCanvasId, reviewTaskId])
       : null;
   const scopeRef = useRef(scope);
   const scopeEpochRef = useRef(0);

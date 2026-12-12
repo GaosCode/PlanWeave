@@ -1,3 +1,4 @@
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -214,6 +215,7 @@ export async function withCanvasMapLayoutDiskLock<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const lockPath = canvasMapLayoutDiskLockPath(workspace);
+  assertWorkspaceWriteAuthority();
   await mkdir(dirname(lockPath), { recursive: true });
   return withAdvisoryDirectoryLock(
     {
@@ -251,11 +253,13 @@ export async function writeCanvasMapLayoutToDisk(
   layout: DesktopCanvasMapLayout
 ): Promise<void> {
   const path = canvasMapLayoutPath(workspace);
+  assertWorkspaceWriteAuthority();
   await mkdir(dirname(path), { recursive: true });
   await writeJsonFile(path, layout);
 }
 
 export async function deleteCanvasMapLayoutFile(workspace: ProjectWorkspace): Promise<void> {
+  assertWorkspaceWriteAuthority();
   await rm(canvasMapLayoutPath(workspace), { force: true });
 }
 

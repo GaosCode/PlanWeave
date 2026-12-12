@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type * as React from "react";
 import type { Node } from "@xyflow/react";
@@ -44,9 +45,7 @@ export function useGraphLayoutActions({
   t
 }: UseGraphLayoutActionsArgs) {
   const scopeKey = JSON.stringify([
-    selectedProject?.projectId,
-    selectedProject?.rootPath,
-    selectedProject?.workspaceRoot,
+    selectedProject && projectInstanceIdentity(selectedProject),
     selectedCanvasId,
     canvasLocator
   ]);

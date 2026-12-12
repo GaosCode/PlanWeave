@@ -623,7 +623,12 @@ describe("desktop project session hook", () => {
       await result.current.duplicateTaskCanvas(project, "canvas-main");
     });
 
-    expect(bridge.duplicateTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-main");
+    expect(bridge.duplicateTaskCanvas).toHaveBeenCalledWith(
+      project.rootPath,
+      "canvas-main",
+      undefined,
+      projectInstanceIdentity(project)
+    );
     expect(refreshProjectSummary).toHaveBeenCalledWith(project.rootPath);
     expect(bridge.selectTaskCanvas).toHaveBeenCalledWith(project.rootPath, "canvas-copy", owner);
     expect(loadProject).toHaveBeenCalledWith(
@@ -738,13 +743,21 @@ describe("desktop project session hook", () => {
 
     expect(bridge.openTaskInspectorWindow).toHaveBeenCalledWith({
       taskId: "T-BETA",
-      canvas: { projectRoot: project.rootPath, canvasId: "canvas-alt" },
+      canvas: {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-alt"
+      },
       language: "zh-CN"
     });
     expect(selectBlock).toHaveBeenCalledWith("T-ALPHA#B-001", "canvas-main");
     expect(bridge.openBlockInspectorWindow).toHaveBeenCalledWith({
       blockRef: "T-ALPHA#B-001",
-      canvas: { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      canvas: {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       language: "zh-CN"
     });
     expect(result.current.selectedTaskPanelId).toBe("T-ALPHA");
@@ -854,7 +867,11 @@ describe("desktop session selection consumers", () => {
                 unavailableReason: null
               }
             ]}
-            canvasRef={{ projectRoot: project.rootPath, canvasId: "canvas-main" }}
+            canvasRef={{
+              expectedIdentity: projectInstanceIdentity(project),
+              projectRoot: project.rootPath,
+              canvasId: "canvas-main"
+            }}
             error={null}
             executorOptions={["codex"]}
             graph={null}
@@ -884,14 +901,22 @@ describe("desktop session selection consumers", () => {
     expect(bridge.openBlockInspectorWindow).toHaveBeenCalledTimes(1);
     expect(bridge.openBlockInspectorWindow).toHaveBeenCalledWith({
       blockRef: beta.ref,
-      canvas: { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      canvas: {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       language: "en"
     });
     await act(async () => {
       fireEvent.click(screen.getByTestId("remote-run-action-dispatch"));
     });
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { kind: "block", blockRef: beta.ref },
       20,
       { executorOverride: "test-agent" }

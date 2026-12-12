@@ -203,6 +203,7 @@ export function registerProjectWorkspaceHistoryTests() {
           : ui.current().graphWorkspace.handleRedoGraph();
         expect(run).toHaveBeenCalledWith(
           {
+            expectedIdentity: projectInstanceIdentity(source),
             projectRoot: source.rootPath,
             canvasId: source.activeCanvasId
           },
@@ -244,6 +245,7 @@ export function registerProjectWorkspaceHistoryTests() {
         if (refreshCommitted)
           expect(ui.snapshot).toHaveBeenCalledExactlyOnceWith(
             {
+              expectedIdentity: projectInstanceIdentity(source),
               projectRoot: source.rootPath,
               canvasId: selectedCanvas
             },
@@ -316,6 +318,7 @@ export function registerProjectWorkspaceHistoryTests() {
       expect(ui.current().graphWorkspace.graph).toBeTruthy();
       expect(ui.snapshot).toHaveBeenCalledWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: "default"
         },
@@ -340,6 +343,7 @@ export function registerProjectWorkspaceHistoryTests() {
       });
       expect(ui.snapshot).toHaveBeenCalledWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: next.activeCanvasId
         },

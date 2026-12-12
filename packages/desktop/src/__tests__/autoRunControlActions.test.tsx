@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import type { DesktopAutoRunState } from "@planweave-ai/runtime";
@@ -348,7 +349,11 @@ describe("auto run control hook actions", () => {
     });
 
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { kind: "block", blockRef: selectedBlock.ref },
       20,
       { tmuxEnabled: true }
@@ -406,12 +411,20 @@ describe("auto run control hook actions", () => {
     });
 
     expect(bridge.unblockBlock).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       selectedBlock.ref,
       "Retry requested from Auto Run."
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { kind: "project" },
       20,
       { tmuxEnabled: false }
@@ -583,7 +596,11 @@ describe("auto run control hook actions", () => {
       await result.current.handleAutoRunNextAction(result.current.autoRunNextAction!);
     });
 
-    expect(bridge.resumeAutoRun).toHaveBeenCalledWith(pausedState.runId, pausedState.statePath);
+    expect(bridge.resumeAutoRun).toHaveBeenCalledWith(
+      pausedState.runId,
+      pausedState.statePath,
+      projectInstanceIdentity(project)
+    );
     expect(result.current.autoRunState).toEqual(runningState);
   });
 
@@ -630,7 +647,11 @@ describe("auto run control hook actions", () => {
       "Reset runtime state for this canvas? This clears current claims, feedback, and review progress. Existing records stay on disk."
     );
     expect(resetRuntimeState).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { force: true, reason: "Desktop reset requested." }
     );
     expect(result.current.autoRunState).toBeNull();
@@ -1109,12 +1130,20 @@ describe("auto run control hook actions", () => {
     });
 
     expect(bridge.unblockBlock).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       selectedBlock.ref,
       "Retry requested from Auto Run."
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        expectedIdentity: projectInstanceIdentity(project),
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main"
+      },
       { kind: "block", blockRef: selectedBlock.ref },
       20,
       { tmuxEnabled: false }

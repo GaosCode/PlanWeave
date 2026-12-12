@@ -13,6 +13,7 @@ import type { Edge, ReactFlowInstance, Viewport } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ProjectWorkspaceValue } from "../renderer/ProjectWorkspaceProvider";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import type { ProjectWorkspaceShellInput } from "../renderer/projectWorkspaceShell";
 import { useAppViewHistory } from "../renderer/hooks/useAppViewHistory";
 import { createTranslator } from "../renderer/i18n";
@@ -446,7 +447,11 @@ describe("Task Workspace source selection through ProjectWorkspaceProvider", () 
     );
     await act(async () => probe.blockState.saveSelectedBlockPrompt());
     expect(updateBlockPrompt).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
+      {
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        expectedIdentity: projectInstanceIdentity(project)
+      },
       beta.ref,
       "Beta draft",
       expect.any(Object)

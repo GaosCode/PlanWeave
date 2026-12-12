@@ -1,3 +1,4 @@
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type {
   DesktopBlockDetail,
@@ -44,7 +45,7 @@ export function useSelectedBlock({
     selectedProject?.rootPath ?? null,
     selectedCanvasId,
     null,
-    selectedProject?.workspaceRoot ?? null
+    selectedProject ? JSON.stringify(projectInstanceIdentity(selectedProject)) : null
   );
   const [selectedBlock, publishSelectedBlock] = useState<DesktopBlockDetail | null>(null);
   const [blockRunRecords, setBlockRunRecords] = useState<DesktopBlockRunRecordSummary[]>([]);
@@ -57,6 +58,7 @@ export function useSelectedBlock({
     requestVersion: 0,
     ref: null as string | null,
     canvasId: selectedCanvasId,
+    canvas: selectedProject ? desktopCanvasReference(selectedProject, selectedCanvasId) : null,
     block: null as DesktopBlockDetail | null,
     record: null as DesktopRunRecord | null,
     recordsOperation: 0,
@@ -105,13 +107,16 @@ export function useSelectedBlock({
         current.recordsOperation += 1;
         current.ref = next?.ref ?? null;
         current.canvasId = selectedCanvasId;
+        current.canvas = selectedProject
+          ? desktopCanvasReference(selectedProject, selectedCanvasId)
+          : null;
         current.owner = captureSelectionScope();
       }
       current.editVersion += 1;
       current.block = next;
       publishSelectedBlock(next);
     },
-    [captureSelectionScope, selectedCanvasId]
+    [captureSelectionScope, selectedCanvasId, selectedProject]
   );
 
   const setSelectedRunRecord = useCallback((value: SetStateAction<DesktopRunRecord | null>) => {
@@ -191,6 +196,7 @@ export function useSelectedBlock({
         selection.current.version += 1;
         selection.current.ref = ref;
         selection.current.canvasId = canvasId;
+        selection.current.canvas = canvas;
         selection.current.block = block;
         publishSelectedBlock(block);
         selection.current.recordsOperation += 1;
@@ -324,6 +330,8 @@ export function useSelectedBlock({
     if (!selectedProject || !selectedBlock || selection.current.ref !== selectedBlock.ref) {
       return;
     }
+    const canvas = selection.current.canvas;
+    if (!canvas) return;
     const request = captureBlockRequest();
     const operation = ++selection.current.titleOperation;
     const isCurrent = () => request.isCurrent() && selection.current.titleOperation === operation;
@@ -342,11 +350,7 @@ export function useSelectedBlock({
         onError: reportError,
         localWrite: async () => {
           if (!bridge) return;
-          await bridge.updateBlockTitle(
-            desktopCanvasReference(selectedProject, selection.current.canvasId),
-            selectedBlock.ref,
-            selectedBlock.title
-          );
+          await bridge.updateBlockTitle(canvas, selectedBlock.ref, selectedBlock.title);
         }
       });
       if (mode === "failed" || mode === "retired" || !isCurrent()) return;
@@ -367,6 +371,8 @@ export function useSelectedBlock({
     if (!selectedProject || !selectedBlock || selection.current.ref !== selectedBlock.ref) {
       return;
     }
+    const canvas = selection.current.canvas;
+    if (!canvas) return;
     const request = captureBlockRequest();
     const operation = ++selection.current.promptOperation;
     const isCurrent = () => request.isCurrent() && selection.current.promptOperation === operation;
@@ -386,7 +392,7 @@ export function useSelectedBlock({
         localWrite: async () => {
           if (!bridge) return;
           const result = await bridge.updateBlockPrompt(
-            desktopCanvasReference(selectedProject, selection.current.canvasId),
+            canvas,
             selectedBlock.ref,
             selectedBlock.promptMarkdown,
             {
@@ -401,10 +407,7 @@ export function useSelectedBlock({
       });
       if (mode === "failed" || mode === "retired" || !isCurrent()) return;
       if (bridge && mode === "local") {
-        const nextBlock = await bridge.getBlockDetail(
-          desktopCanvasReference(selectedProject, selection.current.canvasId),
-          selectedBlock.ref
-        );
+        const nextBlock = await bridge.getBlockDetail(canvas, selectedBlock.ref);
         if (!isCurrent()) return;
         const current = selection.current.block;
         const merged = {

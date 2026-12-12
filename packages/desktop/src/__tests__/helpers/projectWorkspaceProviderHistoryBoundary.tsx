@@ -71,6 +71,7 @@ export function registerHistoryBoundaryTests() {
       );
       expect(ui.snapshot).toHaveBeenCalledWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: lastCanvas.activeCanvasId
         },
@@ -130,6 +131,7 @@ export function registerHistoryBoundaryTests() {
     await waitFor(() =>
       expect(ui.snapshot).toHaveBeenCalledWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: "default"
         },
@@ -318,6 +320,7 @@ export function registerHistoryBoundaryTests() {
     await waitFor(() =>
       expect(ui.snapshot).toHaveBeenCalledWith(
         {
+          expectedIdentity: projectInstanceIdentity(source),
           projectRoot: source.rootPath,
           canvasId: source.activeCanvasId
         },

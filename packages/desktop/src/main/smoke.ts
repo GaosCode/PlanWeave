@@ -140,7 +140,9 @@ async function runSmokeWorkflow(window: BrowserWindow): Promise<Record<string, u
       }
       const projectRoot = project.rootPath;
       const canvasId = project.activeCanvasId ?? project.taskCanvases[0]?.canvasId ?? null;
-      const canvas = { projectRoot, canvasId };
+      const { projectId, kind, createdAt, rootPath, workspaceRoot, managedDirectoryIdentity, workspaceDirectoryIdentity } = project;
+      const expectedIdentity = { projectId, kind, createdAt, rootPath, workspaceRoot, managedDirectoryIdentity, workspaceDirectoryIdentity };
+      const canvas = { projectRoot, canvasId, expectedIdentity };
       const added = await api.addTaskNode(canvas, {
         title: "Smoke task",
         promptMarkdown: "# Smoke task\\n",
@@ -191,7 +193,7 @@ async function runSmokeWorkflow(window: BrowserWindow): Promise<Record<string, u
       // Stop the API-started Auto Run so the reloaded renderer can inspect a terminal state
       // while preserving the created run records.
       if (state.runId && !["completed", "stopped", "failed"].includes(state.phase)) {
-        state = await api.stopAutoRun(state.runId);
+        state = await api.stopAutoRun(state.runId, state.statePath, expectedIdentity);
         for (let attempt = 0; attempt < 30 && !["completed", "stopped", "failed"].includes(state.phase); attempt += 1) {
           await new Promise((resolve) => setTimeout(resolve, 50));
           state = await api.getAutoRunState(state.runId);
@@ -1130,11 +1132,16 @@ async function runCollaborationAccessibilitySmoke(
     throw new Error("PLANWEAVE_DESKTOP_SMOKE_PROJECT_ROOT is required for AX smoke.");
   const resolvedProjectRoot = await realpath(projectRoot);
   await mainWindow.webContents.executeJavaScript(`
-    window.planweave.openBlockInspectorWindow({
-      blockRef: "T-001#B-001",
-      canvas: { projectRoot: ${JSON.stringify(resolvedProjectRoot)}, canvasId: "default" },
-      language: "zh-CN"
-    })
+    (async () => {
+      const projectRoot = ${JSON.stringify(resolvedProjectRoot)};
+      const { projectId, kind, createdAt, rootPath, workspaceRoot, managedDirectoryIdentity, workspaceDirectoryIdentity } = await window.planweave.getProjectOverview(projectRoot);
+      const expectedIdentity = { projectId, kind, createdAt, rootPath, workspaceRoot, managedDirectoryIdentity, workspaceDirectoryIdentity };
+      return window.planweave.openBlockInspectorWindow({
+        blockRef: "T-001#B-001",
+        canvas: { projectRoot, canvasId: "default", expectedIdentity },
+        language: "zh-CN"
+      });
+    })()
   `);
   const inspector = await waitForCollaborationInspectorWindow(mainWindow);
   await inspector.webContents.executeJavaScript(`

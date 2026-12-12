@@ -114,7 +114,7 @@ describe("Task Workspace runtime bridge", () => {
   it("rejects a retry identity whose executor run does not match the persisted run", async () => {
     const { runtimeMock } = getRuntimeBridgeMocks();
 
-    expect(() =>
+    await expect(
       registeredHandler(desktopBridgeInvokeChannels.retryTaskWorkspaceRun)(null, {
         version: "planweave.task-workspace-retry/v1",
         projectId: "project-1",
@@ -127,7 +127,7 @@ describe("Task Workspace runtime bridge", () => {
         runId: "RUN-001",
         executorRunId: "RUN-OTHER"
       })
-    ).toThrow("Retry executorRunId must equal runId");
+    ).rejects.toThrow("Retry executorRunId must equal runId");
     expect(runtimeMock.retryTaskWorkspaceRun).not.toHaveBeenCalled();
   });
 
