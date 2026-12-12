@@ -899,6 +899,7 @@ export function ProjectWorkspaceProvider({
     workspaceCanvas: workspaceCanvasCommands
   });
   const fileSyncController = useFileSyncController({
+    captureErrorClear,
     onFileSyncComplete: taskWorkspace.refreshLocalPrompts,
     planweaveHome: settings.planweaveHome,
     projectDiagnostics: visibleProjectDiagnostics,

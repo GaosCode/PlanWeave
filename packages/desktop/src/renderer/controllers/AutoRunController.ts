@@ -15,6 +15,7 @@ import type { createTranslator } from "../i18n";
 import type { FloatingControlPosition } from "../types";
 import { useAutoRunControl } from "../hooks/useAutoRunControl";
 import type { WorkspaceAgentEndpointScopeStarter } from "../hooks/useWorkspaceAgentEndpointRun";
+import type { ApplyDesktopProjectSnapshotOptions } from "../hooks/useDesktopProjectSnapshot";
 import { usePackageFileSync, type PackageFileSyncCompletion } from "../hooks/usePackageFileSync";
 import type { WorkspaceTabsAutoRunProps, WorkspaceTabsFileSyncProps } from "../views/WorkspaceTabs";
 import type { CollaborationRuntimeAvailabilityView } from "../collaboration/runtimeAvailabilityView";
@@ -183,6 +184,7 @@ export function useAutoRunController({
 }
 
 export function useFileSyncController({
+  captureErrorClear,
   onFileSyncComplete,
   planweaveHome,
   projectDiagnostics,
@@ -193,11 +195,12 @@ export function useFileSyncController({
   setError,
   t
 }: {
+  captureErrorClear?: CaptureDesktopErrorClear;
   onFileSyncComplete?: PackageFileSyncCompletion;
   planweaveHome?: string;
   projectDiagnostics: ValidationIssue[];
-  refreshProjectDerivedState: (options?: { includeLayout?: boolean }) => Promise<void>;
-  reloadCurrentCanvas: () => Promise<void>;
+  refreshProjectDerivedState: (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
+  reloadCurrentCanvas: (reportError?: (message: string) => void) => Promise<void>;
   selectedCanvasId: string | null;
   selectedProject: DesktopProjectSummary | null;
   setError: (message: string | null) => void;
@@ -237,6 +240,7 @@ export function useFileSyncController({
     diagnosticsSnapshot?.scopeKey === scopeKey ? diagnosticsSnapshot.diagnostics : [];
   const fileSyncResult = resultSnapshot?.scopeKey === scopeKey ? resultSnapshot.result : null;
   const { refreshPackageFiles } = usePackageFileSync({
+    captureErrorClear,
     onFileSyncComplete,
     planweaveHome,
     refreshProjectDerivedState,

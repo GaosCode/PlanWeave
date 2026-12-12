@@ -604,7 +604,8 @@ export function useDesktopProjectLoader({
       )
         return;
       const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
-      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
+      const reportError =
+        options.reportError ?? captureDesktopErrorPublisher(captureErrorClear, setError);
       const watch = packageWatch.current?.isActive() ? packageWatch.current : null;
       const request = beginSnapshotRequest(
         canvasRef,

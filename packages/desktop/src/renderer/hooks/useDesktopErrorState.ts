@@ -18,7 +18,7 @@ export function useDesktopErrorState() {
   }, []);
   const captureErrorClear = useCallback(
     (source?: ErrorSource) => {
-      const captured = current.current;
+      let captured = current.current;
       const order = source === "foreground" ? ++sequence.current : captured.order;
       return (publish?: () => void) => {
         const previous = current.current;
@@ -27,8 +27,10 @@ export function useDesktopErrorState() {
         const outer = publishingOrder.current;
         publishingOrder.current = source ? order : undefined;
         try {
-          if (publish) publish();
-          else if (previous.message !== null) setError(null);
+          if (publish) {
+            publish();
+            if (source === "background") captured = current.current;
+          } else if (previous.message !== null) setError(null);
         } finally {
           publishingOrder.current = outer;
         }

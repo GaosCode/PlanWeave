@@ -17,6 +17,7 @@ import { bridge } from "../bridge";
 import { isDesktopPerformanceDiagnostic } from "../diagnostics";
 
 export type ApplyDesktopProjectSnapshotOptions = {
+  reportError?: (message: string) => void;
   includeLayout?: boolean;
   includePrompt?: boolean;
   requireCurrentCanvas?: boolean;

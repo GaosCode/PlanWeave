@@ -12,6 +12,10 @@ import {
 } from "../desktopHomeTransition";
 import { isActiveDesktopWatchEvent, desktopWatchScopeKey } from "../desktopWatchRegistration";
 
+import {
+  captureDesktopErrorPublisher,
+  type CaptureDesktopErrorClear
+} from "./useDesktopErrorState";
 import type { ApplyDesktopProjectSnapshotOptions } from "./useDesktopProjectSnapshot";
 
 export type PackageFileSyncCompletion = (
@@ -73,7 +77,6 @@ type RefreshTarget = {
     UsePackageFileSyncArgs,
     | "reloadCurrentCanvas"
     | "refreshProjectDerivedState"
-    | "setError"
     | "setFileSyncDiagnostics"
     | "setFileSyncResult"
   >;
@@ -83,6 +86,7 @@ type RefreshTarget = {
 };
 
 type PendingPackageFileRefresh = {
+  reportError: (message: string) => void;
   changedPaths: Set<string>;
   event: DesktopPackageFileChangeEvent | undefined;
   fullRefreshRequested: boolean;
@@ -154,9 +158,10 @@ function resolvePendingWaiters(pending: PendingPackageFileRefresh | null): void 
 }
 
 type UsePackageFileSyncArgs = {
+  captureErrorClear?: CaptureDesktopErrorClear;
   onFileSyncComplete?: PackageFileSyncCompletion;
   planweaveHome?: string;
-  reloadCurrentCanvas: () => Promise<void>;
+  reloadCurrentCanvas: (reportError?: (message: string) => void) => Promise<void>;
   refreshProjectDerivedState: (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
   selectedCanvasId: string | null;
   selectedProject: DesktopProjectSummary | null;
@@ -167,6 +172,7 @@ type UsePackageFileSyncArgs = {
 };
 
 export function usePackageFileSync({
+  captureErrorClear,
   onFileSyncComplete,
   planweaveHome,
   reloadCurrentCanvas,
@@ -204,7 +210,6 @@ export function usePackageFileSync({
           callbacks: {
             reloadCurrentCanvas,
             refreshProjectDerivedState,
-            setError,
             setFileSyncDiagnostics,
             setFileSyncResult
           },
@@ -263,10 +268,11 @@ export function usePackageFileSync({
       if (!bridge || !isCurrent()) {
         return;
       }
+      const { reportError } = pending;
+      const derived = { requireGraph: true, reportError, isOwnerCurrent: isCurrent };
       const {
         reloadCurrentCanvas,
         refreshProjectDerivedState,
-        setError,
         setFileSyncDiagnostics,
         setFileSyncResult
       } = pending.target.callbacks;
@@ -303,24 +309,24 @@ export function usePackageFileSync({
         setFileSyncResult?.(uiResult);
         if (!uiResult.ok) {
           const message = packageFileSyncErrorMessage(uiResult);
-          setError(message);
+          reportError(message);
           try {
-            await refreshProjectDerivedState({ requireGraph: true });
+            await refreshProjectDerivedState(derived);
           } catch (caught) {
             if (isCurrent()) {
-              setError([message, errorMessage(caught)].filter(Boolean).join("\n"));
+              reportError([message, errorMessage(caught)].filter(Boolean).join("\n"));
             }
           }
           return;
         }
         if (shouldReloadCanvasAfterRefresh(uiResult)) {
-          await reloadCurrentCanvas();
+          await reloadCurrentCanvas(reportError);
         } else {
-          await refreshProjectDerivedState({ requireGraph: true });
+          await refreshProjectDerivedState(derived);
         }
       } catch (caught) {
         if (isCurrent()) {
-          setError(errorMessage(caught));
+          reportError(errorMessage(caught));
         }
       }
     },
@@ -371,6 +377,7 @@ export function usePackageFileSync({
         return;
       }
       const pending = takePendingRefreshForTarget(target) ?? {
+        reportError: captureDesktopErrorPublisher(captureErrorClear, setError),
         changedPaths: new Set<string>(),
         event: undefined,
         fullRefreshRequested: false,
@@ -384,7 +391,13 @@ export function usePackageFileSync({
       );
       void drainRefreshQueue();
     },
-    [activeWatcherChangedPathsForTarget, drainRefreshQueue, takePendingRefreshForTarget]
+    [
+      activeWatcherChangedPathsForTarget,
+      drainRefreshQueue,
+      takePendingRefreshForTarget,
+      captureErrorClear,
+      setError
+    ]
   );
 
   const refreshPackageFiles = useCallback(
@@ -394,7 +407,13 @@ export function usePackageFileSync({
         return;
       }
       await new Promise<void>((resolve) => {
+        const reportError = captureDesktopErrorPublisher(
+          captureErrorClear,
+          setError,
+          event ? "background" : "foreground"
+        );
         const pending = takePendingRefreshForTarget(target) ?? {
+          reportError,
           changedPaths: new Set<string>(),
           event: undefined,
           fullRefreshRequested: options === undefined,
@@ -418,11 +437,17 @@ export function usePackageFileSync({
             resolveWaiters: [...nextPending.resolveWaiters, resolve]
           };
         }
-        pendingWatcherRefreshRef.current = nextPending;
+        pendingWatcherRefreshRef.current = { ...nextPending, reportError };
         void drainRefreshQueue();
       });
     },
-    [activeWatcherChangedPathsForTarget, drainRefreshQueue, takePendingRefreshForTarget]
+    [
+      activeWatcherChangedPathsForTarget,
+      drainRefreshQueue,
+      takePendingRefreshForTarget,
+      captureErrorClear,
+      setError
+    ]
   );
 
   useEffect(() => {

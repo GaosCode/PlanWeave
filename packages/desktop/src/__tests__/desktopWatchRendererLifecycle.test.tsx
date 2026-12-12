@@ -52,15 +52,24 @@ async function setup() {
   const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
   const { useDesktopProjectSession } = await import("../renderer/hooks/useDesktopProjectSession");
   const { usePackageFileSync } = await import("../renderer/hooks/usePackageFileSync");
+  const { useDesktopErrorState } = await import("../renderer/hooks/useDesktopErrorState");
   const setError = vi.fn();
   const setFileSyncResult = vi.fn();
   const updateSettings = vi.fn();
   const t = createTranslator("en");
   const hook = renderHook(
     ({ home }) => {
-      const state = useDesktopProject({ planweaveHome: home, setError, updateSettings, t });
+      const { captureErrorClear, error, setError: publish } = useDesktopErrorState();
+      setError.mockImplementation(publish);
+      const state = useDesktopProject({
+        captureErrorClear,
+        planweaveHome: home,
+        setError,
+        updateSettings,
+        t
+      });
       const session = useDesktopProjectSession({
-        captureErrorClear: () => vi.fn(),
+        captureErrorClear,
         projectState: state,
         language: "en",
         setError,
@@ -72,6 +81,7 @@ async function setup() {
         setSelectedRunRecord: vi.fn()
       });
       usePackageFileSync({
+        captureErrorClear,
         selectedProject: state.selectedProject,
         selectedCanvasId: state.selectedCanvasId,
         reloadCurrentCanvas: session.reloadCurrentCanvas,
@@ -81,7 +91,7 @@ async function setup() {
         setFileSyncResult,
         setLastFileChange: vi.fn()
       });
-      return { ...state, reloadCurrentCanvas: session.reloadCurrentCanvas };
+      return { ...state, error, reloadCurrentCanvas: session.reloadCurrentCanvas };
     },
     { initialProps: { home: "/home-a" } }
   );
@@ -401,3 +411,80 @@ describe("renderer watch registration lifecycle", () => {
     }
   });
 });
+
+for (const mode of ["diagnostic", "ipc", "derived", "partial", "full", "queued", "mid-read"]) {
+  it.each([
+    "sync first",
+    "refresh first"
+  ])(`file sync error ${mode} preserves the newest action (%s)`, async (order) => {
+    const h = await setup();
+    const gate = deferred<void>();
+    const read = vi.mocked(h.api.getDesktopProjectSnapshot).mockClear();
+    const sync = vi.mocked(h.api.refreshPackageFileChanges).mockClear();
+    const catalog = "EACCES: projects";
+    const failCatalog = async () => {
+      vi.mocked(h.api.listProjects).mockRejectedValueOnce(new Error(catalog));
+      await act(async () => {
+        await h.result.current.refreshProjects();
+      });
+      expect(h.result.current.error).toBe(catalog);
+    };
+    const notify = () => h.emit("package", h.registration("package"));
+    const diagnostic = {
+      code: "file_conflict",
+      message: "invalid manifest",
+      path: "manifest.json"
+    };
+    if (mode === "queued")
+      sync.mockImplementationOnce(async () => {
+        await gate.promise;
+        return syncResult;
+      });
+    sync.mockImplementationOnce(async () => {
+      if (mode !== "queued" && mode !== "mid-read") await gate.promise;
+      if (mode === "ipc") throw new Error("sync IPC");
+      if (mode === "full" || mode === "partial")
+        return { ...syncResult, fullRefresh: mode === "full" };
+      return { ...syncResult, ok: false, diagnostics: [diagnostic] };
+    });
+    vi.mocked(h.api.getActiveTaskCanvasId).mockResolvedValueOnce("canvas-main");
+    if (mode === "partial" || mode === "full")
+      read.mockResolvedValueOnce(
+        projectSnapshot({
+          errors: ["derived diagnostic"],
+          diagnostics: [{ ...diagnostic, message: "derived diagnostic" }]
+        })
+      );
+    if (mode === "derived" || mode === "mid-read")
+      read.mockImplementationOnce(async () => {
+        if (mode === "mid-read") await gate.promise;
+        throw new Error("snapshot rejected");
+      });
+    await act(async () => {
+      notify();
+      if (mode === "queued") notify();
+    });
+    expect(sync).toHaveBeenCalledTimes(1);
+    if (mode === "mid-read") expect(h.result.current.error).toBe("invalid manifest");
+    if (order === "refresh first") await failCatalog();
+    await act(async () => gate.resolve());
+    if (order === "sync first") {
+      const expected =
+        mode === "ipc"
+          ? "sync IPC"
+          : mode === "derived" || mode === "mid-read"
+            ? "invalid manifest\nsnapshot rejected"
+            : mode === "partial" || mode === "full"
+              ? "derived diagnostic"
+              : "invalid manifest";
+      expect(h.result.current.error).toBe(expected);
+      await failCatalog();
+    }
+    expect(h.result.current.error).toBe(catalog);
+    expect(read).toHaveBeenCalledTimes(mode === "ipc" ? 0 : mode === "queued" ? 2 : 1);
+    if (["queued", "derived", "diagnostic", "mid-read"].includes(mode))
+      expect(h.setFileSyncResult).toHaveBeenLastCalledWith(
+        expect.objectContaining({ diagnostics: [diagnostic] })
+      );
+  });
+}
