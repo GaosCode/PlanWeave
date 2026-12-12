@@ -44,6 +44,7 @@ type SettingsGeneralSectionProps = {
   onProjectSelect: (projectId: string) => void;
   projectPromptAvailable: boolean;
   projectPromptDraft: string;
+  displacedProjectPrompt?: string | null;
   projectPromptPolicy: ProjectPromptPolicy | null | undefined;
   projectPromptPolicyAvailable: boolean;
   projectPromptSaveDisabled: boolean;
@@ -99,6 +100,7 @@ export function SettingsGeneralSection({
   onProjectSelect,
   projectPromptAvailable,
   projectPromptDraft,
+  displacedProjectPrompt,
   projectPromptPolicy,
   projectPromptPolicyAvailable,
   projectPromptSaveDisabled,
@@ -402,6 +404,17 @@ export function SettingsGeneralSection({
               </SelectContent>
             </Select>
           </div>
+          {displacedProjectPrompt != null && (
+            <div role="alert" className="space-y-2">
+              <FieldDescription>{t("displacedProjectPrompt")}</FieldDescription>
+              <Textarea
+                name="displaced-project-prompt"
+                aria-label={t("displacedProjectPrompt")}
+                readOnly
+                value={displacedProjectPrompt}
+              />
+            </div>
+          )}
           <Textarea
             aria-label={t("projectPrompt")}
             id="project-prompt"

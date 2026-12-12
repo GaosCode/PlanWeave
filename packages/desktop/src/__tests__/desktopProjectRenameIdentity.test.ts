@@ -5,7 +5,7 @@ import {
   initOrOpenProject
 } from "@planweave-ai/runtime";
 import type { IpcMainInvokeEvent } from "electron";
-import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, cp, rename, writeFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -121,4 +121,51 @@ it("rejects a managed rename IPC when only the directory birth time differs", as
   await expect(
     access(join(directory, "home", "projects", createManagedProjectId(name)))
   ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("validates the project prompt owner before writing a restored directory", async () => {
+  const original = await initManagedProject("Prompt owner");
+  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } =
+    original;
+  expect(managedDirectoryIdentity).toBeDefined();
+  const identity = {
+    projectId,
+    createdAt,
+    kind,
+    rootPath,
+    workspaceRoot,
+    managedDirectoryIdentity
+  };
+  const originalRoot = join(directory, "moved");
+  const path = (root: string) => join(root, "policy", "project-prompt.md");
+  const before = await readFile(path(rootPath));
+  await rename(rootPath, originalRoot);
+  await cp(originalRoot, rootPath, { recursive: true });
+  const backup = Buffer.from("Keep backup\r\n");
+  await writeFile(path(rootPath), backup);
+  await expect(
+    runtimeBridgeProjectHandlers.updateProjectPrompt(event, rootPath, "stale", identity)
+  ).rejects.toThrow("replaced");
+  for (const invalid of [undefined, { ...identity, managedDirectoryIdentity: { ino: 1 } }]) {
+    await expect(
+      Reflect.apply(runtimeBridgeProjectHandlers.updateProjectPrompt, undefined, [
+        event,
+        rootPath,
+        "stale",
+        invalid
+      ])
+    ).rejects.toThrow("expectedIdentity");
+  }
+  expect(await readFile(path(originalRoot))).toEqual(before);
+  expect(await readFile(path(rootPath))).toEqual(backup);
+  const copy = await getProjectOverview(rootPath);
+  expect(copy.managedDirectoryIdentity).not.toEqual(managedDirectoryIdentity);
+  await expect(
+    runtimeBridgeProjectHandlers.updateProjectPrompt(event, rootPath, "fresh", {
+      ...identity,
+      managedDirectoryIdentity: copy.managedDirectoryIdentity
+    })
+  ).resolves.toBe("fresh");
+  expect(await readFile(path(rootPath), "utf8")).toBe("fresh");
+  expect(await readFile(path(originalRoot))).toEqual(before);
 });

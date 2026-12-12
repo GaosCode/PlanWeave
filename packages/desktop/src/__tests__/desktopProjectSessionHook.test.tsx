@@ -140,6 +140,72 @@ describe("project prompt while selecting a canvas", () => {
   }
 
   it.each([
+    "conflict",
+    "refresh",
+    "relocation",
+    "failed read"
+  ] as const)("binds a draft to its managed directory during %s", async (stage) => {
+    const h = await harness();
+    const owner = {
+      ...project,
+      kind: "managed" as const,
+      projectId: "demo",
+      managedDirectoryIdentity: { dev: 1, ino: 2, birthtimeMs: 10 }
+    };
+    const copy = {
+      ...owner,
+      managedDirectoryIdentity: { ...owner.managedDirectoryIdentity, ino: 3 }
+    };
+    if (stage === "failed read")
+      vi.mocked(h.bridge.getDesktopProjectSnapshot).mockRejectedValueOnce(new Error("ENOENT"));
+    await act(async () => h.current.loadProject(owner));
+    editPrompt("for owner only");
+    const write = vi.mocked(h.bridge.updateProjectPrompt);
+    if (stage === "refresh" || stage === "relocation") {
+      const moved = {
+        ...owner,
+        projectId: "moved",
+        rootPath: "/tmp/moved",
+        workspaceRoot: "/tmp/moved"
+      };
+      const catalog = stage === "refresh" ? [copy] : [copy, moved];
+      vi.mocked(h.bridge.listProjects).mockResolvedValue(catalog);
+      vi.mocked(h.bridge.getActiveTaskCanvasId).mockResolvedValue(owner.activeCanvasId);
+      await act(async () => {
+        await h.current.refreshProjects();
+      });
+      await act(async () => save("Project"));
+      expect(write).not.toHaveBeenCalled();
+      expect(h.current.selectedProject).toEqual(stage === "refresh" ? null : moved);
+      expect(screen.getByRole("textbox", { name: /unsaved project prompt/i })).toHaveValue(
+        "for owner only"
+      );
+    } else {
+      write.mockRejectedValueOnce(new Error("project replaced"));
+      await act(async () => save("Project"));
+      expect(write).toHaveBeenCalledExactlyOnceWith(
+        owner.rootPath,
+        "for owner only",
+        expect.objectContaining({
+          projectId: owner.projectId,
+          managedDirectoryIdentity: owner.managedDirectoryIdentity
+        })
+      );
+      expect(h.setError).toHaveBeenCalledWith("project replaced");
+      expect(textbox("Project")).toHaveValue("for owner only");
+    }
+    await act(async () => h.current.loadProject(copy));
+    expect(textbox("Project")).not.toHaveValue("for owner only");
+    editPrompt("new copy draft");
+    await act(async () => save("Project"));
+    expect(write).toHaveBeenLastCalledWith(
+      copy.rootPath,
+      "new copy draft",
+      expect.objectContaining({ managedDirectoryIdentity: copy.managedDirectoryIdentity })
+    );
+  });
+
+  it.each([
     "during selection",
     "after the snapshot"
   ])("keeps the same project's prompt on disk when saving %s after withdrawing input", async (timing) => {
@@ -264,7 +330,8 @@ describe("project prompt while selecting a canvas", () => {
     await act(async () => save("Project"));
     expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(
       project.rootPath,
-      "repaired project prompt"
+      "repaired project prompt",
+      expect.objectContaining({ projectId: project.projectId })
     );
     expect(h.promptFiles.get(project.rootPath)).toBe("repaired project prompt");
   });

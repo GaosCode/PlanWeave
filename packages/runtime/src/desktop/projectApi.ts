@@ -29,6 +29,8 @@ import {
   withCurrentProjectWorkspace
 } from "../project.js";
 import { readProjectMetadataFile } from "../projectMetadata.js";
+import { writeResolvedProjectPrompt } from "../projectPromptPolicy.js";
+import type { DesktopProjectPromptRequest } from "./types/desktopProjectRenameInputSchema.js";
 import { createManagedProjectId } from "../projectId.js";
 import { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "../plangraph/sqliteIndex.js";
 import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
@@ -229,7 +231,7 @@ async function withRegisteredProjectMetadataMutation<T>(
 ): Promise<T> {
   return withProjectMutationLock(entry.workspaceRoot, async () => {
     const current = await readRegisteredProject(entry.project.id, entry.workspace.planweaveHome);
-    assertExpectedProjectRenameIdentity(current, entry.project.id, expectedRenameIdentity);
+    assertExpectedProjectIdentity(current, entry.project.id, expectedRenameIdentity);
     await assertProjectRootIdentity(entry.workspaceRoot, entry.rootIdentity);
     if (entry.project.kind === "managed") await assertCurrentProjectWorkspace(entry.workspace);
     if (!current) throw new Error(`Project '${entry.project.id}' does not exist.`);
@@ -244,10 +246,11 @@ async function withRegisteredProjectMetadataMutation<T>(
   });
 }
 
-function assertExpectedProjectRenameIdentity(
+function assertExpectedProjectIdentity(
   entry: Awaited<ReturnType<typeof readRegisteredProject>>,
   projectId: string,
-  expected: DesktopProjectRenameIdentity | undefined
+  expected: DesktopProjectRenameIdentity | undefined,
+  operation: "rename" | "prompt" = "rename"
 ): void {
   if (!expected) return;
   const expectedDirectory = expected.managedDirectoryIdentity;
@@ -263,10 +266,28 @@ function assertExpectedProjectRenameIdentity(
         currentDirectory.ino !== expectedDirectory.ino ||
         currentDirectory.birthtimeMs !== expectedDirectory.birthtimeMs))
   ) {
+    if (operation === "prompt") throw new Error(promptConflict(projectId));
     throw new Error(
       `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
     );
   }
+}
+
+function promptConflict(projectId: string): string {
+  return `Project '${projectId}' was moved, removed, or replaced. The prompt was not saved. Copy your draft before reopening the project.`;
+}
+
+export async function updateDesktopProjectPrompt({
+  expectedIdentity,
+  markdown
+}: DesktopProjectPromptRequest): Promise<string> {
+  const { projectId } = expectedIdentity;
+  const entry = await readRegisteredProject(projectId);
+  if (!entry) throw new Error(promptConflict(projectId));
+  return withRegisteredProjectMetadataMutation(entry, async (current) => {
+    assertExpectedProjectIdentity(current, projectId, expectedIdentity, "prompt");
+    return writeResolvedProjectPrompt(current.workspace, markdown);
+  });
 }
 
 async function readProjectById(
@@ -502,7 +523,7 @@ async function renameManagedProject(
             previousProjectId,
             entry.workspace.planweaveHome
           );
-          assertExpectedProjectRenameIdentity(current, previousProjectId, expectedIdentity);
+          assertExpectedProjectIdentity(current, previousProjectId, expectedIdentity);
           await assertProjectRootIdentity(previousWorkspaceRoot, entry.rootIdentity);
           await assertCurrentProjectWorkspace(previousWorkspace);
           if (!current) throw new Error(`Project '${previousProjectId}' does not exist.`);
@@ -638,7 +659,7 @@ export async function renameProject(
   return withCanvasMapLayoutRelocationMutation(
     async () => {
       const entry = await readRegisteredProject(projectId, planweaveHome);
-      assertExpectedProjectRenameIdentity(entry, projectId, expectedIdentity);
+      assertExpectedProjectIdentity(entry, projectId, expectedIdentity);
       if (!entry) {
         throw new Error(`Project '${projectId}' does not exist.`);
       }

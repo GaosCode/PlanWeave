@@ -34,7 +34,8 @@ import {
   selectTaskCanvas,
   unlinkProjectSourceRoot,
   updateGlobalPrompt,
-  updateProjectPrompt,
+  desktopProjectPromptRequestSchema,
+  updateDesktopProjectPrompt,
   updateProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
@@ -78,8 +79,10 @@ export const runtimeBridgeProjectHandlers = {
   readGlobalPrompt: () => readGlobalPrompt(),
   updateGlobalPrompt: (_event, markdown) => updateGlobalPrompt(markdown),
   readProjectPrompt: (_event, projectRoot) => readProjectPrompt(projectRoot),
-  updateProjectPrompt: (_event, projectRoot, markdown) =>
-    updateProjectPrompt(projectRoot, markdown),
+  updateProjectPrompt: async (_event, projectRoot, markdown, expectedIdentity) =>
+    updateDesktopProjectPrompt(
+      desktopProjectPromptRequestSchema.parse({ projectRoot, markdown, expectedIdentity })
+    ),
   readProjectPromptPolicy: (_event, projectRoot) => readProjectPromptPolicy(projectRoot),
   updateProjectPromptPolicy: (_event, projectRoot, patch) =>
     updateProjectPromptPolicy(projectRoot, patch),

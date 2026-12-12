@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type {
   DesktopAgentDetection,
@@ -8,6 +8,7 @@ import type {
   ProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { projectIdentityKey, matchesRenameDirectory } from "../hooks/projectRenameIdentity";
 import { usePromptDraft } from "../hooks/usePromptDraft";
 import { SettingsComponentsSection } from "../settings/SettingsComponentsSection";
 import { SettingsGeneralSection } from "../settings/SettingsGeneralSection";
@@ -85,12 +86,32 @@ export function SettingsView({
   useEffect(() => {
     consumeSettingsConnectionsTab();
   }, []);
+  const home = settings.planweaveHome;
+  const scope = JSON.stringify([home, selectedProject && projectIdentityKey(selectedProject)]);
   const projectDraft = usePromptDraft(
-    JSON.stringify([settings.planweaveHome, selectedProject?.rootPath ?? null]),
+    scope,
     projectPromptMarkdown ?? undefined,
     updateProjectPrompt,
     setError
   );
+  const previous = useRef({ home, scope, selectedProject, projectDraft });
+  const [displacedDraft, setDisplacedDraft] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const last = previous.current;
+    if (last.home !== home) setDisplacedDraft(null);
+    else if (
+      last.scope !== scope &&
+      last.projectDraft.dirty &&
+      last.selectedProject &&
+      (!selectedProject ||
+        selectedProject.rootPath === last.selectedProject.rootPath ||
+        (last.selectedProject.managedDirectoryIdentity &&
+          matchesRenameDirectory(selectedProject, last.selectedProject)))
+    ) {
+      setDisplacedDraft(last.projectDraft.draft);
+    }
+    previous.current = { home, scope, selectedProject, projectDraft };
+  }, [home, scope, selectedProject, projectDraft]);
   const globalDraft = usePromptDraft(
     settings.planweaveHome,
     globalPromptMarkdown ?? null,
@@ -160,6 +181,7 @@ export function SettingsView({
                 onProjectSelect={selectProject}
                 projectPromptAvailable={projectPromptAvailable}
                 projectPromptDraft={projectDraft.draft}
+                displacedProjectPrompt={displacedDraft}
                 projectPromptPolicy={projectPromptPolicy}
                 projectPromptPolicyAvailable={projectPromptPolicyAvailable}
                 projectPromptSaveDisabled={projectPromptSaveDisabled}

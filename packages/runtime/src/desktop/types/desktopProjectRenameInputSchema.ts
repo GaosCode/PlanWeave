@@ -27,3 +27,16 @@ export const desktopProjectRenameRequestSchema = desktopProjectReferenceSchema
     expectedIdentity: desktopProjectRenameIdentitySchema
   })
   .strict();
+
+export const desktopProjectPromptRequestSchema = z
+  .object({
+    projectRoot: projectMetadataSchema.shape.rootPath,
+    markdown: z.string(),
+    expectedIdentity: desktopProjectRenameIdentitySchema.extend(desktopProjectReferenceSchema.shape)
+  })
+  .strict()
+  .refine(({ projectRoot, expectedIdentity }) => projectRoot === expectedIdentity.rootPath, {
+    message: "The prompt must belong to the selected project."
+  });
+
+export type DesktopProjectPromptRequest = z.infer<typeof desktopProjectPromptRequestSchema>;

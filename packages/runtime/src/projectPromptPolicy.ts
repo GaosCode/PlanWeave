@@ -100,7 +100,13 @@ export async function updateProjectPrompt(
   projectRoot: PackageWorkspaceRef,
   markdown: string
 ): Promise<string> {
-  const workspace = await resolvePolicyWorkspace(projectRoot);
+  return writeResolvedProjectPrompt(await resolvePolicyWorkspace(projectRoot), markdown);
+}
+
+export async function writeResolvedProjectPrompt(
+  workspace: ProjectWorkspace,
+  markdown: string
+): Promise<string> {
   await mkdir(dirname(workspace.projectPromptFile), { recursive: true });
   await writeFile(workspace.projectPromptFile, markdown, "utf8");
   return markdown;

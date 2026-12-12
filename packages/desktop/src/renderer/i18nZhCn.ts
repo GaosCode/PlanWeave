@@ -399,6 +399,7 @@ export const zhCnCatalog = {
   inheritGlobalPrompt: "继承 Global Prompt",
   inheritGlobalPromptHint: "将 PlanWeave 全局 Prompt 纳入当前项目的最终生效 Prompt。",
   inheritGlobalPromptUnavailableHint: "打开项目后可配置是否继承全局 Prompt。",
+  displacedProjectPrompt: "项目已变更，原项目的提示词草稿未保存。请在离开设置前复制草稿。",
   projectPrompt: "Project Prompt",
   projectPromptHint: "项目级执行策略，会纳入当前项目所有画布中每个 Block 的最终生效 Prompt。",
   projectPromptUnavailableHint: "打开项目后可编辑 Project Prompt。",

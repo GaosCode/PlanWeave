@@ -8,6 +8,8 @@ import type { DesktopSelectionReceipt } from "./useDesktopProjectSnapshot";
 import {
   findManagedRenameProject,
   matchesProjectRenameIdentity,
+  projectIdentityKey,
+  projectInstanceIdentity,
   matchesRenameDirectory
 } from "./projectRenameIdentity";
 import type {
@@ -16,20 +18,6 @@ import type {
   RenameResult,
   TaskCanvasRenameHandler
 } from "../renameResult";
-
-function projectIdentityKey(project: DesktopProjectSummary): string {
-  const { projectId, kind, rootPath, workspaceRoot, createdAt, managedDirectoryIdentity } = project;
-  return JSON.stringify([
-    projectId,
-    kind,
-    rootPath,
-    workspaceRoot,
-    createdAt,
-    managedDirectoryIdentity?.dev,
-    managedDirectoryIdentity?.ino,
-    managedDirectoryIdentity?.birthtimeMs
-  ]);
-}
 
 type PublishedProjectCatalog = { projects: DesktopProjectSummary[] };
 
@@ -441,15 +429,8 @@ export function useDesktopRenameActions({
         try {
           const ready = rename.prepare();
           if (!(typeof ready === "boolean" ? ready : await ready)) return;
-          const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } =
-            project;
-          const updated = await api.renameProject(projectId, name.trim(), {
-            createdAt,
-            kind,
-            rootPath,
-            workspaceRoot,
-            ...(managedDirectoryIdentity ? { managedDirectoryIdentity } : {})
-          });
+          const { projectId, ...identity } = projectInstanceIdentity(project);
+          const updated = await api.renameProject(projectId, name.trim(), identity);
           let confirmManagedMove = !saveRequest.isCurrent();
           while (true) {
             const publication = await rename.publish(updated, confirmManagedMove);

@@ -5,6 +5,30 @@ import {
   matchesProjectIdentity
 } from "./useProjectPinSettings";
 
+export function projectInstanceIdentity(project: DesktopProjectSummary) {
+  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
+  return {
+    projectId,
+    createdAt,
+    kind,
+    rootPath,
+    workspaceRoot,
+    ...(managedDirectoryIdentity
+      ? {
+          managedDirectoryIdentity: {
+            dev: managedDirectoryIdentity.dev,
+            ino: managedDirectoryIdentity.ino,
+            birthtimeMs: managedDirectoryIdentity.birthtimeMs
+          }
+        }
+      : {})
+  };
+}
+
+export function projectIdentityKey(project: DesktopProjectSummary): string {
+  return JSON.stringify(projectInstanceIdentity(project));
+}
+
 export function matchesRenameDirectory(
   project: DesktopProjectSummary,
   expected: DesktopProjectSummary

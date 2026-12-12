@@ -6,6 +6,7 @@ export {
   listProjects,
   openProject,
   renameProject,
+  updateDesktopProjectPrompt,
   removeProject,
   resolveDesktopProjectReference,
   unlinkProjectSourceRoot
@@ -74,7 +75,10 @@ export {
   desktopPromptSaveOptionsSchema,
   desktopTaskTitleSaveOptionsSchema
 } from "./types/desktopBridgeInputSchemas.js";
-export { desktopProjectRenameRequestSchema } from "./types/desktopProjectRenameInputSchema.js";
+export {
+  desktopProjectPromptRequestSchema,
+  desktopProjectRenameRequestSchema
+} from "./types/desktopProjectRenameInputSchema.js";
 export type {
   DesktopCanvasReferenceInput,
   DesktopProjectDoctorRepairConfirmationInput,

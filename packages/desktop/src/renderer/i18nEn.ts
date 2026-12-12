@@ -416,6 +416,8 @@ export const enCatalog = {
   inheritGlobalPrompt: "Inherit global prompt",
   inheritGlobalPromptHint: "Include the PlanWeave global prompt in final prompts for this project.",
   inheritGlobalPromptUnavailableHint: "Open a project to configure inherited global prompt policy.",
+  displacedProjectPrompt:
+    "Unsaved project prompt from your previous selection. Copy it before leaving settings.",
   projectPrompt: "Project Prompt",
   projectPromptHint:
     "Project-level execution policy included in every final prompt across this project's canvases.",

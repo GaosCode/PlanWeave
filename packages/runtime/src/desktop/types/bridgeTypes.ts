@@ -27,7 +27,10 @@ import type {
   DesktopTaskTitleSaveOptions,
   DesktopWatchRegistration
 } from "./desktopBridgeInputSchemas.js";
-import type { DesktopProjectRenameIdentity } from "./desktopProjectRenameInputSchema.js";
+import type {
+  DesktopProjectPromptRequest,
+  DesktopProjectRenameIdentity
+} from "./desktopProjectRenameInputSchema.js";
 import type { ProjectPromptPolicy } from "../../projectPromptPolicy.js";
 import type {
   DesktopBlockRunRecordSummary,
@@ -378,7 +381,11 @@ export type DesktopBridgeApi = {
   readGlobalPrompt(): Promise<string>;
   updateGlobalPrompt(markdown: string): Promise<string>;
   readProjectPrompt(projectRoot: string): Promise<string>;
-  updateProjectPrompt(projectRoot: string, markdown: string): Promise<string>;
+  updateProjectPrompt(
+    projectRoot: string,
+    markdown: string,
+    expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
+  ): Promise<string>;
   readProjectPromptPolicy(projectRoot: string): Promise<ProjectPromptPolicy>;
   updateProjectPromptPolicy(
     projectRoot: string,

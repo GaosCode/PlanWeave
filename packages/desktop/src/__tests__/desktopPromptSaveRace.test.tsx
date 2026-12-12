@@ -88,7 +88,11 @@ it.each([
   expect(textbox("Project")).toHaveValue(action === "reject" ? "Bravo\ninstructions" : "x");
   expect(h.promptFiles.get(bravo.rootPath)).toBe(action === "reject" ? original : "x");
   save("Project");
-  expect(update).toHaveBeenCalledExactlyOnceWith(bravo.rootPath, "x");
+  expect(update).toHaveBeenCalledExactlyOnceWith(
+    bravo.rootPath,
+    "x",
+    expect.objectContaining({ projectId: bravo.projectId })
+  );
 });
 
 it.each([
@@ -167,7 +171,11 @@ it("keeps the original line endings on a reverted project save and writes real w
   const changed = `${visible} \n`;
   fireEvent.change(textbox("Project"), { target: { value: changed } });
   await act(async () => save("Project"));
-  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(project.rootPath, changed);
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledExactlyOnceWith(
+    project.rootPath,
+    changed,
+    expect.objectContaining({ projectId: project.projectId })
+  );
   expect(h.current.projectPromptMarkdown).toBe(changed);
 });
 
@@ -215,7 +223,11 @@ it.each([
   const submitted = "submitted draft";
   fireEvent.change(textbox("Project"), { target: { value: submitted } });
   save("Project");
-  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, submitted);
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
+    project.rootPath,
+    submitted,
+    expect.objectContaining({ projectId: project.projectId })
+  );
   if (form === "edited again")
     fireEvent.change(textbox("Project"), { target: { value: "next draft" } });
   vi.mocked(h.bridge.getDesktopProjectSnapshot).mockResolvedValueOnce(
@@ -233,7 +245,12 @@ it.each([
   save("Project");
   if (outcome === "resolve" && form === "submitted")
     expect(h.bridge.updateProjectPrompt).toHaveBeenCalledOnce();
-  else expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, expected);
+  else
+    expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(
+      project.rootPath,
+      expected,
+      expect.objectContaining({ projectId: project.projectId })
+    );
 });
 
 it.each([
@@ -295,7 +312,11 @@ it("only saves an intentional edit to the independently read prompt when the tar
   fireEvent.change(textbox("Project"), { target: { value: "handwritten repair" } });
   expect(button).toBeEnabled();
   save("Project");
-  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, "handwritten repair");
+  expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
+    project.rootPath,
+    "handwritten repair",
+    expect.objectContaining({ projectId: project.projectId })
+  );
 });
 
 it("protects a pristine save while the authoritative prompt is pending and after its read fails", async () => {
@@ -327,7 +348,8 @@ it("protects a pristine save while the authoritative prompt is pending and after
   await waitFor(() =>
     expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
       project.rootPath,
-      "manually verified repair"
+      "manually verified repair",
+      expect.objectContaining({ projectId: project.projectId })
     )
   );
 });
@@ -534,7 +556,11 @@ it.each([
   expect(textbox("Project")).toHaveValue(expected);
   save("Project");
   if (draft === "edited")
-    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(project.rootPath, expected);
+    expect(h.bridge.updateProjectPrompt).toHaveBeenCalledWith(
+      project.rootPath,
+      expected,
+      expect.objectContaining({ projectId: project.projectId })
+    );
   else expect(h.bridge.updateProjectPrompt).not.toHaveBeenCalled();
 });
 
@@ -611,7 +637,12 @@ it.each([
   expect(textbox(kind)).toHaveValue(original);
   save(kind);
   if (kind === "Global") expect(h.bridge.updateGlobalPrompt).toHaveBeenLastCalledWith(original);
-  else expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(project.rootPath, original);
+  else
+    expect(h.bridge.updateProjectPrompt).toHaveBeenLastCalledWith(
+      project.rootPath,
+      original,
+      expect.objectContaining({ projectId: project.projectId })
+    );
 });
 
 it("discards a Project save ACK after loading another project", async () => {

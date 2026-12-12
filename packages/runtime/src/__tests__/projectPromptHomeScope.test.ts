@@ -2,6 +2,8 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { initManagedProject, updateDesktopProjectPrompt } from "../desktop/projectApi.js";
+import * as locks from "../fs/withProjectMutationLock.js";
 import { resolveProjectWorkspace } from "../project.js";
 import {
   readProjectPrompt,
@@ -181,4 +183,47 @@ it("retains Global Prompt's already captured Home path across directory IO", asy
   await expect(actual.stat(join(f.homeB, "config", "global-prompt.md"))).rejects.toMatchObject({
     code: "ENOENT"
   });
+});
+
+it("checks the prompt owner inside the real project lock before creating the policy directory", async () => {
+  process.env.PLANWEAVE_HOME = join(root, "home");
+  const project = await initManagedProject("Prompt admission");
+  const { projectId, createdAt, kind, rootPath, workspaceRoot, managedDirectoryIdentity } = project;
+  const prompt = join("policy", "project-prompt.md");
+  const original = await actual.readFile(join(workspaceRoot, prompt));
+  const moved = join(root, "original");
+  const entered = deferred();
+  const release = deferred();
+  const holding = locks.withProjectMutationLock(workspaceRoot, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const lock = vi.spyOn(locks, "withProjectMutationLock");
+  const task = updateDesktopProjectPrompt({
+    projectRoot: rootPath,
+    markdown: "old draft",
+    expectedIdentity: {
+      projectId,
+      createdAt,
+      kind,
+      rootPath,
+      workspaceRoot,
+      managedDirectoryIdentity
+    }
+  });
+  const result = expect(task).rejects.toThrow("identity changed");
+  try {
+    await vi.waitFor(() => expect(lock).toHaveBeenCalledWith(workspaceRoot, expect.any(Function)));
+    await actual.rename(workspaceRoot, moved);
+    await actual.mkdir(workspaceRoot);
+    await actual.copyFile(join(moved, "project.json"), join(workspaceRoot, "project.json"));
+  } finally {
+    lock.mockRestore();
+    release.resolve();
+    await holding;
+    await result;
+  }
+  expect(await actual.readFile(join(moved, prompt))).toEqual(original);
+  expect(await actual.readdir(workspaceRoot)).toEqual(["project.json"]);
 });

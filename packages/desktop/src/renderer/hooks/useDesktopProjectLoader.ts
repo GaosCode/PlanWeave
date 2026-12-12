@@ -24,7 +24,8 @@ import type { PendingCanvasWrite } from "./useDesktopProject";
 import {
   confirmManagedRenameDirectory,
   findManagedRenameProject,
-  matchesProjectRenameIdentity
+  matchesProjectRenameIdentity,
+  projectInstanceIdentity
 } from "./projectRenameIdentity";
 import type {
   ApplyDesktopProjectSnapshotOptions,
@@ -712,7 +713,11 @@ export function useDesktopProjectLoader({
       const publication = promptPublication.current;
       const current = () => request.isSelectionCurrent() && promptWrites.current.markdown === write;
       try {
-        const result = bridge.updateProjectPrompt(selectedProject.rootPath, markdown);
+        const result = bridge.updateProjectPrompt(
+          selectedProject.rootPath,
+          markdown,
+          projectInstanceIdentity(selectedProject)
+        );
         latestPromptWrite.current = {
           isCurrent: request.isCurrent,
           stored: result.then(
