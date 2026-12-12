@@ -919,9 +919,13 @@ it("saves and reports policy errors through the Settings switch's production hoo
   await act(async () => {
     fireEvent.click(screen.getByRole("switch", { name: "Inherit global prompt" }));
   });
-  expect(h.bridge.updateProjectPromptPolicy).toHaveBeenCalledWith(project.rootPath, {
-    includeGlobalPrompt: false
-  });
+  expect(h.bridge.updateProjectPromptPolicy).toHaveBeenCalledWith(
+    project.rootPath,
+    {
+      includeGlobalPrompt: false
+    },
+    expect.objectContaining({ projectId: project.projectId, workspaceRoot: project.workspaceRoot })
+  );
   expect(screen.getByRole("switch", { name: "Inherit global prompt" })).not.toBeChecked();
   vi.mocked(h.bridge.updateProjectPromptPolicy).mockRejectedValueOnce(new Error("policy failed"));
   await act(async () => {

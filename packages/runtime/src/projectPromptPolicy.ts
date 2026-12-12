@@ -41,12 +41,10 @@ function normalizeProjectPromptPolicy(raw: unknown): ProjectPromptPolicy {
   };
 }
 
-async function readResolvedProjectPromptPolicy(
-  workspace: ProjectWorkspace
-): Promise<ProjectPromptPolicy> {
+async function readPolicyDocument(workspace: ProjectWorkspace): Promise<unknown> {
   const path = projectPromptPolicyPath(workspace);
   try {
-    return normalizeProjectPromptPolicy(await readJsonFile<unknown>(path));
+    return await readJsonFile<unknown>(path);
   } catch (error) {
     if (isNodeFileNotFoundError(error)) {
       return defaultProjectPromptPolicy;
@@ -58,19 +56,31 @@ async function readResolvedProjectPromptPolicy(
 export async function readProjectPromptPolicy(
   projectRoot: PackageWorkspaceRef
 ): Promise<ProjectPromptPolicy> {
-  return readResolvedProjectPromptPolicy(await resolvePolicyWorkspace(projectRoot));
+  return normalizeProjectPromptPolicy(
+    await readPolicyDocument(await resolvePolicyWorkspace(projectRoot))
+  );
 }
 
 export async function updateProjectPromptPolicy(
   projectRoot: PackageWorkspaceRef,
   patch: Partial<ProjectPromptPolicy>
 ): Promise<ProjectPromptPolicy> {
-  const workspace = await resolvePolicyWorkspace(projectRoot);
+  return writeResolvedProjectPromptPolicy(await resolvePolicyWorkspace(projectRoot), patch);
+}
+
+export async function writeResolvedProjectPromptPolicy(
+  workspace: ProjectWorkspace,
+  patch: Partial<ProjectPromptPolicy>
+): Promise<ProjectPromptPolicy> {
+  const document = await readPolicyDocument(workspace);
   const next = normalizeProjectPromptPolicy({
-    ...(await readResolvedProjectPromptPolicy(workspace)),
+    ...normalizeProjectPromptPolicy(document),
     ...patch
   });
-  await writeJsonFile(projectPromptPolicyPath(workspace), next);
+  await writeJsonFile(projectPromptPolicyPath(workspace), {
+    ...(typeof document === "object" && document),
+    ...next
+  });
   return next;
 }
 

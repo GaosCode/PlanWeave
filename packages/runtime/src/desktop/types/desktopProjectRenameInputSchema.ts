@@ -43,10 +43,9 @@ export const desktopProjectPromptIdentitySchema = desktopProjectRenameIdentitySc
     }
   );
 
-export const desktopProjectPromptRequestSchema = z
+const promptOwnerRequestSchema = z
   .object({
     projectRoot: projectMetadataSchema.shape.rootPath,
-    markdown: z.string(),
     expectedIdentity: desktopProjectPromptIdentitySchema
   })
   .strict()
@@ -54,4 +53,15 @@ export const desktopProjectPromptRequestSchema = z
     message: "The prompt must belong to the selected project."
   });
 
+export const desktopProjectPromptRequestSchema = promptOwnerRequestSchema.safeExtend({
+  markdown: z.string()
+});
+
+export const desktopProjectPromptPolicyRequestSchema = promptOwnerRequestSchema.safeExtend({
+  patch: z.object({ includeGlobalPrompt: z.boolean() }).partial().strict()
+});
+
+export type DesktopProjectPromptPolicyRequest = z.infer<
+  typeof desktopProjectPromptPolicyRequestSchema
+>;
 export type DesktopProjectPromptRequest = z.infer<typeof desktopProjectPromptRequestSchema>;

@@ -5,7 +5,8 @@ import {
   initOrOpenProject,
   listProjects,
   openProject,
-  renameProject
+  renameProject,
+  readProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import type { IpcMainInvokeEvent } from "electron";
 import {
@@ -237,3 +238,83 @@ it("binds external prompt writes to the registry directory and refuses a same-me
   expect(await readFile(join(saved, prompt))).toEqual(original);
   expect((await stat(source)).ino).not.toBe(ino);
 });
+
+for (const kind of ["managed", "external"] as const) {
+  for (const enable of [false, true]) {
+    it.each([
+      "present",
+      "no file",
+      "no directory"
+    ])(`refuses ${kind} policy writes setting ${enable} on a restored copy with %s`, async (state) => {
+      const source = join(directory, "source");
+      await mkdir(source);
+      const project =
+        kind === "managed"
+          ? await initManagedProject("Policy owner")
+          : await initOrOpenProject(source);
+      const {
+        projectId,
+        rootPath,
+        workspaceRoot,
+        createdAt,
+        managedDirectoryIdentity,
+        workspaceDirectoryIdentity
+      } = project;
+      const owner = {
+        projectId,
+        kind,
+        rootPath,
+        workspaceRoot,
+        createdAt,
+        managedDirectoryIdentity,
+        workspaceDirectoryIdentity
+      };
+      const original = join(directory, "moved");
+      const path = (root: string) => join(root, "policy", "prompt-policy.json");
+      const existing = Buffer.from(`${JSON.stringify({ includeGlobalPrompt: !enable })}\r\n`);
+      await writeFile(path(workspaceRoot), existing);
+      await rename(workspaceRoot, original);
+      await cp(original, workspaceRoot, {
+        recursive: true,
+        filter: (entry) =>
+          entry !==
+          (state === "no directory"
+            ? join(original, "policy")
+            : state === "no file"
+              ? path(original)
+              : "")
+      });
+      const backup = Buffer.from(
+        `${JSON.stringify({ includeGlobalPrompt: !enable, otherSetting: 42 })}\n`
+      );
+      if (state === "present") await writeFile(path(workspaceRoot), backup);
+      const save = runtimeBridgeProjectHandlers.updateProjectPromptPolicy;
+      const patch = { includeGlobalPrompt: enable };
+      await expect(save(event, rootPath, patch, owner)).rejects.toThrow("replaced");
+      expect(await readFile(path(original))).toEqual(existing);
+      if (state === "present") expect(await readFile(path(workspaceRoot))).toEqual(backup);
+      else
+        await expect(
+          access(state === "no directory" ? join(workspaceRoot, "policy") : path(workspaceRoot))
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      const copy = await openProject({ projectId });
+      const fresh = {
+        ...owner,
+        managedDirectoryIdentity: copy.managedDirectoryIdentity,
+        workspaceDirectoryIdentity: copy.workspaceDirectoryIdentity
+      };
+      await expect(Reflect.apply(save, undefined, [event, rootPath, patch])).rejects.toThrow(
+        "expectedIdentity"
+      );
+      await expect(
+        Reflect.apply(save, undefined, [event, rootPath, { includeGlobalPrompt: "false" }, fresh])
+      ).rejects.toThrow("includeGlobalPrompt");
+      await expect(save(event, rootPath, patch, fresh)).resolves.toEqual(patch);
+      expect(await readProjectPromptPolicy(rootPath)).toEqual(patch);
+      expect(JSON.parse(await readFile(path(workspaceRoot), "utf8"))).toEqual(
+        state === "present" ? { ...patch, otherSetting: 42 } : patch
+      );
+      expect(await readFile(path(original))).toEqual(existing);
+    });
+  }
+}

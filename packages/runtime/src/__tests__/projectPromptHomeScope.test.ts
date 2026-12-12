@@ -7,7 +7,8 @@ import {
   initManagedProject,
   initOrOpenProject,
   listProjects,
-  updateDesktopProjectPrompt
+  updateDesktopProjectPrompt,
+  updateDesktopProjectPromptPolicy
 } from "../desktop/projectApi.js";
 import * as locks from "../fs/withProjectMutationLock.js";
 import { resolveProjectWorkspace } from "../project.js";
@@ -192,9 +193,13 @@ it("retains Global Prompt's already captured Home path across directory IO", asy
 });
 
 it.each([
-  "managed",
-  "external"
-])("checks the %s prompt owner inside the real project lock before creating the policy directory", async (type) => {
+  ["managed", "prompt"],
+  ["external", "prompt"],
+  ["managed", "enable"],
+  ["external", "enable"],
+  ["managed", "disable"],
+  ["external", "disable"]
+] as const)("checks the %s owner inside the real project lock for %s", async (type, operation) => {
   process.env.PLANWEAVE_HOME = join(root, "home");
   const project =
     type === "managed"
@@ -209,7 +214,15 @@ it.each([
     managedDirectoryIdentity,
     workspaceDirectoryIdentity
   } = project;
-  const prompt = join("policy", "project-prompt.md");
+  const prompt = join(
+    "policy",
+    operation === "prompt" ? "project-prompt.md" : "prompt-policy.json"
+  );
+  if (operation !== "prompt")
+    await actual.writeFile(
+      join(workspaceRoot, prompt),
+      JSON.stringify({ includeGlobalPrompt: operation === "disable" })
+    );
   const original = await actual.readFile(join(workspaceRoot, prompt));
   const moved = join(root, "original");
   const entered = deferred();
@@ -220,9 +233,8 @@ it.each([
   });
   await entered.promise;
   const lock = vi.spyOn(locks, "withProjectMutationLock");
-  const task = updateDesktopProjectPrompt({
+  const request = {
     projectRoot: rootPath,
-    markdown: "old draft",
     expectedIdentity: {
       projectId,
       createdAt,
@@ -232,13 +244,24 @@ it.each([
       managedDirectoryIdentity,
       workspaceDirectoryIdentity
     }
-  });
+  };
+  const task =
+    operation === "prompt"
+      ? updateDesktopProjectPrompt({ ...request, markdown: "old draft" })
+      : updateDesktopProjectPromptPolicy({
+          ...request,
+          patch: { includeGlobalPrompt: operation === "enable" }
+        });
   const result = expect(task).rejects.toThrow("identity changed");
   try {
     await vi.waitFor(() => expect(lock).toHaveBeenCalledWith(workspaceRoot, expect.any(Function)));
     await actual.rename(workspaceRoot, moved);
     await actual.mkdir(workspaceRoot);
     await actual.copyFile(join(moved, "project.json"), join(workspaceRoot, "project.json"));
+    if (operation === "enable") {
+      await actual.mkdir(join(workspaceRoot, "policy"));
+      await actual.writeFile(join(workspaceRoot, prompt), "not valid JSON");
+    }
   } finally {
     lock.mockRestore();
     release.resolve();
@@ -246,7 +269,9 @@ it.each([
     await result;
   }
   expect(await actual.readFile(join(moved, prompt))).toEqual(original);
-  expect(await actual.readdir(workspaceRoot)).toEqual(["project.json"]);
+  if (operation === "enable")
+    expect(await actual.readFile(join(workspaceRoot, prompt), "utf8")).toBe("not valid JSON");
+  else expect(await actual.readdir(workspaceRoot)).toEqual(["project.json"]);
 });
 
 it("rejects a catalog summary if the registered workspace changes during its read", async () => {

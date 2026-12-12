@@ -691,7 +691,11 @@ export function useDesktopProjectLoader({
       const write = ++promptWrites.current.policy;
       const current = () => request.isSelectionCurrent() && promptWrites.current.policy === write;
       try {
-        const updated = await bridge.updateProjectPromptPolicy(selectedProject.rootPath, patch);
+        const updated = await bridge.updateProjectPromptPolicy(
+          selectedProject.rootPath,
+          patch,
+          projectInstanceIdentity(selectedProject)
+        );
         if (current()) setProjectPromptPolicy(updated);
       } catch (caught) {
         if (current()) setError(errorMessage(caught));

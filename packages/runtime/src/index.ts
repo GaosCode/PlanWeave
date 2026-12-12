@@ -812,6 +812,7 @@ export {
   executeDesktopAgentRunControl,
   renameProject,
   updateDesktopProjectPrompt,
+  updateDesktopProjectPromptPolicy,
   renameTaskCanvas,
   removeBlock,
   removeTaskCanvas,
@@ -973,6 +974,7 @@ export {
   desktopProjectReferenceSchema,
   desktopProjectRenameRequestSchema,
   desktopProjectPromptRequestSchema,
+  desktopProjectPromptPolicyRequestSchema,
   repairDesktopProjectDoctor,
   resolveDesktopProjectReference
 } from "./desktop/index.js";

@@ -30,8 +30,14 @@ import {
   withCurrentProjectWorkspace
 } from "../project.js";
 import { readProjectMetadataFile } from "../projectMetadata.js";
-import { writeResolvedProjectPrompt } from "../projectPromptPolicy.js";
-import type { DesktopProjectPromptRequest } from "./types/desktopProjectRenameInputSchema.js";
+import {
+  writeResolvedProjectPrompt,
+  writeResolvedProjectPromptPolicy
+} from "../projectPromptPolicy.js";
+import type {
+  DesktopProjectPromptRequest,
+  DesktopProjectPromptPolicyRequest
+} from "./types/desktopProjectRenameInputSchema.js";
 import { createManagedProjectId } from "../projectId.js";
 import { createSqlitePlanGraphStore, defaultPlanGraphIndexPath } from "../plangraph/sqliteIndex.js";
 import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
@@ -249,7 +255,7 @@ function assertExpectedProjectIdentity(
   entry: Awaited<ReturnType<typeof readRegisteredProject>>,
   projectId: string,
   expected: DesktopProjectRenameIdentity | undefined,
-  operation: "rename" | "prompt" = "rename"
+  operation: "rename" | "prompt" | "policy" = "rename"
 ): void {
   if (!expected) return;
   const expectedDirectory =
@@ -263,7 +269,7 @@ function assertExpectedProjectIdentity(
     entry.project.kind !== expected.kind ||
     entry.project.rootPath !== expected.rootPath ||
     entry.workspaceRoot !== expected.workspaceRoot ||
-    (operation === "prompt" &&
+    (operation !== "rename" &&
       !expectedDirectory &&
       hasReliableProjectRootIdentity(currentDirectory ?? null)) ||
     (expectedDirectory !== undefined &&
@@ -271,26 +277,29 @@ function assertExpectedProjectIdentity(
         currentDirectory.ino !== expectedDirectory.ino ||
         currentDirectory.birthtimeMs !== expectedDirectory.birthtimeMs))
   ) {
-    if (operation === "prompt") throw new Error(promptConflict(projectId));
+    if (operation !== "rename") throw new Error(promptConflict(projectId, operation));
     throw new Error(
       `Project '${projectId}' was moved, removed, or replaced. Refresh the project list and start the rename again.`
     );
   }
 }
 
-function promptConflict(projectId: string): string {
+function promptConflict(projectId: string, operation: "prompt" | "policy"): string {
+  if (operation === "policy")
+    return `Project '${projectId}' was moved, removed, or replaced. The prompt policy was not saved. Reopen the project to change its settings.`;
   return `Project '${projectId}' was moved, removed, or replaced. The prompt was not saved. Copy your draft before reopening the project.`;
 }
 
-export async function withDesktopProjectPromptOwner<T>(
+async function withDesktopProjectPromptOwner<T>(
+  operation: "prompt" | "policy",
   expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"],
   apply: (workspace: ProjectWorkspace) => Promise<T>
 ): Promise<T> {
   const { projectId } = expectedIdentity;
   const entry = await readRegisteredProject(projectId);
-  if (!entry) throw new Error(promptConflict(projectId));
+  if (!entry) throw new Error(promptConflict(projectId, operation));
   return withRegisteredProjectMetadataMutation(entry, async (current) => {
-    assertExpectedProjectIdentity(current, projectId, expectedIdentity, "prompt");
+    assertExpectedProjectIdentity(current, projectId, expectedIdentity, operation);
     return apply(current.workspace);
   });
 }
@@ -299,8 +308,17 @@ export async function updateDesktopProjectPrompt({
   expectedIdentity,
   markdown
 }: DesktopProjectPromptRequest): Promise<string> {
-  return withDesktopProjectPromptOwner(expectedIdentity, (workspace) =>
+  return withDesktopProjectPromptOwner("prompt", expectedIdentity, (workspace) =>
     writeResolvedProjectPrompt(workspace, markdown)
+  );
+}
+
+export async function updateDesktopProjectPromptPolicy({
+  expectedIdentity,
+  patch
+}: DesktopProjectPromptPolicyRequest) {
+  return withDesktopProjectPromptOwner("policy", expectedIdentity, (workspace) =>
+    writeResolvedProjectPromptPolicy(workspace, patch)
   );
 }
 

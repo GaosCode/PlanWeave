@@ -29,6 +29,7 @@ import type {
 } from "./desktopBridgeInputSchemas.js";
 import type {
   DesktopProjectPromptRequest,
+  DesktopProjectPromptPolicyRequest,
   DesktopProjectRenameIdentity
 } from "./desktopProjectRenameInputSchema.js";
 import type { ProjectPromptPolicy } from "../../projectPromptPolicy.js";
@@ -389,7 +390,8 @@ export type DesktopBridgeApi = {
   readProjectPromptPolicy(projectRoot: string): Promise<ProjectPromptPolicy>;
   updateProjectPromptPolicy(
     projectRoot: string,
-    patch: Partial<ProjectPromptPolicy>
+    patch: DesktopProjectPromptPolicyRequest["patch"],
+    expectedIdentity: DesktopProjectPromptPolicyRequest["expectedIdentity"]
   ): Promise<ProjectPromptPolicy>;
   listPendingImportRecoveries(projectRoot: string): Promise<PendingImportTransaction[]>;
   rollbackPendingImportRecovery(projectRoot: string, transactionId: string): Promise<void>;

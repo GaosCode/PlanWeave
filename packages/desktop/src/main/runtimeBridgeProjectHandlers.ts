@@ -36,7 +36,8 @@ import {
   updateGlobalPrompt,
   desktopProjectPromptRequestSchema,
   updateDesktopProjectPrompt,
-  updateProjectPromptPolicy
+  desktopProjectPromptPolicyRequestSchema,
+  updateDesktopProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
 
@@ -84,8 +85,10 @@ export const runtimeBridgeProjectHandlers = {
       desktopProjectPromptRequestSchema.parse({ projectRoot, markdown, expectedIdentity })
     ),
   readProjectPromptPolicy: (_event, projectRoot) => readProjectPromptPolicy(projectRoot),
-  updateProjectPromptPolicy: (_event, projectRoot, patch) =>
-    updateProjectPromptPolicy(projectRoot, patch),
+  updateProjectPromptPolicy: async (_event, projectRoot, patch, expectedIdentity) =>
+    updateDesktopProjectPromptPolicy(
+      desktopProjectPromptPolicyRequestSchema.parse({ projectRoot, patch, expectedIdentity })
+    ),
   listPendingImportRecoveries: (_event, projectRoot) => listPendingImportRecoveries(projectRoot),
   rollbackPendingImportRecovery: (_event, projectRoot, transactionId) =>
     rollbackPendingImportRecovery(projectRoot, transactionId),

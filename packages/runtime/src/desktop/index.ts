@@ -7,6 +7,7 @@ export {
   openProject,
   renameProject,
   updateDesktopProjectPrompt,
+  updateDesktopProjectPromptPolicy,
   removeProject,
   resolveDesktopProjectReference,
   unlinkProjectSourceRoot
@@ -77,6 +78,7 @@ export {
 } from "./types/desktopBridgeInputSchemas.js";
 export {
   desktopProjectPromptRequestSchema,
+  desktopProjectPromptPolicyRequestSchema,
   desktopProjectRenameRequestSchema
 } from "./types/desktopProjectRenameInputSchema.js";
 export type {
