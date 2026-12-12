@@ -33,6 +33,12 @@ import type {
   DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
 
+import {
+  readProjectActiveCanvas,
+  resolveProjectCanvasId,
+  type CaptureRenameCatalog
+} from "./projectActiveCanvas";
+import { retryProjectCatalog, useProjectCatalogReader } from "./useProjectCatalogReader";
 import { readWatchedProjectSnapshot } from "./readWatchedProjectSnapshot";
 import { requireDesktopSnapshotGraph } from "./useDesktopProjectSnapshot";
 
@@ -41,10 +47,9 @@ export type DesktopGraphRefreshOptions = {
   onReadStarted?: (readSequence: number) => void;
 };
 
-const retryProjectCatalog = Symbol("retryProjectCatalog");
-
 type UseDesktopProjectLoaderArgs = {
   catalogPublication: MutableRefObject<number>;
+  captureRenameCatalog: CaptureRenameCatalog;
   publishProjectCatalog: (items: DesktopProjectSummary[]) => void;
   promptPublication: MutableRefObject<number>;
   planweaveHome: string;
@@ -107,28 +112,13 @@ type UseDesktopProjectLoaderArgs = {
   updateSettings: (update: DesktopSettingsUpdate) => void;
 };
 
-export function resolveProjectCanvasId(
-  project: DesktopProjectSummary,
-  requestedCanvasId?: string | null
-): string | null {
-  if (requestedCanvasId !== undefined) {
-    return requestedCanvasId;
-  }
-  if (
-    project.activeCanvasId &&
-    project.taskCanvases.some((canvas) => canvas.canvasId === project.activeCanvasId)
-  ) {
-    return project.activeCanvasId;
-  }
-  return project.taskCanvases[0]?.canvasId ?? null;
-}
-
 function errorMessage(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
 }
 
 export function useDesktopProjectLoader({
   catalogPublication,
+  captureRenameCatalog,
   publishProjectCatalog,
   promptPublication,
   planweaveHome,
@@ -479,27 +469,7 @@ export function useDesktopProjectLoader({
     ]
   );
 
-  const readProjectCatalog = useCallback(
-    async <T>(
-      api: NonNullable<typeof bridge>,
-      isOwnerCurrent: () => boolean,
-      publish: (
-        projects: DesktopProjectSummary[],
-        isCatalogCurrent: () => boolean
-      ) => T | typeof retryProjectCatalog | Promise<T | typeof retryProjectCatalog>
-    ) => {
-      while (isOwnerCurrent()) {
-        const publication = catalogPublication.current;
-        const projects = await api.listProjects();
-        if (!isOwnerCurrent()) return;
-        const isCatalogCurrent = () => catalogPublication.current === publication;
-        if (!isCatalogCurrent()) continue;
-        const result = await publish(projects, isCatalogCurrent);
-        if (result !== retryProjectCatalog) return result;
-      }
-    },
-    [catalogPublication]
-  );
+  const readProjectCatalog = useProjectCatalogReader(catalogPublication);
 
   useEffect(() => {
     if (initialProjectsHome.current !== planweaveHome) {
@@ -836,10 +806,11 @@ export function useDesktopProjectLoader({
         const loadRefreshedProject = async (
           project: DesktopProjectSummary,
           canvasId?: string | null,
-          recoversManagedRename = false
+          recoversManagedRename = false,
+          published = false
         ) => {
           if (!mayAdoptSelection()) return false;
-          if (!describesSelection) publishProjectCatalog(nextProjects);
+          if (!published && !describesSelection) publishProjectCatalog(nextProjects);
           const targetCanvasId = resolveProjectCanvasId(project, canvasId);
           const selection = beginProjectSelection(project, targetCanvasId, true);
           loadOwner = selection;
@@ -871,19 +842,28 @@ export function useDesktopProjectLoader({
             if (!isCatalogCurrent()) return retryProjectCatalog;
             if (!mayAdoptSelection()) return false;
           }
-          let activeCanvasId: string | null;
+          let read: Awaited<ReturnType<typeof readProjectActiveCanvas>>;
           try {
-            activeCanvasId = await api.getActiveTaskCanvasId(project.rootPath);
+            read = await readProjectActiveCanvas(
+              api,
+              project,
+              recoveringRename ? captureRenameCatalog : undefined
+            );
           } catch (caught) {
             if (!isCatalogCurrent()) return retryProjectCatalog;
             throw caught;
           }
-          if (!isCatalogCurrent()) return retryProjectCatalog;
+          if (!isCatalogCurrent() || read.publish?.() === false) return retryProjectCatalog;
           if (!mayAdoptSelection() || accept?.() === false) return false;
+          if (!read.project) {
+            clearInvalidRenameSelection();
+            return true;
+          }
           return loadRefreshedProject(
-            { ...project, activeCanvasId },
-            activeCanvasId,
-            recoveringRename
+            read.project,
+            read.project.activeCanvasId,
+            recoveringRename,
+            Boolean(read.publish)
           );
         };
         const requestedProject = options.selectProjectId
@@ -983,6 +963,7 @@ export function useDesktopProjectLoader({
       captureErrorClear,
       captureProjectNavigation,
       captureProjectSelection,
+      captureRenameCatalog,
       clearInvalidRenameSelection,
       clearProjectSelection,
       currentCanvasRef,

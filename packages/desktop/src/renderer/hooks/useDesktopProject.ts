@@ -29,7 +29,7 @@ import {
 } from "./useDesktopProjectSnapshot";
 import { useDesktopRuntimeSubscriptions } from "./useDesktopRuntimeSubscriptions";
 
-export { resolveProjectCanvasId } from "./useDesktopProjectLoader";
+export { resolveProjectCanvasId } from "./projectActiveCanvas";
 
 export type PendingCanvasWrite = { isCurrent: () => boolean; result: Promise<string> };
 
@@ -157,6 +157,7 @@ export function useDesktopProject({
   const {
     catalogPublication,
     catalogReadPublication,
+    captureRenameCatalog,
     publishProjectCatalog,
     getRenameRecovery,
     captureProjectRenamePublication,
@@ -284,6 +285,7 @@ export function useDesktopProject({
   } = useDesktopProjectLoader({
     planweaveHome,
     catalogPublication,
+    captureRenameCatalog,
     publishProjectCatalog,
     promptPublication,
     beginProjectSelection,
@@ -330,6 +332,7 @@ export function useDesktopProject({
       recoverManagedProjectSelection({
         original,
         recovery,
+        captureRenameCatalog,
         catalogReadPublication,
         getSelectedProject,
         getPendingProjectOpen,
@@ -355,6 +358,7 @@ export function useDesktopProject({
       clearProjectState,
       getPendingProjectOpen,
       getSelectedProject,
+      captureRenameCatalog,
       loadProject
     ]
   );

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { DesktopProjectSummary } from "@planweave-ai/runtime";
+import { readProjectActiveCanvas, type CaptureRenameCatalog } from "./projectActiveCanvas";
 import { bridge } from "../bridge";
 import type { createTranslator } from "../i18n";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
@@ -74,6 +75,22 @@ export function useDesktopProjectRenamePublication({
     },
     [publishProjectPinCatalog, setProjects]
   );
+  const captureRenameCatalog = useCallback<CaptureRenameCatalog>(() => {
+    const session = catalogSession.current;
+    const version = catalogPublication.current;
+    const catalog = catalogReadPublication.current;
+    return (projects) => {
+      if (
+        !session ||
+        catalogSession.current !== session ||
+        catalogPublication.current !== version ||
+        catalogReadPublication.current !== catalog
+      )
+        return false;
+      publishProjectCatalog(projects);
+      return true;
+    };
+  }, [publishProjectCatalog]);
   useLayoutEffect(() => {
     const pending = pendingManagedRenames.current;
     catalogSession.current = new Map();
@@ -281,6 +298,7 @@ export function useDesktopProjectRenamePublication({
     catalogPublication,
     catalogReadPublication,
     publishProjectCatalog,
+    captureRenameCatalog,
     getRenameRecovery,
     captureProjectRenamePublication,
     resetRenamePublication
@@ -290,6 +308,7 @@ export function useDesktopProjectRenamePublication({
 export async function recoverManagedProjectSelection({
   original,
   recovery,
+  captureRenameCatalog,
   catalogReadPublication,
   getSelectedProject,
   getPendingProjectOpen,
@@ -301,6 +320,7 @@ export async function recoverManagedProjectSelection({
 }: {
   original: DesktopProjectSummary;
   recovery: ManagedRenameSelectionRecovery;
+  captureRenameCatalog: CaptureRenameCatalog;
   catalogReadPublication: { current: PublishedProjectCatalog };
   getSelectedProject: () => DesktopProjectSummary | null;
   getPendingProjectOpen: () => Promise<void> | undefined;
@@ -341,9 +361,9 @@ export async function recoverManagedProjectSelection({
     const navigation = captureProjectNavigation();
     const readIsCurrent = () =>
       navigation.isCurrent() && catalog === catalogReadPublication.current;
-    let canvasId: string | null;
+    let read: Awaited<ReturnType<typeof readProjectActiveCanvas>>;
     try {
-      canvasId = await api.getActiveTaskCanvasId(target.rootPath);
+      read = await readProjectActiveCanvas(api, target, captureRenameCatalog);
     } catch (caught) {
       if (!readIsCurrent()) continue;
       if (!stillShowsOriginal()) return;
@@ -351,9 +371,10 @@ export async function recoverManagedProjectSelection({
       reportError(caught instanceof Error ? caught.message : String(caught));
       return;
     }
-    if (!readIsCurrent()) continue;
-    if (!stillShowsOriginal()) return;
-    await load({ ...target, activeCanvasId: canvasId }, canvasId);
+    const current = readIsCurrent() && stillShowsOriginal();
+    if (read.publish?.() === false || !current) continue;
+    if (!read.project) return clearSelection();
+    await load(read.project, read.project.activeCanvasId);
     return;
   }
 }
