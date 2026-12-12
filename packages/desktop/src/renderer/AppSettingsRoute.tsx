@@ -34,6 +34,7 @@ type AppSettingsRouteProps = {
   setActiveView: Dispatch<SetStateAction<AppView>>;
   setError?: (message: string | null) => void;
   settings: DesktopUiSettings;
+  awaitingReplacementPrompt: boolean;
   projectPromptSaveReady: boolean;
   projectPromptMarkdown: string | null | undefined;
   projectPromptPolicy: ProjectPromptPolicy | null;
@@ -61,6 +62,7 @@ export function AppSettingsRoute({
   setActiveView,
   setError,
   settings,
+  awaitingReplacementPrompt,
   projectPromptSaveReady,
   projectPromptMarkdown,
   projectPromptPolicy,
@@ -89,6 +91,7 @@ export function AppSettingsRoute({
         setActiveView={setActiveView}
         setError={setError}
         settings={settings}
+        awaitingReplacementPrompt={awaitingReplacementPrompt}
         projectPromptSaveReady={projectPromptSaveReady}
         projectPromptMarkdown={projectPromptMarkdown}
         projectPromptPolicy={projectPromptPolicy}

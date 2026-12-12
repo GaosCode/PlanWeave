@@ -42,6 +42,7 @@ type SettingsGeneralSectionProps = {
   onProjectPromptDraftChange: (value: string) => void;
   onProjectPromptSave: () => void;
   onProjectSelect: (projectId: string) => void;
+  projectPromptLoading?: boolean;
   projectPromptAvailable: boolean;
   projectPromptDraft: string;
   displacedProjectPrompt?: string | null;
@@ -98,6 +99,7 @@ export function SettingsGeneralSection({
   onProjectPromptDraftChange,
   onProjectPromptSave,
   onProjectSelect,
+  projectPromptLoading,
   projectPromptAvailable,
   projectPromptDraft,
   displacedProjectPrompt,
@@ -380,9 +382,11 @@ export function SettingsGeneralSection({
                 {t("projectPrompt")}
               </FieldLabel>
               <FieldDescription>
-                {projectPromptAvailable
-                  ? t("projectPromptHint")
-                  : t("projectPromptUnavailableHint")}
+                {projectPromptLoading
+                  ? t("loadingProject")
+                  : projectPromptAvailable
+                    ? t("projectPromptHint")
+                    : t("projectPromptUnavailableHint")}
               </FieldDescription>
             </FieldContent>
             <Select

@@ -16,6 +16,7 @@ import type { createTranslator } from "../i18n";
 import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useDesktopImportRecovery } from "./useDesktopImportRecovery";
+import { sameProjectInstance } from "./projectRenameIdentity";
 import { useDesktopProjectLoader } from "./useDesktopProjectLoader";
 import {
   recoverManagedProjectSelection,
@@ -99,9 +100,11 @@ export function useDesktopProject({
   const [runtimeRefreshSnapshot, setRuntimeRefreshSnapshot] =
     useState<DesktopRuntimeRefreshSnapshot | null>(null);
   const [projectPromptMarkdown, setPromptMarkdown] = useState<string | null>(null);
+  const [awaitingReplacementPrompt, setAwaitingReplacementPrompt] = useState(false);
   const promptPublication = useRef(0);
   const setProjectPromptMarkdown = useCallback((value: string | null) => {
     promptPublication.current += 1;
+    if (value !== null) setAwaitingReplacementPrompt(false);
     setPromptMarkdown(value);
   }, []);
   const [projectPromptPolicy, setProjectPromptPolicy] = useState<ProjectPromptPolicy | null>(null);
@@ -170,13 +173,32 @@ export function useDesktopProject({
     publishProjectPinCatalog,
     waitForProjectPinSave
   });
+  const adoptProject = useCallback(
+    (next: DesktopProjectSummary | null) => {
+      const previous = selectedProjectRef.current;
+      const changed = !previous || !next || !sameProjectInstance(previous, next);
+      if (changed) {
+        setAwaitingReplacementPrompt(
+          Boolean(
+            previous && next && previous.kind === next.kind && previous.rootPath === next.rootPath
+          )
+        );
+        clearProjectState();
+        selectionLoading.current = null;
+        setProjectLoading(false);
+      }
+      selectedProjectRef.current = next;
+      setSelectedProjectState(next);
+      return changed;
+    },
+    [clearProjectState]
+  );
   const setSelectedProject = useCallback(
     (value: DesktopProjectSummary | null) => {
-      if (currentCanvasRef.current.projectRoot !== (value?.rootPath ?? null)) clearProjectState();
+      adoptProject(value);
       selectCanvas(value?.rootPath ?? null, currentCanvasRef.current.canvasId);
-      setSelectedProjectState(value);
     },
-    [clearProjectState, currentCanvasRef, selectCanvas]
+    [adoptProject, currentCanvasRef, selectCanvas]
   );
   const setSelectedCanvasId = useCallback(
     (value: SetStateAction<string | null>) => {
@@ -191,14 +213,11 @@ export function useDesktopProject({
 
   const clearProjectSelection = useCallback(() => {
     selectCanvas(null, null);
-    clearProjectState();
-    setSelectedProjectState(null);
+    adoptProject(null);
     setSelectedCanvasIdState(null);
     setExpandedProjectId(null);
-    selectionLoading.current = null;
-    setProjectLoading(false);
     setProjectRefreshing(false);
-  }, [clearProjectState, selectCanvas]);
+  }, [adoptProject, selectCanvas]);
 
   const beginProjectSelection = useCallback(
     (
@@ -208,17 +227,13 @@ export function useDesktopProject({
       preserveNavigation = false
     ) => {
       const previous = currentCanvasRef.current;
-      if (
-        previous.projectRoot !== project.rootPath ||
-        previous.canvasId !== canvasId ||
-        (canvasId === null && previous.hasGraph)
-      )
+      const changed = adoptProject(project);
+      if (!changed && (previous.canvasId !== canvasId || (canvasId === null && previous.hasGraph)))
         clearProjectState();
       const receipt = beginSelectionIntent(
         { projectRoot: project.rootPath, canvasId },
         preserveNavigation
       );
-      setSelectedProjectState(project);
       setSelectedCanvasIdState(canvasId);
       setExpandedProjectId(project.projectId);
       selectionLoading.current = receipt;
@@ -234,12 +249,14 @@ export function useDesktopProject({
         }
       };
     },
-    [beginSelectionIntent, clearProjectState, currentCanvasRef, setError]
+    [adoptProject, beginSelectionIntent, clearProjectState, currentCanvasRef, setError]
   );
   const acceptEmptyProject = useCallback(
     (project: DesktopProjectSummary) => {
       const previous = currentCanvasRef.current;
       if (
+        selectedProjectRef.current &&
+        sameProjectInstance(selectedProjectRef.current, project) &&
         previous.canvasId === null &&
         !previous.hasGraph &&
         project.activeCanvasId === null &&
@@ -250,7 +267,7 @@ export function useDesktopProject({
       beginProjectSelection(emptyProject, null, true, true).finishLoading();
       setProjects((items) =>
         items.map((item) =>
-          item.workspaceRoot === project.workspaceRoot
+          sameProjectInstance(item, project)
             ? { ...item, activeCanvasId: null, taskCanvases: [] }
             : item
         )
@@ -416,8 +433,10 @@ export function useDesktopProject({
     setError
   });
 
+  const promptSelection = captureProjectSelection();
   return {
     acceptEmptyProject,
+    awaitingReplacementPrompt,
     beginProjectNavigation,
     beginProjectOpen,
     captureProjectNavigation,
@@ -471,7 +490,13 @@ export function useDesktopProject({
     statistics,
     todoGroups,
     trackCanvasWrite,
-    updateProjectPrompt,
-    updateProjectPromptPolicy
+    updateProjectPrompt: async (markdown: string) => {
+      if (!promptSelection.isCurrent() || awaitingReplacementPrompt) return false;
+      return updateProjectPrompt(markdown);
+    },
+    updateProjectPromptPolicy: async (patch: Partial<ProjectPromptPolicy>) => {
+      if (!promptSelection.isCurrent() || !projectPromptPolicy) return;
+      await updateProjectPromptPolicy(patch);
+    }
   };
 }

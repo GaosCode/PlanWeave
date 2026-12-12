@@ -1,12 +1,16 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { DesktopBridgeApi } from "@planweave-ai/runtime";
+import { Profiler } from "react";
+import type { DesktopBridgeApi, DesktopProjectSummary } from "@planweave-ai/runtime";
 import { expect, vi } from "vitest";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
 import { project, projectSnapshot } from "./desktopProjectFixtures";
 import { defaultDesktopSettings } from "../../renderer/settings";
 import { createTranslator } from "../../renderer/i18n";
 
-export async function harness(globalBody = "global-base") {
+export async function harness(
+  globalBody = "global-base",
+  onCommit?: (selection: DesktopProjectSummary | null) => void
+) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -51,6 +55,7 @@ export async function harness(globalBody = "global-base") {
   const { useDesktopProjectSession } = await import(
     "../../renderer/hooks/useDesktopProjectSession"
   );
+  const { useLocalProjectActions } = await import("../../renderer/hooks/useLocalProjectActions");
   const { SettingsView } = await import("../../renderer/views/SettingsView");
   const setError = vi.fn();
   const updateSettings = vi.fn();
@@ -67,6 +72,7 @@ export async function harness(globalBody = "global-base") {
     setSelectedBlock: noop,
     setSelectedRunRecord: noop
   };
+  let actions!: ReturnType<typeof useLocalProjectActions>;
   let current!: ReturnType<typeof useDesktopProjectSession> & ReturnType<typeof useGlobalPrompt>;
   function App({ home }: { home: string }) {
     const local = useDesktopProject({
@@ -77,6 +83,15 @@ export async function harness(globalBody = "global-base") {
       autoSelectInitialProject: false
     });
     const session = useDesktopProjectSession({ ...sessionActions, projectState: local });
+    actions = useLocalProjectActions({
+      desktopProject: local,
+      clearRemoteWorkspace: noop,
+      captureViewNavigation: () => () => true,
+      getPendingCanvasWrites: session.getPendingCanvasWrites,
+      invalidateCanvasReload: session.invalidateCanvasReload,
+      openProjectInSession: session.openProject,
+      setError
+    });
     const global = useGlobalPrompt(setError, home);
     current = { ...session, ...global };
     return (
@@ -88,7 +103,7 @@ export async function harness(globalBody = "global-base") {
         refreshAgentDetections={async () => undefined}
         refreshRuntimeTools={async () => undefined}
         runtimeTools={{ tmux: { available: true, command: "tmux" } }}
-        projects={[project]}
+        projects={local.projects.length ? local.projects : [project]}
         selectedProject={local.selectedProject}
         selectedCanvasId={local.selectedCanvasId}
         loadProject={local.loadProject}
@@ -100,6 +115,7 @@ export async function harness(globalBody = "global-base") {
         updateSettingsAndWait={async () => undefined}
         globalPromptMarkdown={global.globalPromptMarkdown}
         updateGlobalPrompt={global.updateGlobalPrompt}
+        awaitingReplacementPrompt={local.awaitingReplacementPrompt}
         projectPromptSaveReady={local.projectPromptSaveReady}
         projectPromptMarkdown={local.projectPromptMarkdown}
         projectPromptPolicy={local.projectPromptPolicy}
@@ -108,7 +124,16 @@ export async function harness(globalBody = "global-base") {
       />
     );
   }
-  const view = render(<App home="home-a" />);
+  const view = render(<App home="home-a" />, {
+    wrapper: ({ children }) =>
+      onCommit ? (
+        <Profiler id="settings" onRender={() => onCommit(current.selectedProject)}>
+          {children}
+        </Profiler>
+      ) : (
+        children
+      )
+  });
   await waitFor(() => expect(current.globalPromptMarkdown).toBe(globalBody));
   await act(async () => {
     await current.loadProject(project);
@@ -136,6 +161,11 @@ export async function harness(globalBody = "global-base") {
           paths: [path],
           triggeredAt: new Date().toISOString()
         });
+    },
+    async openFromCatalog(id: string) {
+      const entry = current.projects.find((item) => item.projectId === id);
+      if (!entry) throw new Error(`Missing project ${id}`);
+      await act(async () => actions.openLocalProject(entry));
     },
     get current() {
       return current;

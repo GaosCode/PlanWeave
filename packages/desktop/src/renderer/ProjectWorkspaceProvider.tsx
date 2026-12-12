@@ -939,6 +939,7 @@ export function ProjectWorkspaceProvider({
   });
   const settingsRouteProps = buildAppSettingsRouteProps({
     graph,
+    awaitingReplacementPrompt: desktopProject.awaitingReplacementPrompt,
     projectPromptSaveReady: desktopProject.projectPromptSaveReady,
     agents: agentDetections,
     agentDetectionError,

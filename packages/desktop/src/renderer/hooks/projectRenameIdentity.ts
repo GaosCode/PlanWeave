@@ -59,6 +59,13 @@ export function matchesProjectRenameIdentity(
   return matchesProjectIdentity(project, expected) && matchesRenameDirectory(project, expected);
 }
 
+export function sameProjectInstance(
+  left: DesktopProjectSummary,
+  right: DesktopProjectSummary
+): boolean {
+  return matchesProjectRenameIdentity(left, right) && matchesRenameDirectory(right, left);
+}
+
 export function findManagedRenameProject(
   catalog: DesktopProjectSummary[],
   original: DesktopProjectSummary,

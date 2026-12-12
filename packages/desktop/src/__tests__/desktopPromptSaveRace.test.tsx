@@ -6,8 +6,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { harness, save, textbox } from "./helpers/settingsPromptHarness";
 import { deferred, project, projectSnapshot } from "./helpers/desktopProjectFixtures";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
+import { testWorkspaceReplacement } from "./helpers/settingsWorkspaceReplacement";
 
 afterEach(cleanupRendererTestEnvironment);
+
+testWorkspaceReplacement();
 
 const bravo = { ...project, projectId: "P-B", rootPath: "/tmp/b", sourceRoot: "/tmp/b" };
 

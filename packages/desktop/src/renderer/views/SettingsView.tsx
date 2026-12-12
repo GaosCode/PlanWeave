@@ -47,6 +47,7 @@ type SettingsViewProps = {
   setActiveView: Dispatch<SetStateAction<AppView>>;
   setError?: (message: string | null) => void;
   settings: DesktopUiSettings;
+  awaitingReplacementPrompt?: boolean;
   projectPromptSaveReady?: boolean;
   projectPromptMarkdown?: string | null;
   projectPromptPolicy?: ProjectPromptPolicy | null;
@@ -70,6 +71,7 @@ export function SettingsView({
   setActiveView,
   setError = () => undefined,
   settings,
+  awaitingReplacementPrompt,
   projectPromptSaveReady,
   projectPromptMarkdown,
   projectPromptPolicy,
@@ -119,7 +121,9 @@ export function SettingsView({
     setError
   );
   const settingsViewportRef = useRef<HTMLDivElement>(null);
-  const projectPromptAvailable = Boolean(selectedProject && updateProjectPrompt);
+  const projectPromptAvailable = Boolean(
+    selectedProject && updateProjectPrompt && !awaitingReplacementPrompt
+  );
   const projectPromptSaveDisabled =
     !projectPromptAvailable ||
     projectPromptMarkdown === undefined ||
@@ -174,7 +178,12 @@ export function SettingsView({
                 language={language}
                 onGlobalPromptDraftChange={globalDraft.edit}
                 onGlobalPromptSave={globalDraft.save}
-                onProjectPromptDraftChange={projectDraft.edit}
+                onProjectPromptDraftChange={(value) => {
+                  if (projectPromptAvailable) projectDraft.edit(value);
+                }}
+                projectPromptLoading={
+                  awaitingReplacementPrompt && projectPromptMarkdown === undefined
+                }
                 onProjectPromptSave={() => {
                   if (!projectPromptSaveDisabled && projectDraft.dirty) void projectDraft.save();
                 }}

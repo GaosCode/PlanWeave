@@ -10,16 +10,21 @@ export function usePromptDraft(
   const selection = useMemo(() => ({ scope }), [scope]);
   const lifecycle = useRef({ selection, mounted: false, generation: 0, write: 0, revision: 0 });
   const [editDraft, setEditDraft] = useState<{
+    selection: typeof selection;
     value: string;
     startedFromPlaceholder: boolean;
   } | null>(null);
-  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [submission, setSubmitted] = useState<{
+    selection: typeof selection;
+    value: string;
+  } | null>(null);
+  const submitted = submission?.selection === selection ? submission.value : null;
   const confirmed = useMemo(
     () => (typeof markdown === "string" ? markdown.replace(/\r\n?/g, "\n") : markdown),
     [markdown]
   );
   const lastConfirmed = useRef(confirmed);
-  const edited = editDraft?.value ?? null;
+  const edited = editDraft?.selection === selection ? editDraft.value : null;
   const draft = edited ?? markdown ?? "";
   const dirty = edited !== null && edited !== confirmed;
   useLayoutEffect(() => {
@@ -42,14 +47,15 @@ export function usePromptDraft(
   }, [edited, confirmed, submitted]);
   const edit = useCallback(
     (value: string) => {
+      if (lifecycle.current.selection !== selection || !lifecycle.current.mounted) return;
       lifecycle.current.revision += 1;
       setEditDraft((previous) => {
         const startedFromPlaceholder = previous?.startedFromPlaceholder ?? confirmed === undefined;
         if (startedFromPlaceholder && value === "") return null;
-        return { value, startedFromPlaceholder };
+        return { selection, value, startedFromPlaceholder };
       });
     },
-    [confirmed]
+    [confirmed, selection]
   );
   const save = useCallback(async () => {
     if (!update || !lifecycle.current.mounted || lifecycle.current.selection !== selection) return;
@@ -61,7 +67,7 @@ export function usePromptDraft(
       lifecycle.current.selection === selection &&
       lifecycle.current.generation === generation &&
       lifecycle.current.write === write;
-    setSubmitted(edited ?? confirmed ?? "");
+    setSubmitted({ selection, value: edited ?? confirmed ?? "" });
     try {
       const accepted = await update(draft);
       if (accepted && current() && lifecycle.current.revision === revision) setEditDraft(null);

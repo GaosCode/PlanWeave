@@ -25,7 +25,7 @@ import type { PendingCanvasWrite } from "./useDesktopProject";
 import {
   captureManagedRenameDirectory,
   findManagedRenameProject,
-  matchesProjectRenameIdentity,
+  sameProjectInstance,
   projectInstanceIdentity
 } from "./projectRenameIdentity";
 import type {
@@ -900,9 +900,7 @@ export function useDesktopProjectLoader({
           if (!isCurrent()) return false;
         }
         const replaced =
-          currentProject &&
-          selectedAtRoot &&
-          !matchesProjectRenameIdentity(currentProject, selectedAtRoot);
+          currentProject && selectedAtRoot && !sameProjectInstance(currentProject, selectedAtRoot);
         if (recovery && !recovery.project && (!currentProject || recovery.accept || replaced)) {
           if (!describesSelection) publishProjectCatalog(nextProjects);
           if (mayAdoptSelection() && recovery.accept?.()) clearInvalidRenameSelection();
