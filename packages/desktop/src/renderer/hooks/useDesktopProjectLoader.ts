@@ -408,7 +408,8 @@ export function useDesktopProjectLoader({
                 preparedSnapshot || deferSnapshot ? undefined : initial.graph.packageFingerprint,
                 fileRevision,
                 () => isCurrent() && request.isCurrent(),
-                (revision) => refreshPrompt(revision, registration)
+                (revision) => refreshPrompt(revision, registration),
+                deferSnapshot ? confirmRenameDirectory : undefined
               );
               if (!deferSnapshot || !latest) break;
               if (!(await confirmRenameDirectory())) return;

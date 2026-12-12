@@ -7,7 +7,8 @@ export async function readWatchedProjectSnapshot(
   observedPackageFingerprint: string | undefined,
   currentRevision: () => number,
   isCurrent: () => boolean,
-  refreshPrompt: (revision: number) => Promise<void>
+  refreshPrompt: (revision: number) => Promise<void>,
+  confirmDirectory?: () => Promise<boolean>
 ) {
   while (isCurrent()) {
     const revision = currentRevision();
@@ -34,6 +35,8 @@ export async function readWatchedProjectSnapshot(
       const latest = await api.getDesktopProjectSnapshot(ref);
       if (isCurrent() && revision === currentRevision()) return { snapshot: latest, revision };
     } catch (caught) {
+      if (!isCurrent() || revision !== currentRevision()) continue;
+      if (confirmDirectory && !(await confirmDirectory())) return;
       if (isCurrent() && revision === currentRevision()) throw caught;
     }
   }
