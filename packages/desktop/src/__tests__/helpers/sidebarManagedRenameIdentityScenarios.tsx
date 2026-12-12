@@ -85,6 +85,19 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     "active read error while B opens then succeeds",
     "active read error while B opens then fails",
     "a native registration pending during replacement",
+    "watch failure after ENOENT",
+    "watch failure on a copy",
+    "watch failure without an owner",
+    "watch failure with ambiguous identity",
+    "watch failure with unchanged identity",
+    "watch failure while B opens then succeeds",
+    "watch failure while B opens then fails",
+    "watch success while B opens then succeeds",
+    "watch failure after B opens",
+    "watch success after B opens",
+    "watch failure after explicitly opening the copy",
+    "watch success after explicitly opening the copy",
+    "initial snapshot failure after a move",
     "a file sync pending during replacement",
     "a rejected sync after ENOENT",
     "a rejected sync after invalid manifest",
@@ -117,8 +130,11 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       order.endsWith("without an owner");
     const navigationPending = order.startsWith("a newer B navigation");
     const bFails = order.endsWith("then fails");
+    const rejectedSnapshot = order === "initial snapshot failure after a move";
     const snapshotPending =
-      navigationPending || order === "a newer catalog while the receipt target snapshot is pending";
+      rejectedSnapshot ||
+      navigationPending ||
+      order === "a newer catalog while the receipt target snapshot is pending";
     const activeReadPending =
       order === "an older active canvas read without a newer catalog" ||
       order.startsWith("active read");
@@ -127,13 +143,17 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     const afterFailedOpen = openCopyDuringRead || order.endsWith("after B failed");
     const unchanged = order.endsWith("on unchanged directory");
     const readError = "ENOENT: missing managed directory";
-    const nativeWatchPending = order === "a native registration pending during replacement";
+    const rejectedWatch = order.startsWith("watch failure");
+    const nativeWatchPending =
+      order === "a native registration pending during replacement" || order.startsWith("watch ");
+    const watchError = "ENOENT: watchPackageFiles could not resolve project";
+    const bAlreadyOpened = order.endsWith("after B opens");
     const rejectedSync = order.startsWith("a rejected sync");
     const syncPending = rejectedSync || order === "a file sync pending during replacement";
-    const missingRoot = order === "a rejected sync after ENOENT";
-    const syncNavigation = order.startsWith("a rejected sync while B opens");
-    const openCopyDuringSync = order === "a rejected sync after explicitly opening the copy";
-    const sameDirectory = order === "a rejected sync with unchanged identity";
+    const missingRoot = order.endsWith("after ENOENT");
+    const syncNavigation = order.includes("while B opens") && !activeNavigation;
+    const openCopyDuringSync = order.endsWith("after explicitly opening the copy");
+    const sameDirectory = order.endsWith("with unchanged identity");
     const syncError = missingRoot
       ? new Error("ENOENT: no such file or directory, realpath")
       : new SyntaxError("Unexpected end of JSON input");
@@ -144,6 +164,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
     let finalRead = false;
     let genuineTitle = "Real before move";
     let targetRegistration: DesktopWatchRegistration | undefined;
+    const liveRegistrations = new Set<string>();
     const listeners = new Set<(event: DesktopPackageFileChangeEvent) => void>();
     const titles = new Map([
       [original.rootPath, "Original A"],
@@ -199,11 +220,18 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         return result;
       }),
       watchPackageFiles: vi.fn(async (registration) => {
-        if (registration.projectRoot === receiptTarget.rootPath) targetRegistration = registration;
-        if (nativeWatchPending && registration.projectRoot === receiptTarget.rootPath) {
-          pendingWatch.resolve(registration);
-          await releaseWatch.promise;
+        if (registration.projectRoot === receiptTarget.rootPath && !targetRegistration) {
+          targetRegistration = registration;
+          if (nativeWatchPending) {
+            pendingWatch.resolve(registration);
+            await releaseWatch.promise;
+            if (rejectedWatch) throw new Error(watchError);
+          }
         }
+        liveRegistrations.add(registration.registrationId);
+      }),
+      unwatchPackageFiles: vi.fn(async ({ registrationId }) => {
+        liveRegistrations.delete(registrationId);
       }),
       refreshPackageFileChanges: vi.fn(async ({ projectRoot }) => {
         if (
@@ -227,6 +255,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         if (snapshotPending && projectRoot === receiptTarget.rootPath) {
           snapshotStarted.resolve();
           await releaseSnapshot.promise;
+          if (rejectedSnapshot) throw new Error("ENOENT: initial snapshot");
         }
         if (projectRoot === receiptTarget.rootPath && targetRegistration) finalRead = true;
         return projectSnapshot({
@@ -314,7 +343,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         await pendingB.promise;
       }
       catalog = catalogWithCopy;
-      if (!navigationPending) await userEvent.click(refresh);
+      if (!navigationPending && !rejectedSnapshot) await userEvent.click(refresh);
       await act(async () => releaseSnapshot.resolve());
       if (navigationPending) {
         expect(api.getDesktopProjectSnapshot).not.toHaveBeenCalledWith(
@@ -392,14 +421,22 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         triggeredAt: "2026-12-11T00:00:00Z"
       };
       expect(isActiveDesktopWatchEvent(event)).toBe(false);
-      if (nativeWatchPending)
+      if (nativeWatchPending) {
+        expect(api.getDesktopProjectSnapshot).toHaveBeenCalledWith(
+          expect.objectContaining({ projectRoot: receiptTarget.rootPath })
+        );
         act(() => {
           for (const listener of listeners) listener(event);
         });
+      }
       expect(output).not.toHaveTextContent('"task":"Replacement copied A"');
       if (syncNavigation) {
         await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
         await pendingB.promise;
+      }
+      if (bAlreadyOpened) {
+        await userEvent.click(screen.getByRole("button", { name: secondProject.name }));
+        await waitFor(() => expect(output).toHaveTextContent('"task":"Current B"'));
       }
       if (openCopyDuringSync) {
         await userEvent.click(refresh);
@@ -408,9 +445,12 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       }
       await act(async () => releaseWatch.resolve());
       if (sameDirectory) {
-        expect(await screen.findByRole("alert")).toHaveTextContent(syncError.message);
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          rejectedWatch ? watchError : syncError.message
+        );
         expect(api.unwatchPackageFiles).toHaveBeenCalledWith(replacedWatch);
         expect(api.watchPackageFiles).toHaveBeenCalledTimes(2);
+        expect(liveRegistrations.size).toBe(0);
         return;
       }
       if (syncNavigation) {
@@ -421,7 +461,6 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
         if (bFails) expect(await screen.findByRole("alert")).toHaveTextContent(bReadError);
         else {
           await waitFor(() => expect(output).toHaveTextContent('"task":"Current B"'));
-          await userEvent.click(refresh);
         }
       }
       if (!openCopyDuringSync)
@@ -444,6 +483,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
           : 0
     );
     const selected =
+      bAlreadyOpened ||
       order === "B already open" ||
       ((navigationPending || syncNavigation || activeNavigation) && !bFails)
         ? secondProject
@@ -458,8 +498,10 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       );
       expect(api.unwatchPackageFiles).toHaveBeenCalledWith(originalWatch);
     });
-    if (replacedWatch) expect(api.unwatchPackageFiles).toHaveBeenCalledWith(replacedWatch);
-    else if (!explicitlyOpensCopy && !openCopyDuringRead)
+    if (replacedWatch) {
+      expect(api.unwatchPackageFiles).toHaveBeenCalledWith(replacedWatch);
+      expect(isActiveDesktopWatchEvent(replacedWatch)).toBe(false);
+    } else if (!explicitlyOpensCopy && !openCopyDuringRead)
       expect(api.watchPackageFiles).not.toHaveBeenCalledWith(
         expect.objectContaining({ projectRoot: copiedTarget.rootPath })
       );
@@ -474,6 +516,7 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       expect(output).not.toHaveTextContent('"selected":');
       expect(output).toHaveTextContent('"graph":null');
       expect(api.watchPackageFiles).toHaveBeenCalledTimes(replacedWatch ? 2 : 1);
+      expect(liveRegistrations.size).toBe(0);
       return;
     }
     await waitFor(() => {
@@ -500,9 +543,10 @@ export function sidebarManagedRenameIdentityScenarios(bridgeState: RenameBridgeS
       expect(screen.getByRole("alert")).toHaveTextContent(bReadError);
     if (replacedWatch) {
       expect(currentWatch.registrationId).not.toBe(replacedWatch.registrationId);
-      expect(isActiveDesktopWatchEvent(replacedWatch)).toBe(false);
     }
     expect(isActiveDesktopWatchEvent(currentWatch)).toBe(true);
+    expect(api.unwatchPackageFiles).not.toHaveBeenCalledWith(currentWatch);
+    expect([...liveRegistrations]).toEqual([currentWatch.registrationId]);
     titles.set(selected.rootPath, "After one external edit");
     act(() => {
       for (const listener of listeners)

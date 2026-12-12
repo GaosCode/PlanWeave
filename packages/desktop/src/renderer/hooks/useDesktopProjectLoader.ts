@@ -22,7 +22,7 @@ import type { DesktopSettingsUpdate } from "../types";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import type { PendingCanvasWrite } from "./useDesktopProject";
 import {
-  confirmManagedRenameDirectory,
+  captureManagedRenameDirectory,
   findManagedRenameProject,
   matchesProjectRenameIdentity,
   projectInstanceIdentity
@@ -317,27 +317,32 @@ export function useDesktopProjectLoader({
           canvasRef,
           () => isCurrent() && request.graph.isCurrent() && revision === fileRevision()
         );
-      const confirmRenameDirectory = () =>
-        confirmManagedRenameDirectory(
-          project,
-          () => api.listProjects(),
-          isCurrent,
-          getPendingProjectOpen,
-          captureProjectNavigation,
-          async (catalog, owner) => {
-            stopPackageWatch();
-            publishProjectCatalog(catalog);
-            if (!owner) return clearInvalidRenameSelection();
-            const next = beginProjectSelection(owner, owner.activeCanvasId, true);
-            await load(owner, owner.activeCanvasId, next, { afterProjectRename: true });
-          }
-        );
+      const confirmRenameDirectory = captureManagedRenameDirectory(
+        project,
+        () => api.listProjects(),
+        isCurrent,
+        getPendingProjectOpen,
+        captureProjectNavigation,
+        captureRenameCatalog,
+        async (owner) => {
+          stopPackageWatch();
+          if (!owner) return clearInvalidRenameSelection();
+          const next = beginProjectSelection(owner, owner.activeCanvasId, true);
+          await load(owner, owner.activeCanvasId, next, { afterProjectRename: true });
+        }
+      );
       const finishPromptRead = beginPromptRead(() => isCurrent() && request.writeScope().prompt);
       try {
         try {
-          const initial = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
-          if (!isCurrent()) return;
+          let initial: DesktopProjectSnapshot;
+          try {
+            initial = preparedSnapshot ?? (await api.getDesktopProjectSnapshot(canvasRef));
+          } catch (caught) {
+            if (verifyRenameDirectory && !(await confirmRenameDirectory())) return;
+            throw caught;
+          }
           if (verifyRenameDirectory && !(await confirmRenameDirectory())) return;
+          if (!isCurrent()) return;
           const deferSnapshot = verifyRenameDirectory && initial.graph && canvasId !== null;
           if (!deferSnapshot && request.isCurrent())
             publishSnapshotDiagnostics = applySnapshot(initial);
@@ -374,6 +379,8 @@ export function useDesktopProjectLoader({
               });
               await api.watchPackageFiles(registration.reference);
               nativeRegistered = true;
+              if (deferSnapshot && packageWatch.current !== registration)
+                await api.unwatchPackageFiles(registration.reference);
               if (deferSnapshot && !(await confirmRenameDirectory())) {
                 if (packageWatch.current === registration) stopPackageWatch();
                 return;
@@ -381,13 +388,14 @@ export function useDesktopProjectLoader({
               registration.registered = !deferSnapshot;
             } catch (caught) {
               if (packageWatch.current === registration) {
-                if (nativeRegistered) stopPackageWatch();
+                if (nativeRegistered || deferSnapshot) stopPackageWatch();
                 else {
                   packageWatch.current = null;
                   registration.stopObserving?.();
                   registration.retire();
                 }
               }
+              if (deferSnapshot && !nativeRegistered && !(await confirmRenameDirectory())) return;
               throw caught;
             }
             let latest: Awaited<ReturnType<typeof readWatchedProjectSnapshot>>;
@@ -460,7 +468,7 @@ export function useDesktopProjectLoader({
       clearInvalidRenameSelection,
       confirmWatchedPrompt,
       getPendingProjectOpen,
-      publishProjectCatalog,
+      captureRenameCatalog,
       refreshDesktopGraphDiagnostics,
       setError,
       setProjectPromptMarkdown,
