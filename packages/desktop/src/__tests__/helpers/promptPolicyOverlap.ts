@@ -163,4 +163,124 @@ export function testPolicyOverlap() {
     expect(h.current.projectPromptPolicy?.includeGlobalPrompt).toBe(route !== "return");
     expect(h.error).toBe(error);
   });
+
+  for (const initial of [true, false]) {
+    it.each([
+      "late success",
+      "late failure",
+      "healthy",
+      "new error",
+      "snapshot",
+      "new write",
+      "navigation",
+      "retry after other error"
+    ] as const)(`reports the current confirmation independently of which policy write started it from ${initial}: %s`, async (route) => {
+      const { h, start, read, disk } = await mount(initial);
+      const first = start(!initial);
+      first.commit();
+      const second = start(!initial);
+      second.commit();
+      const stale = deferred<ProjectPromptPolicy>();
+      const current = deferred<ProjectPromptPolicy>();
+      read.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise);
+      await act(async () => {
+        second.release();
+      });
+      expect(read).toHaveBeenCalledOnce();
+      await act(async () => {
+        first.release();
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      if (route === "new error") act(() => h.setError("foreground failure"));
+      if (route === "snapshot")
+        await act(async () => h.current.refreshProjectDerivedState({ includePrompt: true }));
+      if (route === "navigation") await act(async () => h.current.loadProject(other));
+      if (route === "new write") {
+        const newer = start(initial);
+        newer.commit();
+        await newer.finish();
+      }
+      const unavailable = ["late success", "late failure", "retry after other error"].includes(
+        route
+      );
+      await act(async () => {
+        if (route === "healthy") current.resolve(disk());
+        else current.reject(new Error("latest check failed"));
+        await first.result;
+      });
+      const expected =
+        route === "new error" ? "foreground failure" : unavailable ? "latest check failed" : null;
+      expect(h.error).toBe(expected);
+      await act(async () => {
+        if (route === "late success") stale.resolve(disk());
+        else stale.reject(new Error("superseded read"));
+        await second.result;
+      });
+      expect(h.error).toBe(expected);
+      expect(h.current.projectPromptPolicy?.includeGlobalPrompt).toBe(
+        route === "healthy" ? !initial : initial
+      );
+      if (unavailable) {
+        if (route === "retry after other error") act(() => h.setError("new error"));
+        const retry = start(!initial);
+        retry.commit();
+        await retry.finish();
+        expect(h.current.projectPromptPolicy).toEqual(disk());
+        expect(h.error).toBe(route === "retry after other error" ? "new error" : null);
+      }
+    });
+  }
+
+  it("does not replace a newer real write failure when the older commit's confirmation fails", async () => {
+    const { h, start, read } = await mount(true);
+    const first = start(false);
+    first.commit();
+    const second = start(false);
+    await second.finish("new write failed");
+    read.mockRejectedValueOnce(new Error("read failed"));
+    await first.finish();
+    expect(read).toHaveBeenCalledOnce();
+    expect(h.error).toBe("new write failed");
+  });
+
+  it("replaces the previous read diagnosis when the newest confirmation fails too", async () => {
+    const { h, start, read } = await mount(true);
+    const first = start(false);
+    first.commit();
+    const second = start(false);
+    second.commit();
+    read
+      .mockRejectedValueOnce(new Error("earlier check"))
+      .mockRejectedValueOnce(new Error("current check"));
+    await second.finish();
+    expect(h.error).toBe("earlier check");
+    await first.finish();
+    expect(h.error).toBe("current check");
+  });
+
+  it.each([
+    "none",
+    "before",
+    "during"
+  ])("reports a new session's unavailable policy after a retired write fails, current error %s", async (newer) => {
+    const { h, start, read } = await mount(true);
+    const first = start(false);
+    first.commit();
+    const second = start(false);
+    await act(async () => h.current.loadProject(other));
+    await act(async () => h.current.loadProject(owner));
+    await second.finish("retired failure");
+    expect(h.error).toBeNull();
+    if (newer === "before") act(() => h.setError("current failure"));
+    const check = deferred<ProjectPromptPolicy>();
+    read.mockReturnValueOnce(check.promise);
+    await act(async () => first.release());
+    expect(read).toHaveBeenCalledOnce();
+    if (newer === "during") act(() => h.setError("current failure"));
+    await act(async () => {
+      check.reject(new Error("current read failed"));
+      await first.result;
+    });
+    expect(h.error).toBe(newer === "none" ? "current read failed" : "current failure");
+  });
 }

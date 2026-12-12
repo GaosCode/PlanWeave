@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-type ErrorSource = "foreground" | "background";
+type ErrorSource = "foreground" | "background" | "backgroundIfClear";
 type OnErrorPublished = (replace: (message: string | null) => void) => void;
 export type CaptureDesktopErrorClear = (
   source?: ErrorSource
@@ -25,6 +25,7 @@ export function useDesktopErrorState() {
       const order = source === "foreground" ? ++sequence.current : captured.order;
       return (publish?: () => void, onPublished?: OnErrorPublished) => {
         const previous = current.current;
+        if (source === "backgroundIfClear" && previous.message !== null) return;
         if (publish && source === "foreground" ? previous.order > order : previous !== captured)
           return;
         const outer = publishingOrder.current;

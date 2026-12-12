@@ -18,7 +18,11 @@ function samePolicyOwner(left: DesktopSelection, right: DesktopSelection) {
 }
 
 type PolicyWriteBatch = {
-  latest: { selection: DesktopSelection; writing: boolean };
+  latest: {
+    selection: DesktopSelection;
+    status: "writing" | "stored" | "failed";
+    publish: ReturnType<CaptureDesktopErrorClear> | undefined;
+  };
   active: number;
   needsRead: boolean;
 };
@@ -53,6 +57,7 @@ export function useDesktopPromptWrites({
   setError: (message: string) => void;
 }) {
   const markdownWrite = useRef(0);
+  const policyDiagnostic = useRef<{ selection: DesktopSelection; clear: () => void } | null>(null);
   const policyWrites = useRef(new Set<PolicyWriteBatch>());
   const latestPromptWrite = useRef<{ isCurrent: () => boolean; stored: Promise<boolean> } | null>(
     null
@@ -65,8 +70,11 @@ export function useDesktopPromptWrites({
       const canvas = desktopCanvasReference(selectedProject, selectedCanvasId);
       const request = beginProjectRequest(canvas, "promptPolicy");
       if (!request.isSelectionCurrent()) return;
-      const reportError = captureDesktopErrorPublisher(captureErrorClear, setError, "foreground");
-      const write = { selection: captureProjectSelection().selection, writing: true };
+      const write: PolicyWriteBatch["latest"] = {
+        selection: captureProjectSelection().selection,
+        status: "writing",
+        publish: captureErrorClear?.("foreground")
+      };
       const pending = policyWrites.current;
       const batch = Array.from(pending).find((item) =>
         samePolicyOwner(item.latest.selection, write.selection)
@@ -79,24 +87,31 @@ export function useDesktopPromptWrites({
       batch.active++;
       pending.add(batch);
       try {
-        let committed = false;
         try {
           await bridge.updateProjectPromptPolicy(
             selectedProject.rootPath,
             patch,
             projectInstanceIdentity(selectedProject)
           );
-          committed = true;
+          write.status = "stored";
           batch.needsRead = true;
         } catch (caught) {
           if (batch.latest !== write) return;
-          if (request.isSelectionCurrent()) reportError(message(caught));
+          write.status = "failed";
+          if (request.isSelectionCurrent()) {
+            const publish = () => setError(message(caught));
+            if (write.publish) write.publish(publish);
+            else publish();
+          }
         }
-        write.writing = false;
-        if (!batch.needsRead || batch.latest.writing) return;
+        if (!batch.needsRead || batch.latest.status === "writing") return;
         const { selection } = captureProjectSelection();
         const owner = selection.project;
         if (!owner || !samePolicyOwner(write.selection, selection)) return;
+        const sameSelection = selection === batch.latest.selection;
+        const publishConfirmation = sameSelection
+          ? batch.latest.publish
+          : captureErrorClear?.("backgroundIfClear");
         const confirmation = beginProjectRequest(
           { projectRoot: owner.rootPath, canvasId: selection.canvasId },
           "promptPolicy"
@@ -109,10 +124,20 @@ export function useDesktopPromptWrites({
           if (confirmation.isCurrent()) {
             batch.needsRead = false;
             setProjectPromptPolicy(policy);
+            const diagnostic = policyDiagnostic.current;
+            if (diagnostic && samePolicyOwner(diagnostic.selection, selection)) {
+              diagnostic.clear();
+              policyDiagnostic.current = null;
+            }
           }
         } catch (caught) {
-          if (committed && batch.latest === write && confirmation.isCurrent())
-            reportError(message(caught));
+          if (!confirmation.isCurrent() || (sameSelection && batch.latest.status === "failed"))
+            return;
+          const publish = () => setError(message(caught));
+          if (!publishConfirmation) return publish();
+          publishConfirmation(publish, (replace) => {
+            policyDiagnostic.current = { selection, clear: () => replace(null) };
+          });
         }
       } finally {
         if (--batch.active === 0) pending.delete(batch);
