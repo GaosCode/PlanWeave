@@ -2,6 +2,7 @@
 
 import { act, renderHook } from "@testing-library/react";
 import type { DesktopGraphViewModel } from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { describe, expect, it, vi } from "vitest";
 import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
 import { statusProjection } from "./helpers/collaborationRuntimeAvailabilityFixture";
@@ -17,6 +18,12 @@ import {
 } from "./workspaceAgentEndpointRunTestFixture";
 
 describe("workspace Agent Endpoint routing", () => {
+  const localCanvasRef = {
+    projectRoot: project.rootPath,
+    canvasId: "canvas-main",
+    expectedIdentity: projectInstanceIdentity(project)
+  };
+
   it("dispatches a Workspace run without a prior initialize call", async () => {
     const { result, lifecycle, setError, dispatch } = renderRun({
       runtimeAvailability: { kind: "state_uninitialized" }
@@ -441,21 +448,9 @@ describe("workspace Agent Endpoint routing", () => {
     await act(() => result.current({ kind: "project" }));
 
     expect(preview).toHaveBeenCalledTimes(3);
-    expect(preview).toHaveBeenNthCalledWith(
-      1,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
-      { kind: "project" }
-    );
-    expect(preview).toHaveBeenNthCalledWith(
-      2,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
-      { kind: "project" }
-    );
-    expect(preview).toHaveBeenNthCalledWith(
-      3,
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
-      { kind: "project" }
-    );
+    expect(preview).toHaveBeenNthCalledWith(1, localCanvasRef, { kind: "project" });
+    expect(preview).toHaveBeenNthCalledWith(2, localCanvasRef, { kind: "project" });
+    expect(preview).toHaveBeenNthCalledWith(3, localCanvasRef, { kind: "project" });
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ blockRef: "T-001#B-001" }));
     expect(startLocal).toHaveBeenCalledTimes(1);
@@ -860,10 +855,10 @@ describe("workspace Agent Endpoint routing", () => {
 
     await act(() => result.current({ kind: "block", blockRef: "T-001#B-001" }));
 
-    expect(preview).toHaveBeenCalledWith(
-      { projectRoot: project.rootPath, canvasId: "canvas-main" },
-      { kind: "block", blockRef: "T-001#B-001" }
-    );
+    expect(preview).toHaveBeenCalledWith(localCanvasRef, {
+      kind: "block",
+      blockRef: "T-001#B-001"
+    });
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(setError).not.toHaveBeenCalled();
   });
