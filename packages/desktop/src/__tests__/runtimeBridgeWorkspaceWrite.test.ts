@@ -1,6 +1,7 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createHash } from "node:crypto";
 import {
+  chmod,
   cp,
   mkdir,
   readFile,
@@ -25,12 +26,18 @@ import { withProjectMutationLock } from "../../../runtime/src/fs/withProjectMuta
 
 const checkpoints = vi.hoisted(() => ({
   lock: vi.fn<() => void>(),
+  cleanup: vi.fn<(path: string) => Promise<void>>(),
   staged: vi.fn<(path: string) => Promise<void>>()
 }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    rm: async (...args: Parameters<typeof fs.rm>) => {
+      if (typeof args[0] === "string" && basename(args[0]).startsWith(".planweave-publication-"))
+        await checkpoints.cleanup(args[0]);
+      return fs.rm(...args);
+    },
     rename: async (...args: Parameters<typeof fs.rename>) => {
       try {
         return await fs.rename(...args);
@@ -54,6 +61,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   checkpoints.staged.mockReset();
+  checkpoints.cleanup.mockReset();
   checkpoints.lock.mockReset();
   vi.unstubAllGlobals();
   await restoreRuntimeBridgeEnv();
@@ -715,5 +723,98 @@ describe.each(["managed", "external"] as const)("equivalent Home paths for %s", 
     await expect(bridge.undoPlanGraphCommand(ref, owner)).rejects.toThrow(/removed, or replaced/);
     expect(switched).toBe(true);
     expect(await disk(root)).toEqual(before);
+  });
+});
+
+describe.each(["managed", "external"] as const)("publication cleanup in %s", (kind) => {
+  it.for([
+    "read-only",
+    "writable",
+    "late-abort",
+    "late-reset",
+    "late-delete"
+  ] as const)("distinguishes refusal from committed cleanup failure for %s", async (scenario, context) => {
+    if (scenario !== "writable" && (process.platform === "win32" || process.getuid?.() === 0))
+      context.skip("Requires POSIX directory permissions enforced for the current user");
+    const { root, project, bridge, runtime, desktopCanvasReference } = await start(kind);
+    const owner = projectInstanceIdentity(project);
+    const ref = desktopCanvasReference(project, "default");
+    const ws = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+    const folder = join(ws.resultsDir, "report");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "saved.txt"), "Existing result");
+    const { log } = await runtime.createSqlitePlanGraphStore({ projectRoot: project.rootPath });
+    const prior = await log.latestUndoable();
+    expect(prior).toBeTruthy();
+    const before = await disk(root);
+    const late = scenario.startsWith("late-");
+    const aborted = scenario === "late-abort";
+    const refused = scenario === "read-only" || aborted;
+    if (aborted)
+      checkpoints.staged.mockImplementation(async (path) => {
+        if (basename(path).startsWith(".package.canvas-instance.json."))
+          await rename(path, join(dirname(root), "interrupted.tmp"));
+      });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let stage = "";
+    if (late)
+      checkpoints.cleanup.mockImplementationOnce(async (path) => {
+        stage = path;
+        const blocked = join(path, "report");
+        await mkdir(blocked);
+        await writeFile(join(blocked, "saved.txt"), "Late result");
+        await chmod(blocked, 0o555);
+      });
+    try {
+      if (scenario === "read-only") await chmod(folder, 0o555);
+      const deleting = scenario === "late-delete";
+      const operation = deleting
+        ? bridge.removeTaskNode(ref, "T-ORIGINAL-TASK")
+        : bridge.removeTaskCanvas(project.rootPath, "default", owner);
+      if (refused) {
+        await expect(operation).rejects.toThrow(aborted ? /ENOENT/ : /EACCES/);
+        expect(await disk(root)).toEqual(before);
+      } else if (deleting) {
+        await expect(operation).resolves.toMatchObject({ ok: true });
+      } else {
+        await expect(operation).resolves.toMatchObject([{ canvasId: "default" }]);
+      }
+      const remnants = (await readdir(dirname(root))).filter((entry) =>
+        entry.startsWith(".planweave-publication-")
+      );
+      if (late) {
+        expect(remnants).toEqual([basename(stage)]);
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `${aborted ? "aborted" : "committed"} at '${root}', but cleanup failed at '${stage}'`
+          ),
+          expect.objectContaining({ code: "EACCES" })
+        );
+      } else expect(remnants).toEqual([]);
+      await runtime.openProject({ projectId: project.projectId });
+      const current = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+      expect(
+        (await runtime.getDesktopProjectSnapshot(ref, owner)).graph.tasks.map((t) => t.title)
+      ).toEqual(refused ? ["Original task"] : []);
+      if (deleting) {
+        expect((await log.latestUndoable())?.id).not.toBe(prior?.id);
+        expect(await bridge.undoPlanGraphCommand(ref, owner)).toMatchObject({ ok: true });
+        expect((await disk(root)).prompt).toBe(before.prompt);
+      } else expect(await log.latestUndoable()).toEqual(prior);
+      if (refused || deleting) {
+        expect(current.packageStorageIdentity).toBe(ws.packageStorageIdentity);
+        expect(await readFile(join(folder, "saved.txt"), "utf8")).toBe("Existing result");
+      } else {
+        expect(current.packageStorageIdentity).not.toBe(ws.packageStorageIdentity);
+        expect(await readdir(current.resultsDir)).toEqual([]);
+        expect(await readdir(current.packageDir)).toEqual(["manifest.json"]);
+        expect(JSON.parse(await readFile(current.manifestFile, "utf8")).nodes).toEqual([]);
+        expect(JSON.parse(await readFile(current.stateFile, "utf8"))).toMatchObject({ tasks: {} });
+      }
+    } finally {
+      error.mockRestore();
+      if (scenario === "read-only") await chmod(folder, 0o755);
+      if (stage) await chmod(join(stage, "report"), 0o755);
+    }
   });
 });

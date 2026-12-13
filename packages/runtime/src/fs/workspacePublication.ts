@@ -11,7 +11,7 @@ import {
   symlinkSync,
   unlinkSync
 } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { jsonFileText, writeJsonFile, writeTextFileAtomically } from "../json.js";
 import { sameFileIdentity } from "../projectInstance.js";
@@ -32,6 +32,18 @@ type WorkspaceChanges = WorkspaceWriters & {
   replaceDirectory(path: string, prepare?: (directory: string) => Promise<void>): Promise<void>;
   moveDirectory(source: string, target: string): void;
 };
+
+async function assertDirectoryRemovable(path: string): Promise<void> {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
+  const pending = [path];
+  for (const directory of pending) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    if (entries.length) await access(directory, constants.W_OK | constants.X_OK);
+    for (const entry of entries) {
+      if (entry.isDirectory()) pending.push(join(directory, entry.name));
+    }
+  }
+}
 
 export async function publishWorkspaceFiles<T>(
   prepare: (writers: WorkspaceWriters) => Promise<T>,
@@ -55,9 +67,11 @@ export async function publishWorkspaceChanges<T>(
     if (!sameFileIdentity(lstatSync(staging, { throwIfNoEntry: false }), stagingIdentity))
       throw new Error(`Workspace staging directory changed at '${staging}'.`);
   };
+  const replacedDirectories: string[] = [];
   const steps: (() => void)[] = [];
   const rollback: (() => void)[] = [];
   let retain = false;
+  let committed = false;
   const check = () => {
     assertWorkspaceWriteAuthority();
     checkStaging();
@@ -128,6 +142,8 @@ export async function publishWorkspaceChanges<T>(
         });
       },
       async replaceDirectory(path, initialize) {
+        check();
+        replacedDirectories.push(path);
         const next = backup();
         await mkdir(next);
         await initialize?.(next);
@@ -140,6 +156,10 @@ export async function publishWorkspaceChanges<T>(
         steps.push(() => move(source, target));
       }
     });
+    for (const path of replacedDirectories) {
+      check();
+      await assertDirectoryRemovable(path);
+    }
     check();
     await confirmWorkspaceWriteAuthority();
     if (authorize && !(await authorize())) return value;
@@ -148,6 +168,7 @@ export async function publishWorkspaceChanges<T>(
       step();
     }
     check();
+    committed = true;
     return value;
   } catch (error) {
     const failures: unknown[] = [];
@@ -169,8 +190,16 @@ export async function publishWorkspaceChanges<T>(
     throw error;
   } finally {
     if (!retain) {
-      checkStaging();
-      await rm(staging, { recursive: true, force: true });
+      try {
+        checkStaging();
+        await rm(staging, { recursive: true, force: true });
+      } catch (error) {
+        const outcome = committed ? "committed" : "aborted";
+        console.error(
+          `Workspace changes ${outcome} at '${root}', but cleanup failed at '${staging}'.`,
+          error
+        );
+      }
     }
   }
 }
