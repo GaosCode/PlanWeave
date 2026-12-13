@@ -10,6 +10,7 @@ import { resolvePlanweaveHome } from "../paths.js";
 import {
   assertCurrentProjectWorkspace,
   captureProjectWorkspaceAdmissionIdentity,
+  registeredProjectPaths,
   resolveProjectWorkspaceInHome,
   type ProjectWorkspaceAdmissionIdentity
 } from "../project.js";
@@ -50,14 +51,14 @@ export function selectTaskCanvas(
     const projectWorkspace = await resolveProjectWorkspaceInHome(root, home);
     if (
       expected &&
-      !sameProjectInstance(expected, {
-        projectId: projectWorkspace.id,
-        kind: projectWorkspace.kind,
-        createdAt: admittedIdentity.projectCreatedAt,
-        workspaceRoot: projectWorkspace.workspaceRoot,
-        rootPath: projectRoot,
-        ...projectDirectoryFields(projectWorkspace.kind, admittedIdentity.rootIdentity)
-      })
+      (expected.rootPath !== projectRoot ||
+        !sameProjectInstance(expected, {
+          projectId: projectWorkspace.id,
+          kind: projectWorkspace.kind,
+          createdAt: admittedIdentity.projectCreatedAt,
+          ...registeredProjectPaths(projectWorkspace),
+          ...projectDirectoryFields(projectWorkspace.kind, admittedIdentity.rootIdentity)
+        }))
     )
       throw new Error("The project workspace changed. Refresh projects and try again.");
     const apply = () => selectTaskCanvasForWorkspace(projectWorkspace, canvasId, admittedIdentity);

@@ -30,6 +30,13 @@ import type {
   ProjectWorkspace
 } from "./types.js";
 
+export function registeredProjectPaths(
+  project: Pick<ProjectWorkspace, "id" | "kind" | "planweaveHome" | "rootPath">
+) {
+  const workspaceRoot = join(project.planweaveHome, "projects", project.id);
+  return { workspaceRoot, rootPath: project.kind === "managed" ? workspaceRoot : project.rootPath };
+}
+
 export function projectWorkspacePaths(input: {
   id: string;
   projectCreatedAt: string | null;
@@ -301,8 +308,7 @@ export async function resolveCurrentProjectWorkspace(
       !sameProjectInstance(expected, {
         projectId: current.id,
         createdAt: project.createdAt,
-        rootPath: current.rootPath,
-        workspaceRoot: current.workspaceRoot,
+        ...registeredProjectPaths(current),
         kind: current.kind,
         ...projectDirectoryFields(
           current.kind,

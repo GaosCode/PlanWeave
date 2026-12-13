@@ -1,6 +1,16 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  stat,
+  symlink,
+  writeFile
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -625,5 +635,85 @@ describe.each(["managed", "external"] as const)("destructive publication in %s",
       const current = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
       expect((await runtime.getGraphViewModel(current)).tasks[0]?.title).toBe(before.title);
     });
+  });
+});
+
+describe.each(["managed", "external"] as const)("equivalent Home paths for %s", (kind) => {
+  async function openAlias() {
+    const base = await realpath(getRuntimeBridgeMocks().electronMock.userDataDir);
+    const physical = join(base, "planweave-home");
+    const alias = physical.replace(/^\/private\/var\/folders\//, "/var/folders/");
+    await mkdir(physical);
+    if (alias === physical) {
+      process.env.PLANWEAVE_HOME = join(base, "home-alias");
+      await symlink(physical, process.env.PLANWEAVE_HOME, "junction");
+    } else process.env.PLANWEAVE_HOME = alias;
+    const started = await start(kind);
+    const { project, edit, runtime, desktopCanvasReference, root } = started;
+    expect(await edit("title")).toMatchObject({ ok: true });
+    const canonical = await realpath(root);
+    expect(canonical).not.toBe(root);
+    const opened = await runtime.openProject({ rootPath: await realpath(project.rootPath) });
+    expect(projectInstanceIdentity(opened)).toEqual(projectInstanceIdentity(project));
+    expect((await stat(opened.workspaceRoot)).ino).toBe((await stat(canonical)).ino);
+    return {
+      ...started,
+      owner: projectInstanceIdentity(opened),
+      ref: desktopCanvasReference(opened, "default")
+    };
+  }
+
+  it("reopens the same registration and advances the existing history cursor in both directions", async () => {
+    const { project, bridge, runtime, root, owner, ref } = await openAlias();
+    const { log } = await runtime.createSqlitePlanGraphStore({ projectRoot: project.rootPath });
+    const prior = await log.latestUndoable();
+    expect(prior).toBeTruthy();
+    expect(await bridge.undoPlanGraphCommand(ref, owner)).toMatchObject({ ok: true });
+    expect((await disk(root)).title).toBe("Original task");
+    expect((await log.latestRedoable())?.id).toBe(prior?.id);
+    expect(await bridge.redoPlanGraphCommand(ref, owner)).toMatchObject({ ok: true });
+    expect((await disk(root)).title).toBe("Stale title edit");
+    expect((await log.latestUndoable())?.id).toBe(prior?.id);
+    expect(await log.latestRedoable()).toBeNull();
+  });
+
+  it("accepts a selection with the same registered identity", async () => {
+    const { bridge, runtime, owner, project } = await openAlias();
+    const other = await runtime.createTaskCanvas(project.rootPath, { name: "Other" });
+    expect(await bridge.selectTaskCanvas(project.rootPath, other.canvasId, owner)).toBe(
+      other.canvasId
+    );
+  });
+
+  it("does not undo into a restored copy with the same registration", async () => {
+    const { bridge, root, original, owner, ref } = await openAlias();
+    const before = await disk(root);
+    await rename(root, original);
+    await cp(original, root, { recursive: true });
+    expect((await stat(root)).ino).not.toBe((await stat(original)).ino);
+    await expect(bridge.undoPlanGraphCommand(ref, owner)).rejects.toThrow(/removed, or replaced/);
+    expect(await disk(root)).toEqual(before);
+    expect(await disk(original)).toEqual(before);
+  });
+
+  it("rejects the old Home generation after leaving and returning during undo", async () => {
+    const { bridge, root, owner, ref, electronMock } = await openAlias();
+    const before = await disk(root);
+    const { DesktopSettingsStore } = await import("../main/desktopSettingsStore");
+    const { captureDesktopInspectorHome } = await import("../main/desktopInspectorHome");
+    const settings = new DesktopSettingsStore(join(electronMock.userDataDir, "settings.json"));
+    const home = captureDesktopInspectorHome();
+    let switched = false;
+    checkpoints.staged.mockImplementation(async (path) => {
+      if (switched || !basename(path).startsWith(".manifest.json.")) return;
+      switched = true;
+      await settings.mergePatch({ planweaveHome: join(electronMock.userDataDir, "second") });
+      captureDesktopInspectorHome();
+      await settings.mergePatch({ planweaveHome: home.home });
+      expect(captureDesktopInspectorHome().generation).toBeGreaterThan(home.generation);
+    });
+    await expect(bridge.undoPlanGraphCommand(ref, owner)).rejects.toThrow(/removed, or replaced/);
+    expect(switched).toBe(true);
+    expect(await disk(root)).toEqual(before);
   });
 });

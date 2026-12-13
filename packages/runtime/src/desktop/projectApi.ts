@@ -29,6 +29,7 @@ import {
   assertCurrentProjectWorkspace,
   normalizeProjectMetadata,
   projectWorkspacePaths,
+  registeredProjectPaths,
   readProject,
   directRegisteredWorkspaceId,
   resolveProjectWorkspace,
@@ -104,22 +105,22 @@ async function projectSummary(
     getActiveTaskCanvasId(workspace),
     listTaskCanvases(workspace)
   ]);
-  const workspaceRoot = join(
-    workspace.planweaveHome,
-    "projects",
-    desktopRegisteredProjectIdSchema.parse(project.id)
-  );
-  await assertProjectRootIdentity(workspaceRoot, directoryIdentity);
   const kind = project.kind === "managed" ? "managed" : "external";
+  const paths = registeredProjectPaths({
+    id: desktopRegisteredProjectIdSchema.parse(project.id),
+    planweaveHome: workspace.planweaveHome,
+    kind,
+    rootPath: project.rootPath
+  });
+  await assertProjectRootIdentity(paths.workspaceRoot, directoryIdentity);
   return {
     projectId: project.id,
     name: project.name,
     createdAt: project.createdAt,
     kind,
-    rootPath: kind === "managed" ? workspaceRoot : project.rootPath,
+    ...paths,
     sourceRoot:
       kind === "managed" ? (project.sourceRoot ?? null) : (project.sourceRoot ?? project.rootPath),
-    workspaceRoot,
     ...projectDirectoryFields(kind, directoryIdentity),
     activeCanvasId,
     taskCanvases
