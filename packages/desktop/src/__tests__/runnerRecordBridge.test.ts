@@ -539,7 +539,10 @@ describe("runner record desktop bridge", () => {
     });
     expect(runtimeMock.cancelDesktopAgentRun).toHaveBeenCalledWith(ref, recordId, sessionIdentity);
     expect(() => list?.({}, { ...identity, desktopRunId: "" })).toThrow();
-    expect(() => cancel?.({}, ref, recordId, { ...sessionIdentity, runSessionId: "" })).toThrow();
+    await expect(
+      cancel?.({}, ref, recordId, { ...sessionIdentity, runSessionId: "" })
+    ).rejects.toThrow("runSessionId");
+    expect(runtimeMock.cancelDesktopAgentRun).toHaveBeenCalledTimes(1);
   });
 
   it("routes canvas-scoped persisted interaction responses and validates the receipt", async () => {
