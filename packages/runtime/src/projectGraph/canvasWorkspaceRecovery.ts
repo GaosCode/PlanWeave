@@ -148,19 +148,24 @@ export async function commitCanvasWorkspaceWrite(
   );
 }
 
+export async function canvasQuarantineDestination(
+  projectWorkspace: ProjectWorkspace,
+  options: { canvasId: string; workspace: ProjectWorkspace }
+): Promise<string | null> {
+  assertWorkspaceDescendant(projectWorkspace, options.workspace.workspaceRoot);
+  if (!(await canvasRecoveryPathExists(options.workspace.workspaceRoot))) return null;
+  return uniqueRecoveryDirectory(canvasQuarantineRoot(projectWorkspace), options.canvasId);
+}
+
 export async function quarantineCanvasWorkspace(
   projectWorkspace: ProjectWorkspace,
   options: { canvasId: string; workspace: ProjectWorkspace }
 ): Promise<string | null> {
   return withCanvasStorageReplacement(options.workspace, async () => {
-    assertWorkspaceDescendant(projectWorkspace, options.workspace.workspaceRoot);
-    if (!(await canvasRecoveryPathExists(options.workspace.workspaceRoot))) {
-      return null;
-    }
-    const parent = canvasQuarantineRoot(projectWorkspace);
+    const quarantineRoot = await canvasQuarantineDestination(projectWorkspace, options);
+    if (!quarantineRoot) return null;
     assertWorkspaceWriteAuthority();
-    await mkdir(parent, { recursive: true });
-    const quarantineRoot = await uniqueRecoveryDirectory(parent, options.canvasId);
+    await mkdir(dirname(quarantineRoot), { recursive: true });
     assertWorkspaceWriteAuthority();
     await rename(options.workspace.workspaceRoot, quarantineRoot);
     return quarantineRoot;

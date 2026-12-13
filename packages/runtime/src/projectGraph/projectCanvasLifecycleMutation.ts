@@ -1,6 +1,5 @@
-import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
+import { publishWorkspaceChanges, publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
-import { mkdir, rm } from "node:fs/promises";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
@@ -8,7 +7,10 @@ import {
   withCanvasStorageMutation,
   withCanvasStorageReplacement
 } from "../package/withCanvasStorageMutation.js";
-import { writeNewCanvasStorageIdentity } from "../package/packageStorageIdentity.js";
+import {
+  canvasStorageIdentityFile,
+  newCanvasStorageIdentity
+} from "../package/packageStorageIdentity.js";
 import { initialManifest } from "../initWorkspace.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
 import { assertProjectGraphReplayAcknowledged } from "../plangraph/sqlite/projectGraphHistoryAdmission.js";
@@ -33,6 +35,7 @@ import { projectCanvasWorkspace } from "./projectGraphWorkspace.js";
 import { withProjectGraphMutationOwner } from "./projectGraphMutationOwner.js";
 import { writeManifestTitle } from "./canvasWorkspaceContent.js";
 import {
+  canvasQuarantineDestination,
   quarantineCanvasWorkspace,
   restoreQuarantinedCanvasWorkspace
 } from "./canvasWorkspaceRecovery.js";
@@ -96,21 +99,6 @@ async function restoreQuarantineAfterFailedRemoval(
       }
     );
   }
-}
-
-async function resetCanvasWorkspace(workspace: ProjectWorkspace, title: string): Promise<void> {
-  await withCanvasStorageReplacement(workspace, () =>
-    withCanvasStorageMutation(workspace, async () => {
-      await writeNewCanvasStorageIdentity(workspace);
-      assertWorkspaceWriteAuthority();
-      await rm(workspace.packageDir, { recursive: true, force: true });
-      await writeJsonFile(workspace.manifestFile, initialManifest(title));
-      await writeJsonFile(workspace.stateFile, createEmptyState());
-      assertWorkspaceWriteAuthority();
-      await rm(workspace.resultsDir, { recursive: true, force: true });
-      await mkdir(workspace.resultsDir, { recursive: true });
-    })
-  );
 }
 
 /** Legacy persistence remains a migration source; every lifecycle write uses the same project lane. */
@@ -287,31 +275,66 @@ async function removeLifecycleCanvas(
     workspace.packageDir === snapshot.loaded.workspace.packageDir ||
     snapshot.loaded.manifest.canvases.length === 1
   ) {
-    if (snapshot.loaded.source === "legacy_default_canvas") {
-      await commitLifecycleGraph(snapshot, snapshot.loaded.manifest);
-    }
-    await resetCanvasWorkspace(workspace, canvas.title);
+    await withCanvasStorageReplacement(workspace, () =>
+      withCanvasStorageMutation(workspace, () =>
+        publishWorkspaceChanges(
+          snapshot.loaded.workspace.workspaceRoot,
+          async ({ writeJson, replaceDirectory }) => {
+            if (snapshot.loaded.source === "legacy_default_canvas")
+              await commitLifecycleGraph(snapshot, snapshot.loaded.manifest, writeJson);
+            await replaceDirectory(workspace.packageDir, (directory) =>
+              writeJsonFile(join(directory, "manifest.json"), initialManifest(canvas.title))
+            );
+            await writeJson(workspace.stateFile, createEmptyState());
+            await replaceDirectory(workspace.resultsDir);
+            await writeJson(canvasStorageIdentityFile(workspace), newCanvasStorageIdentity());
+          }
+        )
+      )
+    );
     return;
   }
-  const quarantineRoot = await quarantineCanvasWorkspace(snapshot.loaded.workspace, {
-    canvasId: canvas.id,
-    workspace
-  });
-  try {
-    await commitLifecycleGraph(snapshot, {
-      ...snapshot.loaded.manifest,
-      canvases: snapshot.loaded.manifest.canvases.filter((candidate) => candidate.id !== canvas.id)
-    });
-  } catch (primary) {
-    await restoreQuarantineAfterFailedRemoval(
-      snapshot.loaded.workspace,
-      canvas.id,
-      workspace,
-      quarantineRoot,
-      primary
-    );
-    throw primary;
+  const remaining = {
+    ...snapshot.loaded.manifest,
+    canvases: snapshot.loaded.manifest.canvases.filter((candidate) => candidate.id !== canvas.id)
+  };
+  const source = { canvasId: canvas.id, workspace };
+  if (!assertWorkspaceWriteAuthority()) {
+    const quarantineRoot = await quarantineCanvasWorkspace(snapshot.loaded.workspace, source);
+    try {
+      await commitLifecycleGraph(snapshot, remaining);
+    } catch (primary) {
+      await restoreQuarantineAfterFailedRemoval(
+        snapshot.loaded.workspace,
+        canvas.id,
+        workspace,
+        quarantineRoot,
+        primary
+      );
+      throw primary;
+    }
+    return;
   }
+  const graphTarget = snapshot.registry
+    ? join(snapshot.loaded.workspace.workspaceRoot, "desktop", "canvases.json")
+    : projectGraphPath(snapshot.loaded.workspace);
+  await withPackageFileConsistency(
+    [graphTarget, workspace.packageDir, workspace.stateFile, workspace.resultsDir],
+    () =>
+      withCanvasStorageReplacement(workspace, () =>
+        publishWorkspaceChanges(
+          snapshot.loaded.workspace.workspaceRoot,
+          async ({ writeJson, moveDirectory }) => {
+            const quarantineRoot = await canvasQuarantineDestination(
+              snapshot.loaded.workspace,
+              source
+            );
+            if (quarantineRoot) moveDirectory(workspace.workspaceRoot, quarantineRoot);
+            await commitLifecycleGraph(snapshot, remaining, writeJson);
+          }
+        )
+      )
+  );
 }
 
 export async function removeProjectCanvas(input: {

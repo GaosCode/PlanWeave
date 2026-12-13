@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path";
-import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
+import { existsSync, renameSync } from "node:fs";
+import { publishWorkspaceChanges, publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { runWithWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withImportAdmissions } from "../package/importTransactionAdmission.js";
 import { withImportTransactionMutationAdmission } from "../package/importTransactionLock.js";
@@ -221,4 +222,50 @@ it.each([
   expect(await json.readJsonFile(manifest)).toEqual({ title: accepted ? "after" : "before" });
   expect(await fs.readFile(prompt, "utf8")).toBe(accepted ? "after" : "before");
   await expect(fs.access(state)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains recovery files without compensating into a replacement during publication", async () => {
+  const { home } = await createTestWorkspace();
+  const root = join(home, "original");
+  const replacement = join(home, "replacement");
+  const moved = join(home, "moved");
+  const prompt = join(root, "prompt.md");
+  await fs.mkdir(root);
+  await fs.mkdir(replacement);
+  await fs.writeFile(prompt, "original");
+  await fs.writeFile(join(replacement, "prompt.md"), "replacement");
+  const owner = await publicationOwner(root);
+  let swapped = false;
+  owner.checkSession = () => {
+    if (!swapped && !existsSync(prompt)) {
+      renameSync(root, moved);
+      renameSync(replacement, root);
+      swapped = true;
+    }
+    return true;
+  };
+  const publication = runWithWorkspaceWriteAuthority(owner, () =>
+    publishWorkspaceChanges(root, async (changes) => {
+      changes.removeFile(prompt);
+      await changes.writeJson(join(root, "manifest.json"), { nodes: [] });
+    })
+  );
+  const [outcome] = await Promise.allSettled([publication]);
+  expect(swapped).toBe(true);
+  expect(outcome).toMatchObject({
+    status: "rejected",
+    reason: { errors: [{ kind: "conflict" }, { kind: "conflict" }] }
+  });
+  expect(await fs.readdir(root)).toEqual(["prompt.md"]);
+  expect(await fs.readFile(prompt, "utf8")).toBe("replacement");
+  const staging = (await fs.readdir(home)).filter((path) =>
+    path.startsWith(".planweave-publication-")
+  );
+  expect(staging).toHaveLength(1);
+  const retained = join(home, staging[0]!);
+  await expect(publication).rejects.toThrow(retained);
+  const files = await fs.readdir(retained);
+  expect(
+    await Promise.all(files.map((path) => fs.readFile(join(retained, path), "utf8")))
+  ).toContain("original");
 });

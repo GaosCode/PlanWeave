@@ -1,7 +1,7 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, realpath, rename, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { cp, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getRuntimeBridgeMocks,
@@ -68,7 +68,7 @@ async function disk(root: string) {
   };
 }
 
-async function start(kind: "managed" | "external") {
+async function start(kind: "managed" | "external", twoBlocks = false) {
   const { electronMock } = getRuntimeBridgeMocks();
   const base = electronMock.userDataDir;
   const source = join(base, "source");
@@ -90,7 +90,7 @@ async function start(kind: "managed" | "external") {
       title: "Original task",
       promptMarkdown: "Existing instructions",
       acceptance: ["Saved"],
-      blockTypes: ["implementation"]
+      blockTypes: twoBlocks ? ["implementation", "implementation"] : ["implementation"]
     })
   ).toMatchObject({ ok: true });
   const graph = await runtime.getGraphViewModel(ws);
@@ -502,3 +502,128 @@ it.each([
     dom.window.close();
   }
 }, 20000);
+
+describe.each(["managed", "external"] as const)("destructive publication in %s", (kind) => {
+  describe.each(["home", "replacement", "io", "success"] as const)("%s", (event) => {
+    it.each([
+      "remove",
+      "undo",
+      "redo",
+      "block",
+      "reset",
+      "quarantine"
+    ] as const)("publishes all or none for %s", async (action) => {
+      const base = await realpath(getRuntimeBridgeMocks().electronMock.userDataDir);
+      const home = join(base, "planweave-home");
+      process.env.PLANWEAVE_HOME = home;
+      const { root, original, project, bridge, runtime, desktopCanvasReference, replace } =
+        await start(kind, action === "block");
+      const ref = desktopCanvasReference(project, "default");
+      const owner = projectInstanceIdentity(project);
+      const undo = () => bridge.undoPlanGraphCommand(ref, owner);
+      if (action === "undo") expect(await undo()).toMatchObject({ ok: true });
+      if (action === "redo") {
+        expect(await bridge.removeTaskNode(ref, "T-ORIGINAL-TASK")).toMatchObject({ ok: true });
+        expect(await undo()).toMatchObject({ ok: true });
+      }
+      const other =
+        action === "quarantine"
+          ? await runtime.createTaskCanvas(project.rootPath, { name: "Other" })
+          : null;
+      const active = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+      const savedResult = join(active.resultsDir, "saved.txt");
+      await mkdir(active.resultsDir, { recursive: true });
+      await writeFile(savedResult, "prior result");
+      const before = await disk(root);
+      const backup = await disk(join(base, "backup"));
+      const { DesktopSettingsStore } = await import("../main/desktopSettingsStore");
+      const settings = new DesktopSettingsStore(join(base, "settings.json"));
+      const target = other
+        ? ".project-graph.json."
+        : event === "io" && action === "reset"
+          ? ".package.canvas-instance.json."
+          : ".manifest.json.";
+      let staged = false;
+      checkpoints.staged.mockImplementation(async (path) => {
+        if (staged || !basename(path).startsWith(target)) return;
+        staged = true;
+        expect((await stat(path)).size).toBeGreaterThan(0);
+        if (event === "home") await settings.mergePatch({ planweaveHome: join(home, "another") });
+        if (event === "replacement") await replace();
+        if (event === "io") await rename(path, join(base, "interrupted.tmp"));
+      });
+      const perform = async () => {
+        if (action === "undo") return undo();
+        if (action === "redo") return bridge.redoPlanGraphCommand(ref, owner);
+        if (action === "block") return bridge.removeBlock(ref, "T-ORIGINAL-TASK#B-001");
+        if (action === "remove") return bridge.removeTaskNode(ref, "T-ORIGINAL-TASK");
+        return bridge.removeTaskCanvas(project.rootPath, other?.canvasId ?? "default", owner);
+      };
+      const [result] = await Promise.allSettled([perform()]);
+      expect(
+        staged,
+        result.status === "rejected" ? String(result.reason) : JSON.stringify(result)
+      ).toBe(true);
+      expect(
+        (await readdir(dirname(root))).filter((entry) =>
+          entry.startsWith(".planweave-publication-")
+        )
+      ).toEqual([]);
+      if (event === "success") {
+        expect(result).toMatchObject({ status: "fulfilled" });
+        const current = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+        const tasks = (await runtime.getGraphViewModel(current)).tasks;
+        expect(tasks).toHaveLength(other || action === "block" ? 1 : 0);
+        if (action === "block")
+          expect(tasks[0]?.blocks.map((block) => block.blockId)).toEqual(["B-002"]);
+        if (action === "reset") {
+          expect(current.packageStorageIdentity).not.toBe(active.packageStorageIdentity);
+          expect(await readdir(current.resultsDir)).toEqual([]);
+        } else {
+          expect(current.packageStorageIdentity).toBe(active.packageStorageIdentity);
+          expect(await readFile(savedResult, "utf8")).toBe("prior result");
+        }
+        expect(
+          (await runtime.listTaskCanvases(project.rootPath)).map((item) => item.canvasId)
+        ).toEqual(["default"]);
+        if (action === "remove" || action === "block") {
+          expect(await undo()).toMatchObject({ ok: true });
+          expect((await disk(root)).prompt).toEqual(before.prompt);
+          expect(await bridge.redoPlanGraphCommand(ref, owner)).toMatchObject({ ok: true });
+          expect((await runtime.getGraphViewModel(current)).tasks).toHaveLength(
+            action === "block" ? 1 : 0
+          );
+        }
+        return;
+      }
+      if (event === "replacement") expect(await disk(root)).toEqual(backup);
+      const restored = event === "replacement" ? original : root;
+      const paths = await readdir(restored, { recursive: true });
+      expect.soft(paths.filter((path) => path.endsWith(".tmp"))).toEqual([]);
+      expect.soft(Object.keys(before.hashes).filter((path) => !paths.includes(path))).toEqual([]);
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: {
+          message: expect.stringMatching(event === "io" ? /ENOENT/ : /moved, removed, or replaced/)
+        }
+      });
+      if (event === "replacement") {
+        await rename(root, root + "-backup");
+        await rename(original, root);
+      } else if (event === "home") await settings.mergePatch({ planweaveHome: home });
+      const after = await disk(root);
+      for (const path of Object.keys(after.hashes)) {
+        if (event === "replacement" && path.includes("/.planweave.lock/")) {
+          expect(path).toMatch(
+            /^canvases\/default\/\.planweave\.lock\/lease-v2-[^/]+\/holder\.json$/
+          );
+          expect(JSON.parse(await readFile(join(root, path), "utf8")).pid).toBe(process.pid);
+          delete after.hashes[path];
+        }
+      }
+      expect(after).toEqual(before);
+      const current = await runtime.resolveTaskCanvasWorkspace(project.rootPath, "default");
+      expect((await runtime.getGraphViewModel(current)).tasks[0]?.title).toBe(before.title);
+    });
+  });
+});

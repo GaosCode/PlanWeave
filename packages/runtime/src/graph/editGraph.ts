@@ -1,5 +1,7 @@
 import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
-import { publishWorkspaceFiles } from "../fs/workspacePublication.js";
+import { publishWorkspaceChanges } from "../fs/workspacePublication.js";
+import { lstatSync } from "node:fs";
+import { promptEntryPath } from "./promptIdentity.js";
 import { preparePromptLinkRestores } from "./promptLinkRestorePlan.js";
 import { validatePromptLinkRestore } from "./promptLink.js";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
@@ -356,19 +358,26 @@ export async function commitStagedPlanPackageGraphMutation(options: {
             ? writeJson(workspace.manifestFile, target)
             : writeText(workspace.manifestFile, restore);
         const authorize = () => options.beforeWrite?.(target, current.noncanonicalManifestText);
-        if (
-          assertWorkspaceWriteAuthority() &&
-          sideEffects.every((effect) => effect.kind === "writePrompt")
-        ) {
+        if (assertWorkspaceWriteAuthority()) {
           let rejected: ValidationIssue | undefined;
-          await publishWorkspaceFiles(
+          await publishWorkspaceChanges(
+            dirname(workspace.projectFile),
             async (writers) => {
               const resolveTarget = createPackagePathTargetResolver(
                 workspace.packageDir,
                 await realpath(workspace.packageDir)
               );
-              for (const effect of sideEffects)
-                await writers.writeText(await resolveTarget(effect.packagePath), effect.markdown);
+              const effects = await preparePromptLinkRestores(workspace.packageDir, sideEffects);
+              for (const effect of effects) {
+                if (effect.kind === "writePrompt") {
+                  await writers.writeText(await resolveTarget(effect.packagePath), effect.markdown);
+                } else {
+                  const entry = await promptEntryPath(workspace.packageDir, effect.packagePath);
+                  if (effect.kind === "removePrompt") writers.removeFile(entry);
+                  else if (!lstatSync(entry, { throwIfNoEntry: false }))
+                    writers.restoreLink(entry, effect.linkTarget);
+                }
+              }
               await writeManifest(writers);
             },
             async () => {
