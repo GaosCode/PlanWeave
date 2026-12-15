@@ -902,6 +902,7 @@ export function ProjectWorkspaceProvider({
   });
   const fileSyncController = useFileSyncController({
     captureErrorClear,
+    layout,
     onFileSyncComplete: taskWorkspace.refreshLocalPrompts,
     planweaveHome: settings.planweaveHome,
     projectDiagnostics: visibleProjectDiagnostics,

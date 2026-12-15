@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type {
+  DesktopBridgeApi,
   DesktopGraphViewModel,
   DesktopLayout,
   DesktopProjectExecutionPlan,
@@ -38,7 +39,14 @@ export type CurrentDesktopCanvasRef = {
   projectRoot: string | null;
 };
 
-export type DesktopSelectionReceipt = { isCurrent: () => boolean };
+export type DesktopSelectionReceipt = {
+  isCurrent: () => boolean;
+  layoutPublication?: (
+    saved: DesktopLayout | null,
+    latest: () => boolean,
+    reportError: (message: string | null) => void
+  ) => Promise<void>;
+};
 
 type SnapshotWriteScope = {
   graph: boolean;
@@ -116,6 +124,8 @@ export function useDesktopProjectSnapshot({
   });
 
   const snapshotDiagnostics = useRef<ValidationIssue[]>([]);
+  const layoutRead = useRef(0);
+  const layoutCommit = useRef<{ through: number; recheck: () => Promise<void> } | null>(null);
 
   const lifecycle = useRef({
     mounted: true,
@@ -171,6 +181,7 @@ export function useDesktopProjectSnapshot({
       const current = currentCanvasRef.current;
       const selection = nextDesktopSelection(current.selection, home, project, canvasId, renew);
       if (selection === current.selection) return;
+      layoutCommit.current = null;
       if (!preserveNavigation) invalidateProjectNavigation();
       currentCanvasRef.current = {
         selection,
@@ -199,15 +210,53 @@ export function useDesktopProjectSnapshot({
     (category?: "projects"): DesktopSelectionReceipt & { selection: DesktopSelection } => {
       const selection = currentCanvasRef.current.selection;
       const sequence = category ? ++lifecycle.current[category] : null;
+      const initialRead = layoutRead.current;
+      const isCurrent = () =>
+        lifecycle.current.mounted &&
+        currentCanvasRef.current.selection === selection &&
+        (!category || lifecycle.current[category] === sequence);
       return {
         selection,
-        isCurrent: () =>
-          lifecycle.current.mounted &&
-          currentCanvasRef.current.selection === selection &&
-          (!category || lifecycle.current[category] === sequence)
+        isCurrent,
+        async layoutPublication(saved, latest, reportError) {
+          if (!isCurrent()) return;
+          const { project, canvasId } = selection;
+          const recheck = async (settling = false) => {
+            if (!bridge || !project || !isCurrent()) return;
+            const read = ++layoutRead.current;
+            const request = lifecycle.current.layout;
+            const current = () =>
+              latest() &&
+              isCurrent() &&
+              request === lifecycle.current.layout &&
+              layoutCommit.current?.recheck === recheck &&
+              read === layoutRead.current;
+            try {
+              const snapshot = await bridge.getDesktopProjectSnapshot(
+                { projectRoot: project.rootPath, canvasId },
+                project
+              );
+              if (!current()) return;
+              if (!snapshot.layout)
+                throw Error(
+                  snapshot.errors.join("\n") || "The current canvas snapshot has no layout."
+                );
+              setLayout(snapshot.layout.layoutBase ?? snapshot.layout);
+              if (settling && saved) reportError(null);
+            } catch (caught) {
+              if (current()) reportError(caught instanceof Error ? caught.message : String(caught));
+            }
+          };
+          layoutCommit.current = { through: lifecycle.current.graph, recheck };
+          if (!latest()) return;
+          if (saved && initialRead === layoutRead.current) {
+            setLayout(saved);
+            reportError(null);
+          } else await recheck(true);
+        }
       };
     },
-    []
+    [setLayout]
   );
   const beginSelectionIntent = useCallback(
     (project: ProjectIdentity, canvasId: string | null, preserveNavigation = false) => {
@@ -392,7 +441,7 @@ export function useDesktopProjectSnapshot({
 
   const applyDesktopProjectSnapshot = useCallback(
     (
-      snapshot: DesktopProjectSnapshot,
+      snapshot: Awaited<ReturnType<DesktopBridgeApi["getDesktopProjectSnapshot"]>>,
       graphReadSequence: number,
       getScope: () => SnapshotWriteScope
     ) => {
@@ -403,8 +452,14 @@ export function useDesktopProjectSnapshot({
       if (scope.graph) {
         applyDesktopGraph(snapshot.graph, graphReadSequence);
       }
+      const commit = layoutCommit.current;
+      const staleLayout = commit && graphReadSequence <= commit.through;
       if (scope.layout) {
-        setLayout(snapshot.layout);
+        if (staleLayout) void commit.recheck();
+        else {
+          layoutRead.current++;
+          setLayout(snapshot.layout?.layoutBase ?? snapshot.layout);
+        }
       }
       if (scope.derived) {
         setTodoGroups(snapshot.todoGroups);
@@ -414,6 +469,7 @@ export function useDesktopProjectSnapshot({
       }
       return () => {
         const currentScope = getScope();
+        if (staleLayout) currentScope.layout = false;
         if (!Object.values(currentScope).some(Boolean)) return [];
         if (snapshot.errors.length !== snapshot.diagnostics.length) {
           throw new Error("Desktop snapshot errors and diagnostics must have matching entries.");

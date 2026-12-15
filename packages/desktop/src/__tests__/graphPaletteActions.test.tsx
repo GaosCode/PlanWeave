@@ -192,12 +192,10 @@ describe("useGraphPaletteActions layout snapshots", () => {
     const expectedSnapshot = {
       version: "desktop-layout/v1",
       projectId: graph.projectId,
-      nodes: [
-        { nodeId: "T-ALPHA", x: 120, y: 96 },
-        { nodeId: "T-BETA", x: 600, y: 112 }
-      ],
+      nodes: [{ nodeId: "T-BETA", x: 600, y: 112 }],
       updatedAt: layout.updatedAt
     };
+    const base = { ...layout, nodes: [{ nodeId: "T-ALPHA", x: 119, y: 95 }] };
     const refreshProjectDerivedState = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() =>
       useGraphPaletteActions({
@@ -205,7 +203,7 @@ describe("useGraphPaletteActions layout snapshots", () => {
         flowInstance: null,
         getLayoutNodes: () => committedNodes,
         graph: { ...graph, graphVersion: "pgv-before" },
-        layout,
+        layout: base,
         loadProject: vi.fn().mockResolvedValue(undefined),
         nodes: renderedNodes,
         refreshProjectDerivedState,
@@ -252,7 +250,8 @@ describe("useGraphPaletteActions layout snapshots", () => {
       "T-ALPHA",
       "T-BETA",
       "pgv-before",
-      expectedSnapshot
+      expectedSnapshot,
+      { base }
     );
     expect(removeDependencyEdge).toHaveBeenCalledWith(
       {
@@ -263,7 +262,8 @@ describe("useGraphPaletteActions layout snapshots", () => {
       "T-ALPHA",
       "T-BETA",
       "pgv-before",
-      expectedSnapshot
+      expectedSnapshot,
+      { base }
     );
     expect(reconnectDependencyEdge).toHaveBeenCalledWith(
       {
@@ -276,7 +276,8 @@ describe("useGraphPaletteActions layout snapshots", () => {
       "T-BETA",
       "T-ALPHA",
       "pgv-before",
-      expectedSnapshot
+      expectedSnapshot,
+      { base }
     );
     expect(refreshProjectDerivedState).toHaveBeenCalledTimes(3);
   });

@@ -6,6 +6,7 @@ import type {
   DesktopBlockDetail,
   DesktopGraphViewModel,
   DesktopLayout,
+  DesktopLayoutIntent,
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -75,24 +76,16 @@ function nextClientBlockId(
   return `${prefix}-${String(index).padStart(3, "0")}`;
 }
 
-function currentLayoutSnapshot(
-  graph: DesktopGraphViewModel | null,
+function dependencyLayoutWrite(
   layout: DesktopLayout | null,
   nodes: AppFlowNode[]
-): DesktopLayout | undefined {
-  if (!graph || nodes.length === 0) {
-    return undefined;
-  }
-  return {
-    version: "desktop-layout/v1",
-    projectId: layout?.projectId ?? graph.projectId,
-    nodes: nodes.map((node) => ({
-      nodeId: node.id,
-      x: node.position.x,
-      y: node.position.y
-    })),
-    updatedAt: layout?.updatedAt ?? new Date(0).toISOString()
-  };
+): [DesktopLayout | undefined, DesktopLayoutIntent?] {
+  if (!layout) return [undefined];
+  const positioned = new Set(layout.nodes.map(({ nodeId }) => nodeId));
+  const defaults = nodes
+    .filter(({ id }) => !positioned.has(id))
+    .map(({ id, position }) => ({ nodeId: id, ...position }));
+  return defaults.length > 0 ? [{ ...layout, nodes: defaults }, { base: layout }] : [undefined];
 }
 
 export function useGraphPaletteActions({
@@ -176,13 +169,13 @@ export function useGraphPaletteActions({
           manifestEdge.from,
           manifestEdge.to,
           graph?.graphVersion,
-          currentLayoutSnapshot(graph, layout, getPersistableLayoutNodes())
+          ...dependencyLayoutWrite(layout, getPersistableLayoutNodes())
         );
         if (!result.ok) {
           setError(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
           return;
         }
-        await refreshProjectDerivedState();
+        await refreshProjectDerivedState({ includeLayout: true });
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -221,7 +214,7 @@ export function useGraphPaletteActions({
       const selection = captureProjectSelection();
       const isCurrent = () => scopeGeneration.current === generation && selection.isCurrent();
       const canvas = desktopCanvasReference(selectedProject, selectedCanvasId);
-      const layoutSnapshot = currentLayoutSnapshot(graph, layout, getPersistableLayoutNodes());
+      const layoutWrite = dependencyLayoutWrite(layout, getPersistableLayoutNodes());
       let baseVersion = graph?.graphVersion;
       let completed = 0;
       let retired = false;
@@ -252,7 +245,7 @@ export function useGraphPaletteActions({
               edge.from,
               edge.to,
               baseVersion,
-              layoutSnapshot
+              ...layoutWrite
             );
             if (result.committed) {
               completed += 1;
@@ -275,7 +268,11 @@ export function useGraphPaletteActions({
       } finally {
         if (!retired) {
           try {
-            await refreshProjectDerivedState({ throwOnErrors: true, isOwnerCurrent: isCurrent });
+            await refreshProjectDerivedState({
+              throwOnErrors: true,
+              isOwnerCurrent: isCurrent,
+              includeLayout: !workspaceCanvas?.enabled
+            });
           } catch (caught) {
             errors.push(
               t("dependencyDeleteRefreshFailed").replace(
@@ -343,13 +340,13 @@ export function useGraphPaletteActions({
           newManifestEdge.from,
           newManifestEdge.to,
           graph?.graphVersion,
-          currentLayoutSnapshot(graph, layout, getPersistableLayoutNodes())
+          ...dependencyLayoutWrite(layout, getPersistableLayoutNodes())
         );
         if (!result.ok) {
           setError(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
           return;
         }
-        await refreshProjectDerivedState();
+        await refreshProjectDerivedState({ includeLayout: true });
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
       }

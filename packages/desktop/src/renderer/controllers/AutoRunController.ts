@@ -4,6 +4,7 @@ import type {
   DesktopAutoRunState,
   DesktopBlockDetail,
   DesktopCanvasReference,
+  DesktopLayout,
   DesktopPackageFileChangeEvent,
   DesktopPackageFileSyncResult,
   DesktopProjectSummary,
@@ -185,6 +186,7 @@ export function useAutoRunController({
 
 export function useFileSyncController({
   captureErrorClear,
+  layout,
   onFileSyncComplete,
   planweaveHome,
   projectDiagnostics,
@@ -196,6 +198,7 @@ export function useFileSyncController({
   t
 }: {
   captureErrorClear?: CaptureDesktopErrorClear;
+  layout?: DesktopLayout | null;
   onFileSyncComplete?: PackageFileSyncCompletion;
   planweaveHome?: string;
   projectDiagnostics: ValidationIssue[];
@@ -260,9 +263,17 @@ export function useFileSyncController({
           if (!bridge) {
             throw new Error(t("bridgeUnavailable"));
           }
-          if (!selectedProject || ref.projectRoot !== selectedProject.rootPath)
+          if (
+            !selectedProject ||
+            ref.projectRoot !== selectedProject.rootPath ||
+            ref.canvasId !== selectedCanvasId
+          )
             throw new Error("Project selection changed.");
-          await bridge.applyCanvasLaneLayout(desktopCanvasReference(selectedProject, ref.canvasId));
+          if (!layout) throw new Error("Reload the canvas before changing its layout.");
+          await bridge.applyCanvasLaneLayout(
+            desktopCanvasReference(selectedProject, ref.canvasId),
+            { base: layout, full: true }
+          );
         },
         copyText: async (text: string) => {
           if (!navigator.clipboard?.writeText) {
@@ -280,6 +291,8 @@ export function useFileSyncController({
       }),
     [
       selectedProject,
+      selectedCanvasId,
+      layout,
       fileSyncDiagnostics,
       fileSyncResult,
       lastFileChange,

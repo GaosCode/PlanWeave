@@ -145,15 +145,7 @@ describe("desktop renderer hook interfaces", () => {
       "T-ALPHA",
       "T-BETA",
       "pgv-after",
-      {
-        version: "desktop-layout/v1",
-        projectId: graph.projectId,
-        nodes: [
-          { nodeId: "T-ALPHA", x: 120, y: 80 },
-          { nodeId: "T-BETA", x: 580, y: 80 }
-        ],
-        updatedAt: new Date(0).toISOString()
-      }
+      undefined
     );
     expect(refreshProjectDerivedState).toHaveBeenCalledTimes(1);
   });
