@@ -1,5 +1,6 @@
+import { desktopClipboard } from "../desktopClipboard.js";
 import { handleDesktopCommand } from "../desktopCommandHandler.js";
-import { app, BrowserWindow, clipboard, safeStorage } from "electron";
+import { app, BrowserWindow, safeStorage } from "electron";
 import { isAbsolute, resolve } from "node:path";
 import {
   assertNoSmuggledOperatorSecrets,
@@ -101,7 +102,7 @@ export function setOperatorControlServiceForTests(next: OperatorControlService |
 export function registerOperatorControlHandlers(
   options: OperatorControlHandlerOptions = {}
 ): OperatorControlService {
-  const { readOperatorToken = () => clipboard.readText(), ...serviceOptions } = options;
+  const { readOperatorToken = () => desktopClipboard.readText(), ...serviceOptions } = options;
   service = createDefaultService(serviceOptions);
   const active = service;
   active.startAuthorizationMaintenance();
@@ -153,12 +154,12 @@ export function registerOperatorControlHandlers(
   handleDesktopCommand(
     operatorControlInvokeChannels.copyHostBootstrapHandoff,
     (_event, input: unknown) =>
-      active.copyHostBootstrapHandoff(input, (content) => clipboard.writeText(content))
+      active.copyHostBootstrapHandoff(input, (content) => desktopClipboard.writeText(content))
   );
   handleDesktopCommand(
     operatorControlInvokeChannels.copyMemberSetupCode,
     (_event, input: unknown) =>
-      active.copyMemberSetupCode(input, (content) => clipboard.writeText(content))
+      active.copyMemberSetupCode(input, (content) => desktopClipboard.writeText(content))
   );
   handleDesktopCommand(operatorControlInvokeChannels.revokeHost, (_event, input: unknown) =>
     active.revokeHost(input)

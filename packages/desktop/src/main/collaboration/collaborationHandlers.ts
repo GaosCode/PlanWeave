@@ -1,5 +1,7 @@
+import { requireForegroundDesktop } from "../backgroundTest.js";
+import { desktopClipboard } from "../desktopClipboard.js";
 import { handleDesktopCommand } from "../desktopCommandHandler.js";
-import { app, BrowserWindow, clipboard, dialog, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, safeStorage } from "electron";
 import { registerCollaborationCaptureHandlers } from "./collaborationCapture.js";
 import { resolveSelfHostServerResourceDirectory } from "./selfHostServerResource.js";
 import WebSocket from "ws";
@@ -297,7 +299,7 @@ export function registerCollaborationHandlers(
     }
   };
   const deploymentActions = new DeploymentActions({
-    writeClipboard: (value) => clipboard.writeText(value),
+    writeClipboard: (value) => desktopClipboard.writeText(value),
     archiveWorkerEntry: resolveDeploymentArchiveWorkerEntry(
       app.isPackaged ? process.resourcesPath : undefined
     ),
@@ -306,15 +308,24 @@ export function registerCollaborationHandlers(
       resourcesPath: process.resourcesPath
     }),
     resolveBundleSource: (target) => local.createSelfHostedDeploymentSource(target),
-    showSaveDialog: (options) => dialog.showSaveDialog(options)
+    showSaveDialog: (options) => {
+      requireForegroundDesktop();
+      return dialog.showSaveDialog(options);
+    }
   });
   activeDeploymentActions = deploymentActions;
   const invitationHandoff = new CollaborationInvitationHandoffCoordinator(active, local);
   const serverDataMigration = new ServerDataMigration({
     dataDirectory: () => desktopHomePaths().localCollaborationServerDir,
     localServerState: () => local.status().state,
-    showSaveDialog: (options) => dialog.showSaveDialog(options),
-    showOpenDialog: (options) => dialog.showOpenDialog(options),
+    showSaveDialog: (options) => {
+      requireForegroundDesktop();
+      return dialog.showSaveDialog(options);
+    },
+    showOpenDialog: (options) => {
+      requireForegroundDesktop();
+      return dialog.showOpenDialog(options);
+    },
     snapshotIdentity: () => active.snapshotExportedServerDataIdentity()
   });
 

@@ -1,3 +1,4 @@
+import { requireForegroundDesktop } from "../backgroundTest.js";
 import { app, dialog, ipcMain } from "electron";
 import { writeFile } from "node:fs/promises";
 import { transportCapture, startCaptureLoopProbe } from "./collaborationCaptureRecorder.js";
@@ -24,6 +25,7 @@ export function registerCollaborationCaptureHandlers(): void {
     if (capture.renderer.stopReason === "running" || capture.transport.stopReason === "running") {
       throw new Error("capture_not_finished");
     }
+    requireForegroundDesktop();
     const choice = await dialog.showSaveDialog({
       defaultPath: `planweave-capture-${capture.renderer.captureId}-${process.platform}.json`,
       filters: [{ name: "JSON", extensions: ["json"] }]

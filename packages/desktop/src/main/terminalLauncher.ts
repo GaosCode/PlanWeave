@@ -1,3 +1,4 @@
+import { isBackgroundTest } from "./backgroundTest.js";
 import { execFile, type ExecFileOptions } from "node:child_process";
 import type {
   DesktopRunTerminalUnavailableReason,
@@ -190,7 +191,7 @@ export async function launchRunTerminal(
   if (!launcher) {
     throw new Error(`Unsupported terminal app '${appId}'.`);
   }
-  if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+  if (isBackgroundTest()) {
     return;
   }
   await ensureTmuxSessionExists(intent.sessionName);
@@ -205,7 +206,7 @@ export async function openTerminal(
   if (!launcher) {
     throw new Error(`Unsupported terminal app '${appId}'.`);
   }
-  if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+  if (isBackgroundTest()) {
     return;
   }
   await launcher.open(intent);

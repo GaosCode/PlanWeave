@@ -1,3 +1,4 @@
+import { isBackgroundTest } from "./backgroundTest.js";
 import { BrowserWindow, app, ipcMain, shell } from "electron";
 import electronUpdater, { type AppUpdater } from "electron-updater";
 import type { AppUpdateInfo, AppUpdateProgress, AppUpdateState } from "../shared/appUpdate.js";
@@ -134,7 +135,7 @@ function unsupportedState(): AppUpdateState {
 }
 
 function ensurePackaged(): boolean {
-  return app.isPackaged;
+  return app.isPackaged && !isBackgroundTest();
 }
 
 function metadataFailureState(): AppUpdateState | null {

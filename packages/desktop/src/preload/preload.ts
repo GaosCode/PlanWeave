@@ -109,6 +109,26 @@ import {
 import { createDesktopBridgeInvokeApi } from "./bridgeInvocation.js";
 import { createWorkspaceExecutionPreloadApi } from "./workspaceExecutionPreloadBridge.js";
 
+if (process.argv.includes("--planweave-background-test")) {
+  contextBridge.executeInMainWorld({
+    func: () => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined });
+      window.addEventListener(
+        "click",
+        (event) => {
+          if (event.target instanceof HTMLInputElement && event.target.type === "file") {
+            event.preventDefault();
+          }
+        },
+        true
+      );
+      for (const event of ["copy", "cut", "paste"]) {
+        window.addEventListener(event, (e) => e.preventDefault(), true);
+      }
+    }
+  });
+}
+
 const invokeApi = createDesktopBridgeInvokeApi((channel, ...args) =>
   desktopCommandChannels.has(channel)
     ? invokeDesktopCommand(channel, ...args)

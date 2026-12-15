@@ -29,6 +29,7 @@ import {
   applyPersistedPlanweaveHomeSetting
 } from "../main/desktopSettingsStore";
 import { registerBackgroundHomeIOTests } from "./helpers/backgroundHomeIO";
+import { guardBackgroundDownloads } from "../main/backgroundDownloads";
 
 const desktopRoot = resolve(import.meta.dirname, "../..");
 
@@ -437,6 +438,51 @@ describe("background session isolation", () => {
     expect(await readdir(foreign)).toEqual(["config"]);
     expect((await readdir(profile)).sort()).toEqual([...prior, "replaceable-saved"].sort());
     expect(await readFile(sentinel, "utf8")).toBe("outside");
+  });
+  it("guards each session once and cancels unsafe download targets without opening dialogs", async () => {
+    const first = { on: vi.fn() };
+    const second = { on: vi.fn() };
+    for (const session of [first, first, second, first]) guardBackgroundDownloads(session);
+    for (const session of [first, second]) {
+      expect(session.on).toHaveBeenCalledTimes(1);
+      expect(session.on).toHaveBeenCalledWith("will-download", expect.any(Function));
+    }
+    const handle = first.on.mock.calls[0][1];
+    const event = { preventDefault: vi.fn() };
+    const paths = new Set<string>();
+    for (const name of ["sample.txt", "sample.txt", "../../escape", ""]) {
+      let path = "";
+      handle(event, {
+        getFilename: () => name,
+        setSavePath: (value: string) => {
+          path = value;
+        },
+        getSavePath: () => path
+      });
+      expect(path.startsWith(join(profile, "downloads") + sep)).toBe(true);
+      expect(path).toMatch(/[\da-f-]{36}\.bin$/);
+      paths.add(path);
+    }
+    expect(paths.size).toBe(4);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      handle(event, {
+        setSavePath: () => {
+          throw new Error("failed");
+        }
+      });
+      handle(event, { setSavePath: vi.fn(), getSavePath: () => "" });
+      await rename(join(profile, "downloads"), join(profile, "old"));
+      await symlink(foreign, join(profile, "downloads"), "junction");
+      const setSavePath = vi.fn();
+      handle(event, { setSavePath });
+      expect(setSavePath).not.toHaveBeenCalled();
+      expect(event.preventDefault).toHaveBeenCalledTimes(3);
+      expect(error).toHaveBeenCalledTimes(3);
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 

@@ -1,4 +1,5 @@
-import { clipboard, type BrowserWindow } from "electron";
+import { desktopClipboard } from "../../desktopClipboard.js";
+import type { BrowserWindow } from "electron";
 
 export async function runManagementServerSwitchSmoke(
   window: BrowserWindow
@@ -10,8 +11,8 @@ export async function runManagementServerSwitchSmoke(
   if (!firstOrigin || !secondOrigin || !token || !projectId) {
     throw new Error("Server switch smoke fixture configuration is incomplete.");
   }
-  const priorClipboardText = clipboard.readText();
-  clipboard.writeText(token);
+  const priorClipboardText = desktopClipboard.readText();
+  desktopClipboard.writeText(token);
   try {
     return (await window.webContents.executeJavaScript(`
       (async () => {
@@ -167,6 +168,6 @@ export async function runManagementServerSwitchSmoke(
       })()
     `)) as Record<string, unknown>;
   } finally {
-    clipboard.writeText(priorClipboardText);
+    desktopClipboard.writeText(priorClipboardText);
   }
 }

@@ -1,4 +1,5 @@
-import { clipboard, type BrowserWindow } from "electron";
+import { desktopClipboard } from "../../desktopClipboard.js";
+import type { BrowserWindow } from "electron";
 
 export async function runManagementAuthorizationSmoke(
   window: BrowserWindow
@@ -8,8 +9,8 @@ export async function runManagementAuthorizationSmoke(
   if (!serverBaseUrl || !operatorToken) {
     throw new Error("Management smoke fixture configuration is incomplete.");
   }
-  const priorClipboardText = clipboard.readText();
-  clipboard.writeText(operatorToken);
+  const priorClipboardText = desktopClipboard.readText();
+  desktopClipboard.writeText(operatorToken);
   try {
     return (await window.webContents.executeJavaScript(`
       (async () => {
@@ -205,6 +206,6 @@ export async function runManagementAuthorizationSmoke(
       })()
     `)) as Record<string, unknown>;
   } finally {
-    clipboard.writeText(priorClipboardText);
+    desktopClipboard.writeText(priorClipboardText);
   }
 }

@@ -386,3 +386,22 @@ describe("desktop settings handlers", () => {
     await expect(store.read()).resolves.toMatchObject({ appearance: "light" });
   });
 });
+
+it("keeps ordinary Home selection and native download handling independent of test sessions", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { resolvePlanweaveHome, readGlobalPrompt } = await import("@planweave-ai/runtime");
+  const { guardBackgroundDownloads } = await import("../main/backgroundDownloads");
+  const root = await mkdtemp(join(tmpdir(), "planweave-normal-"));
+  tempRoots.push(root);
+  const file = join(root, "settings.json");
+  const foreign = join(root, "ordinary-home");
+  await mkdir(join(foreign, "config"), { recursive: true });
+  await writeFile(join(foreign, "config/global-prompt.md"), "outside");
+  const ordinary = new DesktopSettingsStore(file);
+  await ordinary.mergePatch({ planweaveHome: foreign });
+  expect(resolvePlanweaveHome()).toBe(foreign);
+  expect(await readGlobalPrompt()).toBe("outside");
+  const normal = { on: vi.fn() };
+  guardBackgroundDownloads(normal);
+  expect(normal.on).not.toHaveBeenCalled();
+});

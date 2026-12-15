@@ -1,4 +1,6 @@
-import { clipboard, type BrowserWindow } from "electron";
+import { pressSmokeKey } from "./smokeKeyboard.js";
+import { desktopClipboard } from "../../desktopClipboard.js";
+import type { BrowserWindow } from "electron";
 
 type Counts = { inventory: number; picker: number; members: number };
 
@@ -47,8 +49,8 @@ export async function runRemoteAgentCatalogSmoke(
     endpointId: string;
     workspaceId: string;
   };
-  const priorClipboardText = clipboard.readText();
-  clipboard.writeText(token);
+  const priorClipboardText = desktopClipboard.readText();
+  desktopClipboard.writeText(token);
   try {
     await window.webContents.executeJavaScript(`
       (async () => {
@@ -70,7 +72,7 @@ export async function runRemoteAgentCatalogSmoke(
       })()
     `);
   } finally {
-    clipboard.writeText(priorClipboardText);
+    desktopClipboard.writeText(priorClipboardText);
   }
   const before = await counts();
   const inventory = (await window.webContents.executeJavaScript(`
@@ -156,12 +158,7 @@ export async function runRemoteAgentCatalogSmoke(
       return { errorVisible: true, locale: "zh-CN", grantControlEnabledDuringError: true };
     })()
   `)) as Record<string, unknown>;
-  window.show();
-  window.focus();
-  window.webContents.focus();
-  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "ENTER" });
-  window.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
-  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "ENTER" });
+  await pressSmokeKey(window, "Enter");
   const firstPageCount = (await window.webContents.executeJavaScript(`
     (async () => {
       const waitFor = async (predicate, label) => {
@@ -191,9 +188,7 @@ export async function runRemoteAgentCatalogSmoke(
       return firstPageCount;
     })()
   `)) as number;
-  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
-  window.webContents.sendInputEvent({ type: "char", keyCode: " " });
-  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
+  await pressSmokeKey(window, "Space");
   const catalog = (await window.webContents.executeJavaScript(`
     (async () => {
       const grantList = document.querySelector('[data-testid="remote-agent-row-${seeded.endpointId}"] [data-testid="remote-agent-grant-workspace"]');
