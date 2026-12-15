@@ -1,4 +1,9 @@
-import { withCurrentRunSessionReadRepair } from "../runSessions/storageMutation.js";
+import { isDeepStrictEqual } from "node:util";
+import { optionalStat } from "../fs/optionalFile.js";
+import {
+  canReadRunSessionSnapshot,
+  withCurrentRunSessionReadRepair
+} from "../runSessions/storageMutation.js";
 import type { ProjectWorkspace } from "../types.js";
 import type { DesktopAutoRunState } from "./types.js";
 import { compareRunDirectoriesNewestFirst, highestRunId } from "./autoRunIdReservations.js";
@@ -9,6 +14,7 @@ import {
   type PersistedAutoRunStateReadDiagnostic
 } from "./runStatePersistence.js";
 import {
+  autoRunsRoot,
   compareAutoRunStatesNewestFirst,
   isRunIdNewerThan,
   readLatestAutoRunStatePointer,
@@ -23,9 +29,18 @@ type LatestPersistedAutoRunStateScanResult = LatestPersistedAutoRunStateResult &
 };
 
 type LatestPersistedAutoRunStatePointerReadResult =
-  | { kind: "result"; result: LatestPersistedAutoRunStateResult }
+  | {
+      kind: "result";
+      result: LatestPersistedAutoRunStateResult;
+      pointer: LatestAutoRunStatePointer;
+    }
   | { kind: "selected_read_failed" }
   | { kind: "selected_filtered_out" };
+
+type LatestReadOptions = {
+  hasActiveLoop?: (runId: string) => boolean;
+  matches?: (state: DesktopAutoRunState) => boolean;
+};
 
 function diagnosticsForSelectedState(
   state: DesktopAutoRunState | null,
@@ -58,10 +73,7 @@ function latestPointerFromResult(
 async function scanPersistedAutoRunStates(
   workspace: ProjectWorkspace,
   runIds: string[],
-  options: {
-    hasActiveLoop?: (runId: string) => boolean;
-    matches?: (state: DesktopAutoRunState) => boolean;
-  }
+  options: LatestReadOptions
 ): Promise<LatestPersistedAutoRunStateScanResult> {
   const diagnosticEntries: LatestAutoRunStateDiagnosticEntry[] = [];
   const states: DesktopAutoRunState[] = [];
@@ -105,11 +117,7 @@ async function rebuildLatestPersistedAutoRunStatePointer(
 async function readLatestPersistedAutoRunStateFromPointer(
   workspace: ProjectWorkspace,
   pointer: LatestAutoRunStatePointer,
-  options: {
-    hasActiveLoop?: (runId: string) => boolean;
-    matches?: (state: DesktopAutoRunState) => boolean;
-  },
-  persistPointer: boolean
+  options: LatestReadOptions
 ): Promise<LatestPersistedAutoRunStatePointerReadResult> {
   const states: DesktopAutoRunState[] = [];
   const diagnosticEntries: LatestAutoRunStateDiagnosticEntry[] = [];
@@ -172,13 +180,11 @@ async function readLatestPersistedAutoRunStateFromPointer(
     state,
     diagnostics: diagnosticsForSelectedState(state, diagnosticEntries),
     diagnosticEntries,
-    runIds: [...new Set([...runIds, ...newRunIds])]
+    runIds
   };
-  if (persistPointer) {
-    await writeLatestAutoRunStatePointer(workspace, latestPointerFromResult(result));
-  }
   return {
     kind: "result",
+    pointer: latestPointerFromResult(result),
     result: {
       state: result.state,
       diagnostics: result.diagnostics
@@ -186,72 +192,72 @@ async function readLatestPersistedAutoRunStateFromPointer(
   };
 }
 
+async function readStableLatestState(
+  workspace: ProjectWorkspace,
+  options: LatestReadOptions
+): Promise<LatestPersistedAutoRunStateResult | null> {
+  if (!(await canReadRunSessionSnapshot(workspace))) return null;
+  const pointer = await readLatestAutoRunStatePointer(workspace);
+  if (!pointer) {
+    if (await optionalStat(autoRunsRoot(workspace))) return null;
+    if (!(await canReadRunSessionSnapshot(workspace))) return null;
+    return { state: null, diagnostics: [] };
+  }
+  const read = await readLatestPersistedAutoRunStateFromPointer(workspace, pointer, options);
+  if (read.kind === "selected_read_failed") return null;
+  if (read.kind === "result" && !options.matches && !isDeepStrictEqual(pointer, read.pointer))
+    return null;
+  const result =
+    read.kind === "result" ? read.result : await readFilteredLatestState(workspace, options);
+  if (!isDeepStrictEqual(pointer, await readLatestAutoRunStatePointer(workspace))) return null;
+  if (!(await canReadRunSessionSnapshot(workspace))) return null;
+  return result;
+}
+
+async function readFilteredLatestState(
+  workspace: ProjectWorkspace,
+  options: LatestReadOptions
+): Promise<LatestPersistedAutoRunStateResult> {
+  const { state, diagnostics } = await scanPersistedAutoRunStates(
+    workspace,
+    await listRunDirectories(workspace),
+    options
+  );
+  return { state, diagnostics };
+}
+
 async function readAndRepairLatestPersistedAutoRunState(
   workspace: ProjectWorkspace,
-  options: {
-    hasActiveLoop?: (runId: string) => boolean;
-    matches?: (state: DesktopAutoRunState) => boolean;
-  } = {}
+  options: LatestReadOptions
 ): Promise<LatestPersistedAutoRunStateResult> {
-  const hasMatchFilter = typeof options.matches === "function";
-  let pointer = await readLatestAutoRunStatePointer(workspace);
-  if (!pointer && hasMatchFilter) {
-    await rebuildLatestPersistedAutoRunStatePointer(workspace, {
-      hasActiveLoop: options.hasActiveLoop
-    });
-    pointer = await readLatestAutoRunStatePointer(workspace);
-  }
+  const pointer = await readLatestAutoRunStatePointer(workspace);
   if (pointer) {
-    const result = await readLatestPersistedAutoRunStateFromPointer(
-      workspace,
-      pointer,
-      options,
-      !hasMatchFilter
-    );
+    const result = await readLatestPersistedAutoRunStateFromPointer(workspace, pointer, options);
     if (result.kind === "result") {
+      if (!options.matches && !isDeepStrictEqual(pointer, result.pointer)) {
+        await writeLatestAutoRunStatePointer(workspace, result.pointer);
+      }
       return result.result;
     }
-    if (result.kind === "selected_read_failed") {
-      await rebuildLatestPersistedAutoRunStatePointer(workspace, {
-        hasActiveLoop: options.hasActiveLoop
-      });
-      const repairedPointer = await readLatestAutoRunStatePointer(workspace);
-      if (repairedPointer) {
-        const repairedResult = await readLatestPersistedAutoRunStateFromPointer(
-          workspace,
-          repairedPointer,
-          options,
-          !hasMatchFilter
-        );
-        if (repairedResult.kind === "result") {
-          return repairedResult.result;
-        }
-      }
+    if (result.kind === "selected_filtered_out") {
+      return readFilteredLatestState(workspace, options);
     }
   }
-  if (hasMatchFilter) {
-    const result = await scanPersistedAutoRunStates(
-      workspace,
-      await listRunDirectories(workspace),
-      options
-    );
-    return {
-      state: result.state,
-      diagnostics: result.diagnostics
-    };
-  }
-  return rebuildLatestPersistedAutoRunStatePointer(workspace, {
+  const rebuilt = await rebuildLatestPersistedAutoRunStatePointer(workspace, {
     hasActiveLoop: options.hasActiveLoop
   });
+  if (options.matches && rebuilt.state && !options.matches(rebuilt.state)) {
+    return readFilteredLatestState(workspace, options);
+  }
+  return rebuilt;
 }
 
 export async function readLatestPersistedAutoRunState(
   workspace: ProjectWorkspace,
-  options: {
-    hasActiveLoop?: (runId: string) => boolean;
-    matches?: (state: DesktopAutoRunState) => boolean;
-  } = {}
+  options: LatestReadOptions = {}
 ): Promise<LatestPersistedAutoRunStateResult> {
+  const stable = await readStableLatestState(workspace, options);
+  if (stable) return stable;
   return withCurrentRunSessionReadRepair(
     workspace,
     () => readAndRepairLatestPersistedAutoRunState(workspace, options),

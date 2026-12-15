@@ -1,10 +1,13 @@
 import type { PathLike } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const fsObservations = vi.hoisted(() => ({
+  writes: [] as string[],
   readdirPaths: [] as string[]
 }));
 
@@ -12,6 +15,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      fsObservations.writes.push(String(args[0]));
+      return actual.writeFile(...args);
+    },
     readdir: async (path: import("node:fs").PathLike, ...args: unknown[]) => {
       fsObservations.readdirPaths.push(path.toString());
       return actual.readdir(
@@ -38,6 +45,10 @@ import {
 } from "../desktop/index.js";
 import type { DesktopAutoRunState } from "../desktop/index.js";
 import { readState } from "../state.js";
+import { getDesktopRuntimeRefresh } from "../desktop/runApi.js";
+import { latestAutoRunStatePointerPath } from "../desktop/runStatePointer.js";
+import { ImportTransaction } from "../package/importTransaction.js";
+import { resultsStorageIdentityFile } from "../package/packageStorageIdentity.js";
 import {
   nextPersistedAutoRunId,
   readLatestPersistedAutoRunState,
@@ -61,6 +72,7 @@ const noTmux = { tmuxEnabled: false } as const;
 afterEach(async () => {
   await Promise.all([...startedRunIds].map((runId) => stopAutoRun(runId).catch(() => undefined)));
   startedRunIds.clear();
+  fsObservations.writes = [];
   fsObservations.readdirPaths = [];
   delete process.env.PLANWEAVE_HOME;
 });
@@ -718,6 +730,90 @@ describe("desktop auto run persistence", () => {
       state: expect.objectContaining({ runId: "DESKTOP-RUN-0020" }),
       diagnostics: []
     });
+  });
+
+  it("does not write locks or pointers on empty or unchanged runtime refreshes", async () => {
+    const { root, init } = await createTestWorkspace();
+    const ref = { projectRoot: root, canvasId: "default" };
+    fsObservations.writes = [];
+    for (let i = 0; i < 3; i++) {
+      await expect(getDesktopRuntimeRefresh(ref)).resolves.toMatchObject({
+        latestAutoRun: null,
+        diagnostics: []
+      });
+    }
+    expect(fsObservations.writes).toEqual([]);
+    const state = persistedAutoRunState(init.workspace, { canvasId: "default" });
+    await writeRepositoryPersistedAutoRunState(state);
+    fsObservations.writes = [];
+    await expect(getDesktopRuntimeRefresh(ref)).resolves.toMatchObject({
+      latestAutoRun: { runId: state.runId },
+      diagnostics: []
+    });
+    await expect(readLatestPersistedAutoRunState(init.workspace)).resolves.toMatchObject({
+      state: { runId: state.runId }
+    });
+    await expect(
+      readLatestPersistedAutoRunState(init.workspace, { matches: () => false })
+    ).resolves.toEqual({ state: null, diagnostics: [] });
+    expect(fsObservations.writes).toEqual([]);
+  });
+
+  it("discards an optimistic read when another writer clears the selection", async () => {
+    const {
+      init: { workspace }
+    } = await createTestWorkspace();
+    const state = persistedAutoRunState(workspace);
+    await writeRepositoryPersistedAutoRunState(state);
+    const cleared = {
+      version: 1,
+      selectedRunId: null,
+      selectedUpdatedAt: null,
+      highestRunId: state.runId,
+      diagnostics: []
+    };
+    const pointer = latestAutoRunStatePointerPath(workspace);
+    await expect(
+      readLatestPersistedAutoRunState(workspace, {
+        matches: () => {
+          writeFileSync(pointer, JSON.stringify(cleared));
+          return true;
+        }
+      })
+    ).resolves.toEqual({ state: null, diagnostics: [] });
+    await expect(readJsonFile(pointer)).resolves.toEqual(cleared);
+  });
+
+  it("revalidates results storage before publishing an optimistic pointer read", async () => {
+    const {
+      init: { workspace }
+    } = await createTestWorkspace();
+    await writeRepositoryPersistedAutoRunState(persistedAutoRunState(workspace));
+    await expect(
+      readLatestPersistedAutoRunState(workspace, {
+        matches: () => {
+          writeFileSync(resultsStorageIdentityFile(workspace), JSON.stringify(randomUUID()));
+          return true;
+        }
+      })
+    ).rejects.toThrow("results storage identity changed");
+  });
+
+  it("still defers a refresh while a pending import reserves results", async () => {
+    const {
+      init: { workspace }
+    } = await createTestWorkspace();
+    await writeRepositoryPersistedAutoRunState(persistedAutoRunState(workspace));
+    const transaction = await ImportTransaction.create({ workspaceRoot: workspace.workspaceRoot });
+    try {
+      await transaction.removePath(workspace.resultsDir);
+      await expect(readLatestPersistedAutoRunState(workspace)).resolves.toMatchObject({
+        state: null,
+        diagnostics: [{ code: "auto_run_pointer_repair_deferred" }]
+      });
+    } finally {
+      await transaction.rollback();
+    }
   });
 
   it("writes a latest summary pointer when persisting Auto Run state", async () => {

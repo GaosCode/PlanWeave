@@ -1,9 +1,31 @@
-import { PendingImportTransactionConflictError } from "../package/importTransaction.js";
-import { withCurrentProjectWorkspace } from "../project.js";
+import { dirname } from "node:path";
+import { optionalStat } from "../fs/optionalFile.js";
+import { canvasDirFromStateFile, canvasLockPath } from "../fs/withCanvasLock.js";
+import {
+  hasImportTransactionJournals,
+  PendingImportTransactionConflictError
+} from "../package/importTransaction.js";
+import { assertCurrentProjectWorkspace, withCurrentProjectWorkspace } from "../project.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { assertResultsStorageIdentity } from "../package/packageStorageIdentity.js";
 import { withCanvasStorageMutation } from "../package/withCanvasStorageMutation.js";
 import type { ProjectWorkspace } from "../types.js";
+
+export async function canReadRunSessionSnapshot(workspace: ProjectWorkspace): Promise<boolean> {
+  if (await optionalStat(canvasLockPath(canvasDirFromStateFile(workspace.stateFile)))) return false;
+  if (
+    await hasImportTransactionJournals(dirname(workspace.projectFile), [
+      workspace.packageDir,
+      workspace.stateFile,
+      workspace.resultsDir
+    ])
+  )
+    return false;
+  await assertCurrentProjectWorkspace(workspace);
+  await assertCurrentCanvasWorkspace(workspace);
+  await assertResultsStorageIdentity(workspace);
+  return true;
+}
 
 /** Admit a captured session owner before any result or state mutation. */
 export function withCurrentRunSessionStorage<T>(

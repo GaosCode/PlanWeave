@@ -12,6 +12,10 @@ export function canvasDirFromStateFile(stateFile: string): string {
   return dirname(stateFile);
 }
 
+export function canvasLockPath(lockDir: string): string {
+  return join(lockDir, LOCK_DIR_NAME);
+}
+
 export type WithCanvasLockOptions = {
   /**
    * Optional non-empty operation name written to the lock holder and timeout diagnostics.
@@ -36,7 +40,7 @@ export async function withCanvasLock<T>(
 
   return withAdvisoryDirectoryLock(
     {
-      lockPath: join(lockDir, LOCK_DIR_NAME),
+      lockPath: canvasLockPath(lockDir),
       operation,
       relocation
     },

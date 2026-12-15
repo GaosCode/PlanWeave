@@ -3,7 +3,7 @@ import { withPackageFileConsistency } from "./packageFileConsistency.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { isNodeFileNotFoundError, optionalStat } from "../fs/optionalFile.js";
+import { isNodeFileNotFoundError, optionalReaddir, optionalStat } from "../fs/optionalFile.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
 import { importTransactionIdentityDigest } from "./importTransactionContent.js";
 import { initializeImportTransaction } from "./importTransactionInitialization.js";
@@ -330,6 +330,28 @@ export async function readImportTransactionRecoveryTargets(options: {
 
 export class PendingImportTransactionConflictError extends Error {}
 
+function journalRoot(workspaceRoot: string): string {
+  return join(workspaceRoot, "desktop", "recovery", "package-import");
+}
+
+export async function hasImportTransactionJournals(
+  workspaceRoot: string,
+  targets: readonly string[]
+): Promise<boolean> {
+  const roots = importTransactionScanRoots([workspaceRoot], targets);
+  const journals = await Promise.all(
+    roots.map(async (root) => {
+      const path = journalRoot(root);
+      const stat = await optionalStat(path);
+      if (!stat) return false;
+      if (!stat.isDirectory()) return true;
+      const entries = await optionalReaddir(path, { withFileTypes: true });
+      return entries?.some((entry) => entry.isDirectory()) ?? false;
+    })
+  );
+  return journals.some(Boolean);
+}
+
 async function assertNoPendingImportTransactionMutation(options: {
   workspaceRoot: string;
   target: string;
@@ -340,7 +362,7 @@ async function assertNoPendingImportTransactionMutation(options: {
   const workspaceRoots = importTransactionScanRoots([options.workspaceRoot], [options.target]);
   return withImportTransactionReadAdmission([options.workspaceRoot], [options.target], async () => {
     for (const workspaceRoot of workspaceRoots) {
-      const root = join(workspaceRoot, "desktop", "recovery", "package-import");
+      const root = journalRoot(workspaceRoot);
       if ((await optionalStat(root)) === null) continue;
       for (const entry of await readdir(root, { withFileTypes: true })) {
         if (
@@ -423,7 +445,7 @@ export async function assertNoImportTransactionRelocation(
   workspaceRoots: readonly string[]
 ): Promise<void> {
   for (const workspaceRoot of new Set(workspaceRoots.map((root) => resolve(root)))) {
-    const root = join(workspaceRoot, "desktop", "recovery", "package-import");
+    const root = journalRoot(workspaceRoot);
     if ((await optionalStat(root)) === null) continue;
     for (const entry of await readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
