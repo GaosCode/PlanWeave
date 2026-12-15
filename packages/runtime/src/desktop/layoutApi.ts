@@ -1,3 +1,4 @@
+import type { DesktopLayoutIntent } from "./types/desktopLayoutSchema.js";
 import { compileTaskGraph } from "../graph/compileTaskGraph.js";
 import { loadPackage, resolvePackageWorkspace } from "../package/loadPackage.js";
 import type { PackageWorkspaceRef } from "../types.js";
@@ -26,23 +27,29 @@ function graphCommandError(result: Awaited<ReturnType<typeof executePlanGraphCom
 
 export async function saveDesktopLayout(
   projectRoot: PackageWorkspaceRef,
-  layout: DesktopLayout
+  layout: DesktopLayout,
+  layoutIntent?: DesktopLayoutIntent
 ): Promise<DesktopLayout> {
   const result = await executePlanGraphCommand({
     projectRoot,
+    layoutIntent,
     command: { type: "updateLayout", layoutScope: "desktop", layout },
     dependencies: { layoutStore: desktopLayoutCommandStore }
   });
   if (!result.ok) {
     throw graphCommandError(result);
   }
-  return getDesktopLayoutDirect(projectRoot);
+  return result.publishedLayout ?? getDesktopLayoutDirect(projectRoot);
 }
 
-export async function resetDesktopLayout(projectRoot: PackageWorkspaceRef): Promise<DesktopLayout> {
+export async function resetDesktopLayout(
+  projectRoot: PackageWorkspaceRef,
+  intent?: DesktopLayoutIntent
+): Promise<DesktopLayout> {
   const workspace = await resolvePackageWorkspace(projectRoot);
   const result = await executePlanGraphCommand({
     projectRoot,
+    layoutIntent: intent && { base: intent.base, full: true },
     command: {
       type: "updateLayout",
       layoutScope: "desktop",
@@ -53,6 +60,7 @@ export async function resetDesktopLayout(projectRoot: PackageWorkspaceRef): Prom
   if (!result.ok) {
     throw graphCommandError(result);
   }
+  if (result.publishedLayout) return result.publishedLayout;
   const layout = await getDesktopLayoutDirect(projectRoot);
   if (layout.nodes.length === 0) {
     return resetDesktopLayoutDirect(projectRoot);
@@ -97,7 +105,8 @@ function taskDepth(
 
 export async function applyCanvasLaneLayout(
   projectRoot: PackageWorkspaceRef,
-  options: ApplyCanvasLaneLayoutOptions = {}
+  options: ApplyCanvasLaneLayoutOptions = {},
+  intent?: DesktopLayoutIntent
 ): Promise<DesktopLayout> {
   const { workspace, manifest } = await loadPackage(projectRoot);
   const graph = compileTaskGraph(manifest);
@@ -123,10 +132,14 @@ export async function applyCanvasLaneLayout(
     };
   });
 
-  return saveDesktopLayout(projectRoot, {
-    version: "desktop-layout/v1",
-    projectId: workspace.id,
-    nodes,
-    updatedAt: new Date().toISOString()
-  });
+  return saveDesktopLayout(
+    projectRoot,
+    {
+      version: "desktop-layout/v1",
+      projectId: workspace.id,
+      nodes,
+      updatedAt: new Date().toISOString()
+    },
+    intent && { base: intent.base, full: true }
+  );
 }

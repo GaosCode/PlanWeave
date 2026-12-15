@@ -470,6 +470,7 @@
         "runnerRecordMonitor.test.tsx",
         "runtimeBridgeGraphHandlers.test.ts",
         "runtimeBridgeWorkspaceWrite.test.ts",
+        "runtimeBridgeLayoutHistory.test.ts",
         "runtimeBridgeImportHandlers.test.ts",
         "runtimeBridgeTaskWorkspaceHandlers.test.ts",
         "runtimeBridgeTerminalHandlers.test.ts",

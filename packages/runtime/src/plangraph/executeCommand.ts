@@ -1,8 +1,11 @@
+import type { DesktopLayoutIntent } from "../desktop/types/desktopLayoutSchema.js";
+import { prepareLayoutCommand } from "./layoutPublication.js";
 import type { ProjectIdentity } from "../projectInstance.js";
 import { canvasFieldEdit, canvasEditTargetPrompts } from "./canvasPromptEdit.js";
 import { withLegacyLayoutWork } from "./sqlite/legacyLayoutSearch.js";
 import { legacyCommittedFieldSource } from "./legacyFieldManifestVersion.js";
 import { packageFilePath } from "./packageRepository.js";
+import type { CanvasCursor } from "./sqlite/canvasPublication.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
@@ -48,7 +51,6 @@ import {
   prepareReviewPipelineInverse,
   prepareReviewPipelineMutation
 } from "./reviewPipelinePromptWrites.js";
-import { stableJson } from "./hash.js";
 import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 import {
   appliedProjectGraphCommand,
@@ -83,6 +85,7 @@ export type ExecutePlanGraphCommandOptions = {
   projectRoot: PackageWorkspaceRef;
   command: PlanGraphCommand;
   baseTaskTitle?: string;
+  layoutIntent?: DesktopLayoutIntent;
   indexPath?: string;
   recordOperation?: boolean;
   dependencies?: Partial<PlanGraphCommandDependencies>;
@@ -334,37 +337,43 @@ async function existingHistoryStoreForWrite(
 
 async function executeLayoutCommand(
   options: ExecutePlanGraphCommandOptions,
-  dependencies: ResolvedPlanGraphCommandDependencies
+  dependencies: ResolvedPlanGraphCommandDependencies,
+  cursor?: CanvasCursor
 ): Promise<PlanGraphCommandResult> {
-  const command = options.command;
-  if (command.type !== "updateLayout") {
+  const request = options.command;
+  if (request.type !== "updateLayout") {
     throw new Error("executeLayoutCommand requires an updateLayout command.");
   }
   const recordOperation = options.recordOperation ?? true;
   const loaded = await dependencies.repository.load(options.projectRoot);
-  let previousLayout: unknown;
-  try {
-    previousLayout = await dependencies.layoutStore.read(options.projectRoot, command.layoutScope);
-  } catch (caught) {
-    return fail({
-      command,
+
+  const failure = (code: string, error: unknown) =>
+    fail({
+      command: request,
       diagnostics: [
         diagnostic(
-          "layout_read_failed",
-          caught instanceof Error ? caught.message : String(caught),
-          command.layoutScope
+          code,
+          error instanceof Error ? error.message : String(error),
+          request.layoutScope
         )
       ],
       graphVersion: loaded.graph.graphVersion,
       packageFingerprint: loaded.graph.packageFingerprint
     });
+  let prepared: Awaited<ReturnType<typeof prepareLayoutCommand>>;
+  try {
+    prepared = await prepareLayoutCommand(
+      loaded,
+      request,
+      options,
+      dependencies.layoutStore,
+      cursor
+    );
+  } catch (caught) {
+    return failure("layout_read_failed", caught);
   }
-  const inverse: PlanGraphCommand = {
-    type: "updateLayout",
-    layoutScope: command.layoutScope,
-    layout: previousLayout
-  };
-  if (stableJson(previousLayout) === stableJson(command.layout)) {
+  const { command, publication, inverse, unchanged } = prepared;
+  if (unchanged && !publication?.cleanup && !(publication && cursor)) {
     return {
       ok: true,
       workspaceRef: loaded.workspace,
@@ -374,6 +383,7 @@ async function executeLayoutCommand(
       inverse,
       affected: emptyAffectedRefs(),
       changedPaths: [],
+      publishedLayout: publication?.current(),
       diagnostics: []
     };
   }
@@ -392,28 +402,6 @@ async function executeLayoutCommand(
       settled.graphVersion,
       settled.canvas ? "canvas-replay" : "replay"
     );
-  try {
-    await dependencies.layoutStore.write(options.projectRoot, command.layoutScope, command.layout);
-  } catch (caught) {
-    return fail({
-      command,
-      diagnostics: [
-        diagnostic(
-          "layout_write_failed",
-          caught instanceof Error ? caught.message : String(caught),
-          command.layoutScope
-        )
-      ],
-      graphVersion: loaded.graph.graphVersion,
-      packageFingerprint: loaded.graph.packageFingerprint
-    });
-  }
-  const store =
-    existingStore ??
-    (await dependencies.createIndexStore({
-      projectRoot: options.projectRoot,
-      indexPath: options.indexPath
-    }));
   const affected: PlanGraphAffectedRefs = {
     ...emptyAffectedRefs(),
     packageFiles:
@@ -430,6 +418,18 @@ async function executeLayoutCommand(
     changedPaths: affected.packageFiles,
     diagnostics: []
   };
+  try {
+    if (publication) return await publication.commit(result, unchanged);
+    await dependencies.layoutStore.write(options.projectRoot, command.layoutScope, command.layout);
+  } catch (caught) {
+    return failure("layout_write_failed", caught);
+  }
+  const store =
+    existingStore ??
+    (await dependencies.createIndexStore({
+      projectRoot: options.projectRoot,
+      indexPath: options.indexPath
+    }));
   if (recordOperation) {
     result.operationId = await store.log.append({
       workspaceRef: loaded.workspace,
@@ -453,7 +453,8 @@ export async function executePlanGraphCommand(
 
 async function executePlanGraphCommandLocked(
   options: ExecutePlanGraphCommandOptions,
-  historyReplay?: CanvasHistoryReplay | "legacy-replay"
+  historyReplay?: CanvasHistoryReplay | "legacy-replay",
+  replayCursor?: CanvasCursor
 ): Promise<PlanGraphCommandResult> {
   const dependencies = {
     ...defaultPlanGraphCommandDependencies,
@@ -472,7 +473,7 @@ async function executePlanGraphCommandLocked(
   }
   await assertCanvasCommandWorkspace(options.projectRoot);
   if (options.command.type === "updateLayout") {
-    return executeLayoutCommand(options, dependencies);
+    return executeLayoutCommand(options, dependencies, replayCursor);
   }
   const recordOperation = options.recordOperation ?? true;
   const canvasReplay = typeof historyReplay === "object" ? historyReplay : undefined;
@@ -948,7 +949,8 @@ async function applyHistoryCommand(
         recordOperation: false,
         dependencies
       },
-      "legacy-replay"
+      "legacy-replay",
+      commands.length === 1 && !projectReplay.recovery ? projectReplay : undefined
     );
     if (!latest.ok) {
       return latest;
