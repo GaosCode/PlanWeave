@@ -11,9 +11,10 @@ import { withPackageFileConsistency } from "./packageFileConsistency.js";
 export async function withCanvasStorageMutation<T>(
   workspace: ProjectWorkspace,
   action: () => Promise<T>,
-  options?: WithCanvasLockOptions
+  options?: WithCanvasLockOptions & { layoutPath?: string }
 ): Promise<T> {
   const targets = [workspace.packageDir, workspace.stateFile, workspace.resultsDir];
+  if (options?.layoutPath) targets.push(options.layoutPath);
   const reservedTargets = [
     ...targets,
     canvasStorageIdentityFile(workspace),

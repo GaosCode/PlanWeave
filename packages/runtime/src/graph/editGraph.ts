@@ -29,7 +29,10 @@ import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWork
 import { withCanvasStorageMutation } from "../package/withCanvasStorageMutation.js";
 import { loadPackage } from "../package/loadPackage.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
-import { assertNoPendingImportTransactionWrite } from "../package/importTransaction.js";
+import {
+  assertNoPendingImportTransactionWrite,
+  assertNoPendingImportTransactionRemoval
+} from "../package/importTransaction.js";
 import {
   createPackagePathTargetResolver,
   resolvePackagePath
@@ -271,33 +274,40 @@ export async function commitPlanPackageGraphMutation(options: {
   fieldHistory?: { restoreManifestText?: string };
   beforeWrite?: (
     manifest: PlanPackageManifest,
-    sourceText?: string
+    sourceText: string | undefined,
+    effects: PlanPackageGraphMutation["sideEffects"]
   ) => Promise<ValidationIssue | undefined>;
   history?: CanvasOperationHistoryWrite;
 }): Promise<GraphEditResult> {
   const { workspace } = await loadPackage(options.projectRoot);
   return withCurrentProjectWorkspace(workspace, () =>
-    withCanvasStorageMutation(workspace, async () => {
-      await assertCurrentCanvasWorkspace(workspace);
-      if (
-        options.mutation.sideEffects.length > 0 ||
-        stableJson(options.mutation.baseManifest) !== stableJson(options.mutation.nextManifest)
-      ) {
-        await assertCanvasReplayWriteAllowed(workspace, options.history);
-      }
-      return commitStagedPlanPackageGraphMutation({ ...options, projectRoot: workspace });
-    })
+    withCanvasStorageMutation(
+      workspace,
+      async () => {
+        await assertCurrentCanvasWorkspace(workspace);
+        if (
+          options.mutation.sideEffects.length > 0 ||
+          stableJson(options.mutation.baseManifest) !== stableJson(options.mutation.nextManifest)
+        ) {
+          await assertCanvasReplayWriteAllowed(workspace, options.history);
+        }
+        return commitStagedPlanPackageGraphMutation({ ...options, projectRoot: workspace });
+      },
+      { layoutPath: options.history?.layout?.path }
+    )
   );
 }
 
 /** Internal package writer for caller-owned staging; canonical admission belongs to the publisher. */
 export async function commitStagedPlanPackageGraphMutation(options: {
+  history?: CanvasOperationHistoryWrite;
   projectRoot: PackageWorkspaceRef;
   mutation: PlanPackageGraphMutation;
   fieldHistory?: { restoreManifestText?: string };
   beforeWrite?: (
     manifest: PlanPackageManifest,
-    sourceText?: string
+    sourceText: string | undefined,
+    effects: PlanPackageGraphMutation["sideEffects"]
   ) => Promise<ValidationIssue | undefined>;
 }): Promise<GraphEditResult> {
   const prepared = prepareManifestForWrite(options.mutation.nextManifest);
@@ -309,15 +319,22 @@ export async function commitStagedPlanPackageGraphMutation(options: {
     };
   }
   const { workspace } = await loadPackage(options.projectRoot);
-  return withPackageFileConsistency([workspace.packageDir], async () => {
+  const layout = options.history?.layout;
+  const targets = layout ? [workspace.packageDir, layout.path] : [workspace.packageDir];
+  return withPackageFileConsistency(targets, async () => {
     return withImportTransactionReadAdmission(
       [dirname(workspace.projectFile)],
-      [workspace.packageDir],
+      targets,
       async () => {
         await assertNoPendingImportTransactionWrite({
           workspaceRoot: dirname(workspace.projectFile),
           target: workspace.packageDir
         });
+        if (layout)
+          await assertNoPendingImportTransactionWrite({
+            workspaceRoot: dirname(workspace.projectFile),
+            target: layout.path
+          });
         const current = await loadPackage(workspace, {
           captureManifestRepresentation: options.fieldHistory !== undefined
         });
@@ -357,9 +374,11 @@ export async function commitStagedPlanPackageGraphMutation(options: {
           restore === undefined
             ? writeJson(workspace.manifestFile, target)
             : writeText(workspace.manifestFile, restore);
-        const authorize = () => options.beforeWrite?.(target, current.noncanonicalManifestText);
+        const authorize = (effects: PlanPackageGraphMutation["sideEffects"]) =>
+          options.beforeWrite?.(target, current.noncanonicalManifestText, effects);
         if (assertWorkspaceWriteAuthority()) {
           let rejected: ValidationIssue | undefined;
+          const effects = await preparePromptLinkRestores(workspace.packageDir, sideEffects);
           await publishWorkspaceChanges(
             dirname(workspace.projectFile),
             async (writers) => {
@@ -367,7 +386,6 @@ export async function commitStagedPlanPackageGraphMutation(options: {
                 workspace.packageDir,
                 await realpath(workspace.packageDir)
               );
-              const effects = await preparePromptLinkRestores(workspace.packageDir, sideEffects);
               for (const effect of effects) {
                 if (effect.kind === "writePrompt") {
                   await writers.writeText(await resolveTarget(effect.packagePath), effect.markdown);
@@ -378,16 +396,33 @@ export async function commitStagedPlanPackageGraphMutation(options: {
                     writers.restoreLink(entry, effect.linkTarget);
                 }
               }
+              if (layout) {
+                const preparedLayout = await layout.prepare(target);
+                if (preparedLayout)
+                  await writers.writeCheckedJson(
+                    layout.path,
+                    preparedLayout.value,
+                    preparedLayout.reconcile
+                  );
+                else {
+                  await assertNoPendingImportTransactionRemoval({
+                    workspaceRoot: dirname(workspace.projectFile),
+                    target: layout.path
+                  });
+                  writers.removeFile(layout.path);
+                }
+              }
               await writeManifest(writers);
             },
             async () => {
-              rejected = await authorize();
+              rejected = await authorize(effects);
               return rejected === undefined;
-            }
+            },
+            options.history?.transaction
           );
           if (rejected) return result(current.manifest, [], [rejected]);
         } else {
-          const rejected = await authorize();
+          const rejected = await authorize(sideEffects);
           if (rejected) return result(current.manifest, [], [rejected]);
           await applyMutationSideEffectsWithRollback(
             workspace.packageDir,

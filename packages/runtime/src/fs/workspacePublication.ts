@@ -9,6 +9,7 @@ import {
   rmdirSync,
   statSync,
   symlinkSync,
+  writeFileSync,
   unlinkSync
 } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -27,6 +28,7 @@ type WorkspaceWriters = {
 };
 
 type WorkspaceChanges = WorkspaceWriters & {
+  writeCheckedJson(path: string, value: unknown, reconcile: () => unknown): Promise<void>;
   removeFile(path: string): void;
   restoreLink(path: string, target: string): void;
   replaceDirectory(path: string, prepare?: (directory: string) => Promise<void>): Promise<void>;
@@ -57,7 +59,8 @@ export async function publishWorkspaceFiles<T>(
 export async function publishWorkspaceChanges<T>(
   root: string,
   prepare: (changes: WorkspaceChanges) => Promise<T>,
-  authorize?: () => Promise<boolean>
+  authorize?: () => Promise<boolean>,
+  transaction?: (publish: () => void) => void
 ): Promise<T> {
   assertWorkspaceWriteAuthority();
   const original = statSync(root);
@@ -68,6 +71,7 @@ export async function publishWorkspaceChanges<T>(
       throw new Error(`Workspace staging directory changed at '${staging}'.`);
   };
   const replacedDirectories: string[] = [];
+  const checks: (() => void)[] = [];
   const steps: (() => void)[] = [];
   const rollback: (() => void)[] = [];
   let retain = false;
@@ -98,18 +102,28 @@ export async function publishWorkspaceChanges<T>(
       renameSync(target, source);
     });
   };
-  const writeText = async (path: string, text: string) => {
+  const writeText = async (path: string, text: string, reconcile?: () => unknown) => {
     check();
     const previous = lstatSync(path, { throwIfNoEntry: false });
     if (previous && !previous.isFile()) throw new Error("Expected a regular workspace file.");
     if (previous) accessSync(path, constants.W_OK);
-    const temporary = join(staging, `.${basename(path)}.${randomUUID()}.tmp`);
+    let temporary = join(staging, `.${basename(path)}.${randomUUID()}.tmp`);
     await writeFile(temporary, text, {
       encoding: "utf8",
       flag: "wx",
       mode: previous ? previous.mode & 0o777 : 0o600
     });
     check();
+    if (reconcile)
+      checks.push(() => {
+        const revised = reconcile();
+        if (revised === undefined) return;
+        temporary = backup();
+        writeFileSync(temporary, jsonFileText(revised), {
+          flag: "wx",
+          mode: previous ? previous.mode & 0o777 : 0o600
+        });
+      });
     steps.push(() => {
       const saved = lstatSync(path, { throwIfNoEntry: false }) ? backup() : undefined;
       if (saved) {
@@ -126,6 +140,7 @@ export async function publishWorkspaceChanges<T>(
     const value = await prepare({
       writeText,
       writeJson: (path, value) => writeText(path, jsonFileText(value)),
+      writeCheckedJson: (path, value, reconcile) => writeText(path, jsonFileText(value), reconcile),
       removeFile(path) {
         steps.push(() => {
           const entry = lstatSync(path, { throwIfNoEntry: false });
@@ -163,11 +178,17 @@ export async function publishWorkspaceChanges<T>(
     check();
     await confirmWorkspaceWriteAuthority();
     if (authorize && !(await authorize())) return value;
-    for (const step of steps) {
+    const publish = () => {
       check();
-      step();
-    }
-    check();
+      for (const verify of checks) verify();
+      for (const step of steps) {
+        check();
+        step();
+      }
+      check();
+    };
+    if (transaction) transaction(publish);
+    else publish();
     committed = true;
     return value;
   } catch (error) {

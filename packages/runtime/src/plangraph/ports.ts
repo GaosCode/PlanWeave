@@ -46,7 +46,17 @@ export type PlanGraphProjectionVersion = {
   updatedAt: string;
 };
 
-export type CanvasOperationHistoryWrite = { indexPath?: string; changesHistory: boolean };
+export type CanvasOperationHistoryWrite = {
+  indexPath?: string;
+  changesHistory: boolean;
+  transaction?: (publish: () => void) => void;
+  layout?: {
+    path: string;
+    prepare: (
+      manifest: PlanPackageManifest
+    ) => Promise<{ value: unknown; reconcile: () => unknown } | null>;
+  };
+};
 
 export type PlanGraphPackageRepository = {
   load(projectRoot: PackageWorkspaceRef): Promise<LoadedPlanGraphPackage>;
@@ -56,7 +66,8 @@ export type PlanGraphPackageRepository = {
     fieldHistory?: { restoreManifestText?: string };
     beforeWrite?: (
       manifest: PlanPackageManifest,
-      sourceText?: string
+      sourceText: string | undefined,
+      effects: PlanPackageGraphMutation["sideEffects"]
     ) => Promise<PlanGraphCommandDiagnostic | undefined>;
     history?: CanvasOperationHistoryWrite;
   }): Promise<PlanGraphCommandDiagnostic[]>;
