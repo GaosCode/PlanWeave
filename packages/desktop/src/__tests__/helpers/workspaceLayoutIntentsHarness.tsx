@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type * as React from "react";
 import { useEdgesState, useNodesState } from "@xyflow/react";
 import { vi } from "vitest";
+import { useDesktopProjectSnapshot } from "../../renderer/hooks/useDesktopProjectSnapshot";
 import { useGraphFlowModel } from "../../renderer/hooks/useGraphFlowModel";
 import { useGraphPaletteActions } from "../../renderer/hooks/useGraphPaletteActions";
 import { useLerpedNodeDrag } from "../../renderer/hooks/useLerpedNodeDrag";
@@ -18,7 +19,7 @@ import type {
   WorkspaceCanvasProjection,
   WorkspaceCanvasProjectionSignal
 } from "../../shared/workspaceCanvasProjection";
-import { deferred } from "./desktopProjectFixtures";
+import { deferred, layout as initialLayout, project } from "./desktopProjectFixtures";
 import { graph as fixture } from "./graphFixtures";
 
 const graph = {
@@ -53,6 +54,72 @@ const flow: Omit<Parameters<typeof useGraphFlowModel>[0], "source" | "flowState"
   blockActions: { saveSelectedBlockPrompt: noop, saveSelectedBlockTitle: noop }
 };
 export const selection = { canvasId: "canvas-a", authority: "authority-a", connected: true };
+
+export function localLayoutProjectionHarness(initial?: typeof initialLayout) {
+  const dragOwner = {};
+  return renderHook(() => {
+    const [layout, setLayout] = useState<typeof initialLayout | null>(
+      initial ?? {
+        ...initialLayout,
+        nodes: [{ nodeId: "T-001", x: 80, y: 80 }]
+      }
+    );
+    const [nodes, setNodes, onNodesChange] = useNodesState<AppFlowNode>([]);
+    const [, setEdges] = useEdgesState([]);
+    const snapshots = useDesktopProjectSnapshot({
+      planweaveHome: "/home",
+      selectedProject: project,
+      selectedCanvasId: selection.canvasId,
+      setLayout,
+      setExecutionPlan: noop,
+      setGraph: noop,
+      setGraphDiagnostics: noop,
+      setPendingImportRecoveries: noop,
+      setProjectDiagnostics: noop,
+      setProjectPromptMarkdown: noop,
+      setProjectPromptPolicy: noop,
+      setRuntimeDiagnostics: noop,
+      setRuntimeRefreshSnapshot: noop,
+      setStatistics: noop,
+      setTodoGroups: noop
+    });
+    const actions = useGraphPaletteActions({
+      captureProjectSelection: snapshots.captureProjectSelection,
+      canvasLocator: null,
+      onNodesChange,
+      graph,
+      layout,
+      nodes,
+      selectedCanvasId: selection.canvasId,
+      selectedProject: project,
+      flowInstance: null,
+      loadProject: noop,
+      refreshProjectDerivedState: noop,
+      selectedBlock: null,
+      selectedTaskPanelId: null,
+      selectTaskPanel: noop,
+      settings: defaultDesktopSettings,
+      setError: noop,
+      setLayout,
+      workspaceCanvas: null,
+      t
+    });
+    useGraphFlowModel({
+      ...flow,
+      source: {
+        graph,
+        layout,
+        agentEndpoints,
+        selectedAgentEndpointIdForTask: noop,
+        selectedBlock: null,
+        t,
+        runtimeAvailability
+      },
+      flowState: { dragOwner, setNodes, setEdges, setSelectedBlock: noop }
+    });
+    return { actions, node: nodes[0], nodes, layout, setLayout, snapshots };
+  });
+}
 
 export async function workspaceLayoutHarness() {
   const listeners = new Set<(signal: WorkspaceCanvasProjectionSignal) => void>();
@@ -153,6 +220,7 @@ export async function workspaceLayoutHarness() {
         captureProjectSelection: () => ({ isCurrent: () => true }),
         canvasLocator: locator,
         getLayoutNodes: drag.commitDragTargets,
+        onNodesChange: drag.onNodesChange,
         graph,
         layout,
         nodes,
@@ -182,7 +250,12 @@ export async function workspaceLayoutHarness() {
           t,
           runtimeAvailability
         },
-        flowState: { setNodes, setEdges, setSelectedBlock: noop }
+        flowState: {
+          dragOwner: commands.sessionAuthority,
+          setNodes,
+          setEdges,
+          setSelectedBlock: noop
+        }
       });
       return { nodes, commands, actions };
     },

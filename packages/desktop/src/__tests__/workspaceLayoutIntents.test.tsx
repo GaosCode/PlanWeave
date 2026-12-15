@@ -5,6 +5,281 @@ import { describe, expect, it } from "vitest";
 import { selection, workspaceLayoutHarness } from "./helpers/workspaceLayoutIntentsHarness";
 
 describe("Workspace layout intent ownership", () => {
+  it.each([
+    "mouse",
+    "touch"
+  ])("retires an active %s drag on a newer target revision", async (input) => {
+    const h = await workspaceLayoutHarness();
+    const seed = h.drag(3, 510);
+    const saved = await h.finish(0);
+    await seed;
+    const event = { type: `${input}move`, changedTouches: [{ identifier: 0 }] };
+    const node = h.result.current.nodes[0];
+    const moved = { ...node, position: { x: 110, y: 80 } };
+    act(() => {
+      const actions = h.result.current.actions;
+      actions.handleNodeDragStart(event, node, [node]);
+      actions.handleNodesChange([
+        { id: node.id, type: "position", position: moved.position, dragging: true }
+      ]);
+      actions.handleNodeDrag(event);
+    });
+    expect(h.position(1)).toBe(110);
+    const remote = structuredClone(saved);
+    remote.replica.revision++;
+    remote.replica.contentDigest = "d".repeat(64);
+    remote.replica.content.layout.nodes[0].x = 335;
+    h.signal(remote);
+    expect(h.position(1)).toBe(335);
+    act(() => {
+      const actions = h.result.current.actions;
+      actions.handleNodesChange([
+        { id: node.id, type: "position", position: moved.position, dragging: false }
+      ]);
+      void actions.handleNodeDragStop(
+        { ...event, type: input === "mouse" ? "mouseup" : "touchend" },
+        moved,
+        [moved]
+      );
+    });
+    expect(h.pending).toHaveLength(1);
+    expect(h.position(1)).toBe(335);
+    expect(h.result.current.nodes[0].dragging).toBeFalsy();
+    h.unmount();
+  });
+
+  it.each([
+    "single",
+    "group",
+    "reorder"
+  ])("checks the original Workspace press across a peer refresh, %s", async (mode) => {
+    const h = await workspaceLayoutHarness();
+    const seed = h.drag(3, 510);
+    const saved = await h.finish(0);
+    await seed;
+    const ids = mode === "single" ? ["T-001"] : ["T-001", "T-002"];
+    const check = h.result.current.actions.handleNodeDragStart.capturePress(ids);
+    const remote = structuredClone(saved);
+    remote.replica.revision++;
+    remote.replica.contentDigest = "e".repeat(64);
+    if (mode === "reorder") remote.replica.content.layout.nodes.reverse();
+    else remote.replica.content.layout.nodes[1].x = 988;
+    h.signal(remote);
+    expect(check.isCurrent()).toBe(mode !== "group");
+    check.release();
+    const next = h.result.current.actions.handleNodeDragStart.capturePress(ids);
+    h.rerender({ ...selection, canvasId: "canvas-b" });
+    await h.ready();
+    expect(next.isCurrent()).toBe(false);
+    next.release();
+    expect(h.pending).toHaveLength(1);
+    h.unmount();
+  });
+
+  it("retains only current, unchanged drag previews across a projection refresh", async () => {
+    const h = await workspaceLayoutHarness();
+    const seed = h.drag(3, 510);
+    const saved = await h.finish(0);
+    await seed;
+    const touch = { type: "touchmove", changedTouches: [{ identifier: 0 }] };
+    act(() => {
+      const actions = h.result.current.actions;
+      actions.handleNodeDragStart(touch);
+      actions.handleNodesChange(
+        ["T-001", "T-002"].map((id, i) => ({
+          type: "position",
+          id,
+          position: { x: 210, y: 80 + i * 360 },
+          dragging: true
+        }))
+      );
+      actions.handleNodeDrag(touch);
+    });
+    const remote = structuredClone(saved);
+    remote.replica.revision += 1;
+    remote.replica.contentDigest = "e".repeat(64);
+    remote.replica.content.layout.nodes[1].x = 988;
+    h.signal(remote);
+    expect(h.position(1)).toBe(210);
+    expect(h.position(2)).toBe(988);
+    expect(h.result.current.nodes[0].dragging).toBe(true);
+    expect(h.result.current.nodes[1].dragging).toBeFalsy();
+    h.rerender({ ...selection, canvasId: "canvas-b" });
+    await h.ready();
+    expect(h.position(1)).toBe(80);
+    expect(h.result.current.nodes[0].dragging).toBeFalsy();
+    expect(h.pending).toHaveLength(1);
+    h.unmount();
+  });
+
+  it.each([
+    false,
+    true
+  ])("withdraws a multi-touch preview before a late stop across a session switch=%s", async (switched) => {
+    const h = await workspaceLayoutHarness();
+    const seed = h.drag(3, 510);
+    const saved = await h.finish(0);
+    await seed;
+    const event = { type: "touchmove", changedTouches: [{ identifier: 0 }] };
+    const id = "T-001";
+    const position = { x: 215, y: 80 };
+    act(() => {
+      const actions = h.result.current.actions;
+      actions.handleNodeDragStart(event);
+      actions.handleNodesChange([{ id, type: "position", position, dragging: true }]);
+      actions.handleNodeDrag(event);
+    });
+    expect(h.position(1)).toBe(215);
+    const remote = structuredClone(saved);
+    remote.replica.revision++;
+    remote.replica.contentDigest = "d".repeat(64);
+    remote.replica.content.layout.nodes[0].x = 814;
+    h.signal(remote);
+    const second = { identifier: 1 };
+    act(() => {
+      window.dispatchEvent(
+        Object.assign(new Event("touchstart"), {
+          touches: [...event.changedTouches, second],
+          changedTouches: [second]
+        })
+      );
+    });
+    expect(h.position(1)).toBe(814);
+    if (switched) {
+      h.rerender({ ...selection, canvasId: "canvas-b" });
+      await h.ready();
+    }
+    const node = { id, position, data: {} };
+    if (!switched) {
+      act(() => {
+        window.dispatchEvent(new MouseEvent("mousedown"));
+        void h.result.current.actions.handleNodeDragStop({ type: "mouseup" }, node, [node]);
+      });
+      expect(h.pending).toHaveLength(1);
+      expect(h.position(1)).toBe(814);
+    }
+    act(() => {
+      void h.result.current.actions.handleNodeDragStop({ ...event, type: "touchend" }, node, [
+        node
+      ]);
+    });
+    expect(h.pending).toHaveLength(1);
+    expect(h.position(1)).toBe(switched ? 80 : 814);
+    h.unmount();
+  });
+
+  it.each([
+    ["touchend", "mousemove"],
+    ["touchcancel", "mousemove"],
+    ["touchend", "touchmove"],
+    ["touchend", "touchmove", true],
+    ["touchcancel", "touchmove"]
+  ])("settles only accepted touch coordinates on %s after %s", async (end, first, threshold = false) => {
+    const h = await workspaceLayoutHarness();
+    const id = "T-001";
+    const event = (type: string) => ({ type, changedTouches: [{ identifier: 0 }] });
+    const move = (type: string, x: number) =>
+      act(() => {
+        h.result.current.actions.handleNodesChange([
+          { type: "position", id, position: { x, y: 80 }, dragging: true }
+        ]);
+        h.result.current.actions.handleNodeDrag(event(type));
+      });
+    act(() => h.result.current.actions.handleNodeDragStart(event(first)));
+    if (first === "mousemove") {
+      move("mousemove", 175);
+      move("touchmove", 475);
+      move("touchmove", 510);
+    } else {
+      if (!threshold) move("touchmove", 210);
+      move("mousemove", 510);
+    }
+    expect(h.position(1)).toBe(threshold ? 80 : 210);
+    const raw = { id, position: { x: 510, y: 80 }, data: {} };
+    let done!: Promise<void>;
+    act(() => {
+      done = h.result.current.actions.handleNodeDragStop(event(end), raw, [raw]);
+    });
+    if (end === "touchend" && !threshold) {
+      expect(h.payload(0, 1)).toBe(210);
+      await h.finish(0);
+    } else expect(h.pending).toHaveLength(0);
+    await done;
+    expect(h.position(1)).toBe(end === "touchend" && !threshold ? 210 : 80);
+    h.unmount();
+  });
+
+  it.each([
+    "old-first",
+    "fresh-first"
+  ])("keeps distinct touch identifiers across session changes, %s", async (order) => {
+    const h = await workspaceLayoutHarness();
+    const start = (identifier: number) =>
+      act(() =>
+        h.result.current.actions.handleNodeDragStart({
+          type: "touchmove",
+          changedTouches: [{ identifier }]
+        })
+      );
+    const stop = (identifier: number, x: number) => {
+      const node = { id: "T-001", position: { x, y: 80 }, data: {} };
+      const event = { type: "touchend", changedTouches: [{ identifier }] };
+      let result!: Promise<void>;
+      act(() => {
+        result = h.result.current.actions.handleNodeDragStop(event, node, [node]);
+      });
+      return result;
+    };
+    start(0);
+    h.rerender({ ...selection, authority: "authority-b" });
+    await h.ready();
+    start(2);
+    if (order === "old-first") {
+      const stale = stop(0, 158);
+      expect(h.pending).toHaveLength(0);
+      await stale;
+      expect(h.position(1)).toBe(80);
+    }
+    const current = stop(2, 625);
+    expect(h.pending).toHaveLength(1);
+    expect(h.payload(0, 1)).toBe(625);
+    await h.finish(0);
+    await current;
+    if (order === "fresh-first") {
+      const stale = stop(0, 158);
+      expect(h.pending).toHaveLength(1);
+      await stale;
+    }
+    expect(h.position(1)).toBe(625);
+    h.unmount();
+  });
+
+  it.each([
+    "canvas",
+    "authority"
+  ])("drops a gesture retired by a %s change before staging", async (change) => {
+    const h = await workspaceLayoutHarness();
+    act(() => h.result.current.actions.handleNodeDragStart());
+    h.rerender(
+      change === "canvas"
+        ? { ...selection, canvasId: "canvas-b" }
+        : { ...selection, authority: "authority-b" }
+    );
+    await h.ready();
+    const revision = h.result.current.commands.projection?.revision;
+    const retired = h.drag(1, 158);
+    expect(h.pending).toHaveLength(0);
+    await retired;
+    expect(h.position(1)).toBe(80);
+    expect(h.result.current.commands.projection?.revision).toBe(revision);
+    act(() => h.result.current.actions.handleNodeDragStart());
+    const next = h.drag(1, 640);
+    await h.finish(0);
+    await next;
+    expect(h.position(1)).toBe(640);
+    h.unmount();
+  });
+
   it("persists every dragged node when the current graph no longer marks them selected", async () => {
     const h = await workspaceLayoutHarness();
     const save = h.drag(1, 600, [{ task: 2, x: 600 }]);

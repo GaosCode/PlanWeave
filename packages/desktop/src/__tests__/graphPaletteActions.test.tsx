@@ -158,13 +158,71 @@ describe("useGraphPaletteActions layout snapshots", () => {
       },
       {
         ...layout,
-        nodes: [
-          { nodeId: "T-ALPHA", x: 120, y: 96 },
-          { nodeId: "T-BETA", x: 580, y: 80 }
-        ]
-      }
+        nodes: [{ nodeId: "T-ALPHA", x: 120, y: 96 }]
+      },
+      { base: layout, nodeIds: ["T-ALPHA"] }
     );
     expect(setLayout).toHaveBeenCalledWith(layout);
+  });
+
+  it("keeps the drag-start baseline when a newer snapshot arrives before multi-node drag stop", async () => {
+    const base = {
+      ...layout,
+      nodes: [
+        { nodeId: "T-ALPHA", x: 10, y: 20 },
+        { nodeId: "T-BETA", x: 30, y: 40 },
+        { nodeId: "T-GAMMA", x: 50, y: 60 }
+      ]
+    };
+    const latest = { ...base, nodes: base.nodes.map((item) => ({ ...item, x: item.x + 987 })) };
+    const saveDesktopLayout = vi.fn().mockRejectedValue(new Error("Concurrent layout edit"));
+    const getDesktopLayout = vi.fn();
+    vi.stubGlobal("planweave", createDesktopBridgeMock({ getDesktopLayout, saveDesktopLayout }));
+    vi.resetModules();
+    const { useGraphPaletteActions } = await import("../renderer/hooks/useGraphPaletteActions");
+    const setError = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ current }) =>
+        useGraphPaletteActions({
+          captureProjectSelection: () => ({ isCurrent: () => true }),
+          flowInstance: null,
+          graph,
+          layout: current,
+          loadProject: vi.fn(),
+          nodes: renderedNodes,
+          refreshProjectDerivedState: vi.fn(),
+          selectedCanvasId: "canvas-main",
+          selectedBlock: null,
+          selectedProject: project,
+          selectedTaskPanelId: null,
+          setError,
+          setLayout: vi.fn(),
+          selectTaskPanel: vi.fn(),
+          settings: graphPaletteSettings,
+          t: createTranslator("en")
+        }),
+      { initialProps: { current: base } }
+    );
+    act(() => result.current.handleNodeDragStart());
+    rerender({ current: latest });
+    const first = { id: "T-ALPHA", position: { x: 120, y: 121 }, data: {} };
+    const second = { id: "T-BETA", position: { x: 130, y: 131 }, data: {} };
+    await act(async () => {
+      await result.current.handleNodeDragStop({} as React.MouseEvent, first, [first, second]);
+    });
+    expect(saveDesktopLayout).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ canvasId: "canvas-main" }),
+      {
+        ...base,
+        nodes: [
+          { nodeId: "T-ALPHA", ...first.position },
+          { nodeId: "T-BETA", ...second.position }
+        ]
+      },
+      { base, nodeIds: ["T-ALPHA", "T-BETA"] }
+    );
+    expect(getDesktopLayout).not.toHaveBeenCalled();
+    expect(setError).toHaveBeenCalledExactlyOnceWith("Concurrent layout edit");
   });
 
   it("uses committed layout nodes for dependency edge snapshots", async () => {

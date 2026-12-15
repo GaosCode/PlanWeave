@@ -1,7 +1,7 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type * as React from "react";
-import type { Connection, Edge, Node, ReactFlowInstance } from "@xyflow/react";
+import type { Connection, Edge, Node, OnNodesChange, ReactFlowInstance } from "@xyflow/react";
 import type {
   DesktopBlockDetail,
   DesktopGraphViewModel,
@@ -42,6 +42,7 @@ type UseGraphPaletteActionsArgs = {
   layout: DesktopLayout | null;
   loadProject: (project: DesktopProjectSummary, canvasId?: string | null) => Promise<void>;
   nodes: AppFlowNode[];
+  onNodesChange?: OnNodesChange<AppFlowNode>;
   refreshProjectDerivedState: (options?: ApplyDesktopProjectSnapshotOptions) => Promise<void>;
   selectedCanvasId: string | null;
   selectedBlock: DesktopBlockDetail | null;
@@ -97,6 +98,7 @@ export function useGraphPaletteActions({
   layout,
   loadProject,
   nodes,
+  onNodesChange,
   refreshProjectDerivedState,
   selectedCanvasId,
   selectedBlock,
@@ -128,13 +130,20 @@ export function useGraphPaletteActions({
     [getLayoutNodes, nodes]
   );
 
-  const { handleNodeDragStop, resetLayout } = useGraphLayoutActions({
+  const {
+    handleNodeDragStart,
+    handleNodeDrag,
+    handleNodeDragStop,
+    handleNodesChange,
+    resetLayout
+  } = useGraphLayoutActions({
     captureProjectSelection,
     canvasLocator,
     getLayoutNodes,
     graph,
     layout,
     nodes,
+    onNodesChange,
     selectedCanvasId,
     selectedProject,
     setError,
@@ -523,7 +532,10 @@ export function useGraphPaletteActions({
     handleReconnectEdge,
     handleGraphDragOver,
     handleGraphDrop,
+    handleNodeDragStart,
+    handleNodeDrag,
     handleNodeDragStop,
+    handleNodesChange,
     handlePaletteDragStart,
     resetLayout
   };

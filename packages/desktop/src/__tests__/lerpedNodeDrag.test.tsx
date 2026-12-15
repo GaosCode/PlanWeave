@@ -3,9 +3,15 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useCallback, useState } from "react";
 import { applyNodeChanges } from "@xyflow/react";
-import type { Node, NodeChange, OnNodesChange } from "@xyflow/react";
+import type { Node, NodePositionChange, OnNodesChange } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLerpedNodeDrag } from "../renderer/hooks/useLerpedNodeDrag";
+import { createDesktopBridgeMock } from "./desktopBridgeMock";
+import { project, layout } from "./helpers/desktopProjectFixtures";
+import { graph } from "./helpers/graphFixtures";
+import { createTranslator } from "../renderer/i18n";
+import { stubAnimationFrame, testInterruptedGraphDrag } from "./support/graphTouchDrag";
+import type { AppFlowNode } from "../renderer/types";
 
 type TestNode = Node<{ label: string }, "task">;
 
@@ -30,7 +36,7 @@ function createDraggingNode(id: string, x: number, y: number): TestNode {
   };
 }
 
-function dragPositionChange(id: string, x: number, y: number): NodeChange<TestNode> {
+function dragPositionChange(id: string, x: number, y: number): NodePositionChange {
   return {
     id,
     type: "position",
@@ -39,7 +45,7 @@ function dragPositionChange(id: string, x: number, y: number): NodeChange<TestNo
   };
 }
 
-function stopDraggingChange(id: string, x: number, y: number): NodeChange<TestNode> {
+function stopDraggingChange(id: string, x: number, y: number): NodePositionChange {
   return {
     id,
     type: "position",
@@ -85,41 +91,12 @@ function stubReducedMotion(matches: boolean): MatchMediaStub {
   };
 }
 
-function stubAnimationFrame() {
-  let nextId = 1;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  const requestAnimationFrame = vi.fn((callback: FrameRequestCallback) => {
-    const id = nextId;
-    nextId += 1;
-    callbacks.set(id, callback);
-    return id;
-  });
-  const cancelAnimationFrame = vi.fn((id: number) => {
-    callbacks.delete(id);
-  });
-
-  vi.stubGlobal("requestAnimationFrame", requestAnimationFrame);
-  vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrame);
-
-  return {
-    cancelAnimationFrame,
-    get pendingFrameCount() {
-      return callbacks.size;
-    },
-    requestAnimationFrame,
-    runNextFrame(now = 16) {
-      const next = callbacks.entries().next();
-      if (next.done) {
-        throw new Error("Expected a pending animation frame.");
-      }
-      const [id, callback] = next.value;
-      callbacks.delete(id);
-      callback(now);
-    }
-  };
-}
-
-function useHarness(initialNodes: TestNode[], enabled: boolean, scopeKey = "canvas-a") {
+function useHarness(
+  initialNodes: TestNode[],
+  enabled: boolean,
+  scopeKey = "canvas-a",
+  scopeOwner?: object
+) {
   const [nodes, setNodes] = useState(initialNodes);
   const onNodesChange = useCallback<OnNodesChange<TestNode>>((changes) => {
     setNodes((currentNodes) => applyNodeChanges(changes, currentNodes));
@@ -130,6 +107,7 @@ function useHarness(initialNodes: TestNode[], enabled: boolean, scopeKey = "canv
     onNodesChange,
     enabled,
     scopeKey,
+    scopeOwner,
     alpha: 0.5,
     epsilon: 0.01
   };
@@ -154,6 +132,352 @@ afterEach(() => {
 });
 
 describe("useLerpedNodeDrag", () => {
+  for (const enabled of [false, true]) {
+    testInterruptedGraphDrag(enabled);
+    it.each([
+      "interrupted-late-move",
+      "touch-threshold-touch-up",
+      "touch-threshold-mouse-up",
+      "touch-threshold-cancel",
+      "touch-threshold-continue",
+      "touch-mouse-up",
+      "touch-touch-up",
+      "touch-tap-mouse-up",
+      "touch-tap-touch-up",
+      "touch-cancel",
+      "touch-refresh-cancel",
+      "touch-continue",
+      "touch-other",
+      "touch-other-cancel",
+      "mouse-threshold",
+      "mouse-threshold-cancel",
+      "tap-end",
+      "tap-cancel",
+      "steady-same",
+      "steady-same-reverse",
+      "steady-same-cancel",
+      "steady-same-late-cancel",
+      "steady-other",
+      "steady-other-reverse",
+      "steady-other-cancel",
+      "old-first",
+      "fresh-first",
+      "same-node",
+      "cancel",
+      "cancel-refresh",
+      "cancel-reset",
+      "anonymous"
+    ])(`isolates overlapping inputs with motion=${enabled} and %s`, async (order) => {
+      const api = createDesktopBridgeMock({
+        saveDesktopLayout: vi.fn(async (_ref, value) => value)
+      });
+      vi.stubGlobal("planweave", api);
+      vi.resetModules();
+      const { useGraphLayoutActions } = await import("../renderer/hooks/useGraphLayoutActions");
+      const { useNodesState } = await import("@xyflow/react");
+      const frames = stubAnimationFrame();
+      const node = (id: string, x: number) => ({ id, position: { x, y: 2 }, data: {} });
+      const pair = (x: number) => [node("A", x), node("B", 415)] as AppFlowNode[];
+      let owner = {};
+      const { result, rerender } = renderHook(
+        ({ x }) => {
+          const [nodes, setNodes, onNodesChange] = useNodesState<AppFlowNode>(pair(x));
+          const lerp = useLerpedNodeDrag({
+            nodes,
+            setNodes,
+            onNodesChange,
+            scopeKey: "default",
+            scopeOwner: owner,
+            enabled
+          });
+          const actions = useGraphLayoutActions({
+            captureProjectSelection: () => {
+              const selection = owner;
+              return { isCurrent: () => owner === selection };
+            },
+            selectedCanvasId: "default",
+            selectedProject: project,
+            canvasLocator: null,
+            graph: {
+              ...graph,
+              tasks: graph.tasks.map((task, i) => ({ ...task, taskId: i === 0 ? "A" : "B" }))
+            },
+            nodes,
+            layout: {
+              ...layout,
+              nodes: pair(x)
+                .filter((n) => !(order === "cancel-reset" && x === 814 && n.id === "A"))
+                .map((n) => ({ nodeId: n.id, ...n.position }))
+            },
+            getLayoutNodes: lerp.commitDragTargets,
+            onNodesChange: lerp.onNodesChange,
+            workspaceCanvas: null,
+            setLayout: vi.fn(),
+            setError: vi.fn(),
+            t: createTranslator("en")
+          });
+          return { ...actions, nodes, setNodes };
+        },
+        { initialProps: { x: 1 } }
+      );
+      const event = (type: string) =>
+        order === "anonymous"
+          ? {}
+          : {
+              type,
+              changedTouches: type.startsWith("touch") ? [{ identifier: 0 }] : undefined
+            };
+      const start = (type: string) => act(() => result.current.handleNodeDragStart(event(type)));
+      const move = (type: string, id: string, x: number) =>
+        act(() => {
+          result.current.handleNodesChange([dragPositionChange(id, x, 2)]);
+          if (order !== "anonymous") result.current.handleNodeDrag?.(event(type));
+        });
+      const stop = (type: string, id: string, x: number) =>
+        act(async () => {
+          result.current.handleNodesChange([stopDraggingChange(id, x, 2)]);
+          const end = node(id, x);
+          await result.current.handleNodeDragStop(event(type), end, [end]);
+        });
+      const settle = () => {
+        for (let i = 0; i < 16 && frames.pendingFrameCount; i++) act(() => frames.runNextFrame());
+        expect(frames.pendingFrameCount).toBe(0);
+      };
+      if (order === "interrupted-late-move") {
+        start("touchmove");
+        move("touchmove", "A", 81);
+        settle();
+        act(() => {
+          const second = { identifier: 1 };
+          window.dispatchEvent(
+            Object.assign(new Event("touchstart"), {
+              changedTouches: [second],
+              touches: [{ identifier: 0 }, second]
+            })
+          );
+          window.dispatchEvent(new MouseEvent("mousedown", { buttons: 1 }));
+        });
+        start("mousemove");
+        move("mousemove", "A", 42);
+        move("touchmove", "A", 155);
+        move("touchmove", "A", 174);
+        settle();
+        expect(result.current.nodes[0].position.x).toBe(42);
+        await stop("mouseup", "A", 42);
+        await stop("touchend", "A", 174);
+        settle();
+        expect(result.current.nodes[0].position.x).toBe(42);
+        expect(result.current.nodes[0].dragging).toBeFalsy();
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(api.saveDesktopLayout).mock.calls[0][1].nodes).toEqual([
+          { nodeId: "A", x: 42, y: 2 }
+        ]);
+        return;
+      }
+      if (order.startsWith("touch-")) {
+        start("touchmove");
+        const threshold = order.startsWith("touch-threshold");
+        const held = threshold ? 1 : 81;
+        const continued = order.endsWith("continue");
+        if (!threshold) move("touchmove", "A", held);
+        settle();
+        window.dispatchEvent(new MouseEvent("mousedown", { buttons: 1 }));
+        const other = order.startsWith("touch-other");
+        const cancel = order.endsWith("cancel");
+        const touchFirst = order.endsWith("touch-up") || order === "touch-other-cancel";
+        const mouseId = other ? "B" : "A";
+        if (other) start("mousemove");
+        if (!order.includes("tap")) move("mousemove", mouseId, 31);
+        settle();
+        expect(result.current.nodes.map((n) => n.position.x)).toEqual(
+          other ? [1, 31] : [held, 415]
+        );
+        const end = cancel ? "touchcancel" : "touchend";
+        if (touchFirst) {
+          await stop(end, "A", 31);
+          if (!other) {
+            start("mousemove");
+            move("mousemove", "A", 91);
+          }
+        }
+        await stop("mouseup", mouseId, 31);
+        if (!touchFirst) {
+          if (other) await stop(end, "A", 81);
+          else {
+            expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+            if (continued) {
+              start("touchmove");
+              move("touchmove", "A", 102);
+              await stop(end, "A", 102);
+            } else {
+              if (order === "touch-refresh-cancel") {
+                rerender({ x: 814 });
+                act(() => result.current.setNodes(pair(814)));
+              }
+              await act(async () => {
+                window.dispatchEvent(
+                  Object.assign(new Event(end), { changedTouches: [{ identifier: 0 }] })
+                );
+              });
+            }
+          }
+        }
+        settle();
+        const x = continued ? 102 : order === "touch-refresh-cancel" ? 814 : cancel ? 1 : held;
+        expect(result.current.nodes.map((n) => n.position.x)).toEqual(other ? [1, 31] : [x, 415]);
+        expect(result.current.nodes.some((n) => n.dragging)).toBe(false);
+        const count = (cancel && !other) || (threshold && !continued) ? 0 : 1;
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(count);
+        if (count)
+          expect(vi.mocked(api.saveDesktopLayout).mock.calls[0][1].nodes).toEqual([
+            { nodeId: mouseId, x: other ? 31 : x, y: 2 }
+          ]);
+        window.dispatchEvent(new MouseEvent("mousedown", { buttons: 1 }));
+        start("mousemove");
+        move("mousemove", "A", 222);
+        await stop("mouseup", "A", 222);
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(count + 1);
+        expect(result.current.nodes[0].position.x).toBe(222);
+        return;
+      }
+      if (order.startsWith("mouse-threshold")) {
+        act(() => result.current.handleNodeDragStart(event("mousemove"), node("A", 1)));
+        move("touchmove", "A", 11);
+        move("touchmove", "A", 31);
+        settle();
+        expect(result.current.nodes[0].position.x).toBe(21);
+        await stop("mouseup", "A", 31);
+        expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+        const cancel = order.endsWith("cancel");
+        await act(async () => {
+          window.dispatchEvent(
+            Object.assign(new Event(cancel ? "touchcancel" : "touchend"), {
+              changedTouches: [{ identifier: 0 }]
+            })
+          );
+        });
+        expect(result.current.nodes[0].position.x).toBe(cancel ? 1 : 21);
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(cancel ? 0 : 1);
+        expect(result.current.nodes[0].dragging).toBe(false);
+        return;
+      }
+      start("mousemove");
+      move("mousemove", "A", 81);
+      if (order.startsWith("tap-")) {
+        const held = node("A", 81);
+        await act(async () => {
+          const end = event(order === "tap-end" ? "touchend" : "touchcancel");
+          await result.current.handleNodeDragStop(end, held, [held]);
+        });
+        expect(result.current.nodes[0].position.x).toBe(1);
+        expect(result.current.nodes[0].dragging).toBe(false);
+        expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+        expect(frames.pendingFrameCount).toBe(0);
+        return;
+      }
+      if (order.startsWith("steady-")) {
+        const same = order.startsWith("steady-same");
+        const cancel = order.endsWith("cancel");
+        const mouseFirst = !order.endsWith("reverse") && (!cancel || order.endsWith("late-cancel"));
+        const id = same ? "A" : "B";
+        settle();
+        if (!same) start("touchmove");
+        move("touchmove", id, 376);
+        move("touchmove", id, 336);
+        settle();
+        const preview = same ? [41, 415] : [1, 336];
+        expect(result.current.nodes.map((n) => n.position.x)).toEqual(preview);
+        if (mouseFirst) {
+          await stop("mouseup", "A", same ? 336 : 81);
+          expect(result.current.nodes.map((n) => n.position.x)).toEqual(preview);
+          expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+        }
+        const end = cancel ? "touchcancel" : "touchend";
+        if (same && mouseFirst) {
+          await act(async () => {
+            window.dispatchEvent(
+              Object.assign(new Event(end), { changedTouches: [{ identifier: 0 }] })
+            );
+          });
+        } else {
+          await stop(end, id, 336);
+          if (!same && !mouseFirst) await stop("mouseup", "A", 81);
+        }
+        if (same && !mouseFirst) {
+          act(() =>
+            result.current.handleNodeDragStart(new MouseEvent("mousemove", { buttons: 1 }))
+          );
+          move("mousemove", "A", 490);
+          await stop("mouseup", "A", 490);
+        }
+        settle();
+        expect(result.current.nodes.map((n) => n.position.x)).toEqual(cancel ? [1, 415] : preview);
+        expect(result.current.nodes.some((n) => n.dragging)).toBe(false);
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(cancel ? 0 : 1);
+        if (!cancel)
+          expect(vi.mocked(api.saveDesktopLayout).mock.calls[0][1].nodes).toEqual([
+            { nodeId: id, x: same ? 41 : 336, y: 2 }
+          ]);
+        window.dispatchEvent(new MouseEvent("mousedown", { buttons: 1 }));
+        start("mousemove");
+        move("mousemove", "A", 220);
+        await stop("mouseup", "A", 220);
+        expect(result.current.nodes[0].position.x).toBe(220);
+        expect(api.saveDesktopLayout).toHaveBeenCalledTimes(cancel ? 1 : 2);
+        return;
+      }
+      owner = {};
+      rerender({ x: -120 });
+      act(() => result.current.setNodes(pair(-120)));
+      const target = order === "same-node" ? "A" : "B";
+      start("touchmove");
+      const freshFirst = order === "fresh-first";
+      if (order !== "anonymous") move("touchmove", target, 360);
+      if (freshFirst) await stop("touchend", target, 360);
+      const before = result.current.nodes;
+      const pending = frames.pendingFrameCount;
+      move("mousemove", "A", 120);
+      await stop("mouseup", "A", 120);
+      expect(result.current.nodes).toEqual(before);
+      expect(frames.pendingFrameCount).toBe(pending);
+      expect(api.saveDesktopLayout).toHaveBeenCalledTimes(freshFirst ? 1 : 0);
+      if (order === "cancel-refresh" || order === "cancel-reset") {
+        rerender({ x: 814 });
+        const updated = pair(814);
+        if (order === "cancel-reset") updated[0].position = { x: 80, y: 80 };
+        act(() => result.current.setNodes(updated));
+        move("touchmove", "A", 302);
+        move("touchmove", "B", 360);
+        await act(async () => {
+          const end = node("B", 360);
+          await result.current.handleNodeDragStop(event("touchcancel"), end, [node("A", 302), end]);
+        });
+        expect(result.current.nodes.map((n) => n.position)).toEqual(updated.map((n) => n.position));
+        expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+        expect(frames.pendingFrameCount).toBe(0);
+        return;
+      }
+      if (order === "cancel") {
+        await stop("touchcancel", target, 360);
+        expect(api.saveDesktopLayout).not.toHaveBeenCalled();
+        expect(frames.pendingFrameCount).toBe(0);
+        expect(result.current.nodes.map((n) => n.position.x)).toEqual([-120, 415]);
+        start("touchmove");
+      }
+      if (!freshFirst) {
+        move("touchmove", target, 360);
+        await stop("touchend", target, 360);
+      }
+      expect(api.saveDesktopLayout).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api.saveDesktopLayout).mock.calls[0][1].nodes).toEqual([
+        { nodeId: target, x: 360, y: 2 }
+      ]);
+      expect(result.current.nodes.map((n) => n.position.x)).toEqual(
+        target === "A" ? [360, 415] : [-120, 360]
+      );
+    });
+  }
+
   it("applies position changes directly when disabled", () => {
     const { result } = renderHook(() => useHarness([createNode("T-001", 0, 0)], false));
 
@@ -297,11 +621,16 @@ describe("useLerpedNodeDrag", () => {
     expect(animationFrame.pendingFrameCount).toBe(0);
   });
 
-  it("retires queued frames and callbacks when a different canvas reuses the node ID", () => {
+  it.each([
+    "canvas",
+    "selection"
+  ])("retires queued frames and callbacks when a different %s reuses the node ID", (change) => {
     const animationFrame = stubAnimationFrame();
+    const owner = {};
     const { result, rerender } = renderHook(
-      ({ scopeKey }) => useHarness([createNode("T-001", 0, 0)], true, scopeKey),
-      { initialProps: { scopeKey: "canvas-a" } }
+      ({ scopeKey, scopeOwner }) =>
+        useHarness([createNode("T-001", 0, 0)], true, scopeKey, scopeOwner),
+      { initialProps: { scopeKey: "canvas-a", scopeOwner: owner } }
     );
     const oldDrag = result.current;
 
@@ -313,7 +642,11 @@ describe("useLerpedNodeDrag", () => {
     const replacement = createNode("T-001", 500, 600);
     act(() => {
       result.current.setNodes([replacement]);
-      rerender({ scopeKey: "canvas-b" });
+      rerender(
+        change === "canvas"
+          ? { scopeKey: "canvas-b", scopeOwner: owner }
+          : { scopeKey: "canvas-a", scopeOwner: {} }
+      );
     });
 
     expect(animationFrame.pendingFrameCount).toBe(0);
