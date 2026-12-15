@@ -16,6 +16,7 @@ import {
   clearPendingTransitionIntent,
   inspectPendingTransitionsForWorkspace,
   matchesExpectedAuthority,
+  pendingTransitionCandidates,
   pendingTransitionPath,
   readPendingTransitionIntentResult,
   writePendingTransitionIntent,
@@ -900,7 +901,7 @@ export async function recoverAllPendingTransitions(
   } = {}
 ): Promise<TransitionDiagnostic[]> {
   const remaining: TransitionDiagnostic[] = [];
-  for (const runId of await listRunIds()) {
+  for await (const runId of pendingTransitionCandidates(workspace, await listRunIds())) {
     const rec = await recoverPendingTransition(workspace, runId, getStateForRun, options);
     if (rec.recovered && rec.authorityState) {
       options.onRecoveredAuthority?.(rec.authorityState);

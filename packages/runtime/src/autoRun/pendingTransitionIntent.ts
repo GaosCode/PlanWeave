@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { access, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { isNodeFileNotFoundError } from "../fs/optionalFile.js";
@@ -101,6 +101,26 @@ export function pendingTransitionPath(workspace: ProjectWorkspace, runId: string
   return join(autoRunsRoot(workspace), runId, "pending-transition.json");
 }
 
+export async function* pendingTransitionCandidates(
+  workspace: ProjectWorkspace,
+  runIds: readonly string[]
+): AsyncGenerator<string> {
+  const batchSize = 16;
+  let offset = 0;
+  while (offset < runIds.length) {
+    const batch = runIds.slice(offset, offset + batchSize);
+    const probes = await Promise.allSettled(
+      batch.map((runId) => access(pendingTransitionPath(workspace, runId)))
+    );
+    for (const probe of probes) {
+      const runId = runIds[offset++]!;
+      if (probe.status === "rejected" && isNodeFileNotFoundError(probe.reason)) continue;
+      yield runId;
+      break;
+    }
+  }
+}
+
 /**
  * Read pending intent. Only ENOENT is treated as absent.
  * Zod failure, JSON damage, I/O errors, and runId mismatch are unreadable (fail-closed).
@@ -191,7 +211,7 @@ export async function inspectPendingTransitionsForWorkspace(
   listRunIds: () => Promise<string[]> = () => listAutoRunDirectoryIds(workspace)
 ): Promise<TransitionDiagnostic[]> {
   const diagnostics: TransitionDiagnostic[] = [];
-  for (const runId of await listRunIds()) {
+  for await (const runId of pendingTransitionCandidates(workspace, await listRunIds())) {
     const result = await readPendingTransitionIntentResult(workspace, runId);
     if (result.status === "unreadable") {
       diagnostics.push(result.diagnostic);
