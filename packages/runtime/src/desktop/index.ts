@@ -100,6 +100,7 @@ export {
 export type {
   DesktopLayout,
   DesktopLayoutFileInput,
+  DesktopLayoutIntent,
   DesktopLayoutNode,
   DesktopLayoutNodeInput
 } from "./types/desktopLayoutSchema.js";

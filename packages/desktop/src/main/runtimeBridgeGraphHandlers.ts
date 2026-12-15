@@ -12,7 +12,6 @@ import {
   desktopCanvasReferenceSchema,
   desktopProjectReadRequestSchema,
   desktopGraphEditValidationInputSchema,
-  desktopLayoutFileSchema,
   desktopPromptSaveOptionsSchema,
   desktopTaskTitleSaveOptionsSchema,
   desktopUpdateReviewPipelineInputSchema,
@@ -48,6 +47,12 @@ import type {
 } from "@planweave-ai/runtime";
 import { resolveDesktopCanvasReference } from "./runtimeBridgeCanvasReference.js";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
+import {
+  layoutBridgeValue,
+  layoutIntentBridgeSchema,
+  parseDependencyLayoutWrite,
+  parseLayoutWrite
+} from "./runtimeBridgeLayout.js";
 
 async function invokeGraphEdit(promise: Promise<GraphEditResult>): Promise<DesktopGraphEditResult> {
   return cloneDesktopGraphEditResult(await promise);
@@ -172,14 +177,22 @@ export const runtimeBridgeGraphHandlers = {
         canvasExecutionPolicyInputSchema.parse(input)
       )
     ),
-  addDependencyEdge: async (_event, ref, fromTaskId, toTaskId, baseGraphVersion, layoutSnapshot) =>
+  addDependencyEdge: async (
+    _event,
+    ref,
+    fromTaskId,
+    toTaskId,
+    baseGraphVersion,
+    layoutSnapshot,
+    intent
+  ) =>
     invokeGraphEdit(
       addDependencyEdge(
         await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
         fromTaskId,
         toTaskId,
         baseGraphVersion,
-        layoutSnapshot === undefined ? undefined : desktopLayoutFileSchema.parse(layoutSnapshot)
+        ...parseDependencyLayoutWrite(layoutSnapshot, intent)
       )
     ),
   removeDependencyEdge: async (
@@ -188,7 +201,8 @@ export const runtimeBridgeGraphHandlers = {
     fromTaskId,
     toTaskId,
     baseGraphVersion,
-    layoutSnapshot
+    layoutSnapshot,
+    intent
   ) =>
     invokeGraphEdit(
       removeDependencyEdge(
@@ -196,7 +210,7 @@ export const runtimeBridgeGraphHandlers = {
         fromTaskId,
         toTaskId,
         baseGraphVersion,
-        layoutSnapshot === undefined ? undefined : desktopLayoutFileSchema.parse(layoutSnapshot)
+        ...parseDependencyLayoutWrite(layoutSnapshot, intent)
       )
     ),
   reconnectDependencyEdge: async (
@@ -207,7 +221,8 @@ export const runtimeBridgeGraphHandlers = {
     newFromTaskId,
     newToTaskId,
     baseGraphVersion,
-    layoutSnapshot
+    layoutSnapshot,
+    intent
   ) =>
     invokeGraphEdit(
       reconnectDependencyEdge(
@@ -217,7 +232,7 @@ export const runtimeBridgeGraphHandlers = {
         newFromTaskId,
         newToTaskId,
         baseGraphVersion,
-        layoutSnapshot === undefined ? undefined : desktopLayoutFileSchema.parse(layoutSnapshot)
+        ...parseDependencyLayoutWrite(layoutSnapshot, intent)
       )
     ),
   undoPlanGraphCommand: async (_event, ref, owner) =>
@@ -225,14 +240,27 @@ export const runtimeBridgeGraphHandlers = {
   redoPlanGraphCommand: async (_event, ref, owner) =>
     invokeGraphHistory(ref, owner, redoDesktopPlanGraphCommand),
   getDesktopLayout: async (_event, ref) =>
-    getDesktopLayout(await resolveDesktopCanvasReference(ref)),
-  saveDesktopLayout: async (_event, ref, layout) =>
-    saveDesktopLayout(
-      await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
-      desktopLayoutFileSchema.parse(layout)
+    layoutBridgeValue(await getDesktopLayout(await resolveDesktopCanvasReference(ref))),
+  saveDesktopLayout: async (_event, ref, input, intent) =>
+    layoutBridgeValue(
+      await saveDesktopLayout(
+        await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
+        ...parseLayoutWrite(input, intent)
+      )
     ),
-  resetDesktopLayout: async (_event, ref) =>
-    resetDesktopLayout(await resolveDesktopCanvasReference(ref)),
-  applyCanvasLaneLayout: async (_event, ref) =>
-    applyCanvasLaneLayout(await resolveDesktopCanvasReference(ref))
+  resetDesktopLayout: async (_event, ref, intent) =>
+    layoutBridgeValue(
+      await resetDesktopLayout(
+        await resolveDesktopCanvasReference(ref),
+        layoutIntentBridgeSchema.parse(intent)
+      )
+    ),
+  applyCanvasLaneLayout: async (_event, ref, intent) =>
+    layoutBridgeValue(
+      await applyCanvasLaneLayout(
+        await resolveDesktopCanvasReference(ref),
+        undefined,
+        layoutIntentBridgeSchema.parse(intent)
+      )
+    )
 } satisfies Partial<RuntimeBridgeHandlerMap>;

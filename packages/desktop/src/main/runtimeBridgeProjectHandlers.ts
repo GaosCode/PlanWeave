@@ -43,6 +43,7 @@ import {
   updateDesktopProjectPromptPolicy
 } from "@planweave-ai/runtime";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
+import { layoutBridgeValue } from "./runtimeBridgeLayout.js";
 
 export const runtimeBridgeProjectHandlers = {
   listProjects: () => listProjects(),
@@ -92,11 +93,15 @@ export const runtimeBridgeProjectHandlers = {
   resetCanvasMapLayout: (_event, projectRoot) => resetCanvasMapLayout(projectRoot),
   getDesktopProjectSnapshot: async (_event, input, expectedIdentity) => {
     const ref = desktopCanvasReferenceSchema.parse(input);
-    return getDesktopProjectSnapshot(
+    const snapshot = await getDesktopProjectSnapshot(
       ref,
       desktopProjectReadRequestSchema.parse({ projectRoot: ref.projectRoot, expectedIdentity })
         .expectedIdentity
     );
+    return {
+      ...snapshot,
+      layout: snapshot.layout ? layoutBridgeValue(snapshot.layout) : null
+    };
   },
   getDesktopRuntimeRefresh: (_event, ref) => getDesktopRuntimeRefresh(ref),
   getTodoGroups: (_event, projectRoot) => getTodoGroups(projectRoot),

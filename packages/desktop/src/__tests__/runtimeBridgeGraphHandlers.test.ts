@@ -338,11 +338,11 @@ describe("runtime bridge handlers: graph and project", () => {
     await handler?.(null, { projectRoot: "/tmp/project", canvasId: "canvas-a" });
 
     expect(runtimeMock.resolveTaskCanvasWorkspace).toHaveBeenCalledWith("/tmp/project", "canvas-a");
-    expect(runtimeMock.applyCanvasLaneLayout).toHaveBeenCalledWith({
-      projectRoot: "/tmp/project",
-      canvasId: "canvas-a",
-      source: "task"
-    });
+    expect(runtimeMock.applyCanvasLaneLayout).toHaveBeenCalledWith(
+      { projectRoot: "/tmp/project", canvasId: "canvas-a", source: "task" },
+      undefined,
+      undefined
+    );
   });
 
   it("passes runtime reset requests to the runtime desktop API without pre-resolving the canvas", async () => {

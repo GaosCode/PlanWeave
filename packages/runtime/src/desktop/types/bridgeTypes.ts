@@ -20,6 +20,7 @@ import type {
   DesktopTodoGroups
 } from "./graphTypes.js";
 import type { DesktopProjectSummary, DesktopTaskCanvasSummary } from "./projectTypes.js";
+import type { DesktopLayoutIntent } from "./desktopLayoutSchema.js";
 import type { ProjectDoctorReport } from "../../types.js";
 import type {
   DesktopProjectDoctorRepairConfirmation,
@@ -280,6 +281,8 @@ export type DesktopPromptSaveOptions = {
   basePromptHash?: string;
 };
 
+type DesktopLayoutBridgeValue = DesktopLayout & { layoutBase?: DesktopLayout };
+
 export type DesktopBridgeApi = {
   listProjects(): Promise<DesktopProjectSummary[]>;
   checkProjectDoctor(reference: DesktopProjectReference): Promise<ProjectDoctorReport>;
@@ -399,7 +402,7 @@ export type DesktopBridgeApi = {
   getDesktopProjectSnapshot(
     ref: DesktopCanvasReference,
     expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
-  ): Promise<DesktopProjectSnapshot>;
+  ): Promise<DesktopProjectSnapshot & { layout: DesktopLayoutBridgeValue | null }>;
   getDesktopGraphDiagnostics(ref: DesktopCanvasReference): Promise<DesktopGraphDiagnostics>;
   getGraphViewModel(ref: DesktopCanvasReference): Promise<DesktopGraphViewModel>;
   getTaskDetail(ref: DesktopCanvasReference, taskId: string): Promise<DesktopTaskDetail>;
@@ -523,14 +526,16 @@ export type DesktopBridgeApi = {
     fromTaskId: string,
     toTaskId: string,
     baseGraphVersion?: string,
-    layoutSnapshot?: DesktopLayout
+    layoutSnapshot?: DesktopLayoutBridgeValue,
+    layoutIntent?: DesktopLayoutIntent
   ): Promise<DesktopGraphEditResult>;
   removeDependencyEdge(
     ref: DesktopCanvasWriteReference,
     fromTaskId: string,
     toTaskId: string,
     baseGraphVersion?: string,
-    layoutSnapshot?: DesktopLayout
+    layoutSnapshot?: DesktopLayoutBridgeValue,
+    layoutIntent?: DesktopLayoutIntent
   ): Promise<DesktopGraphEditResult>;
   reconnectDependencyEdge(
     ref: DesktopCanvasWriteReference,
@@ -539,7 +544,8 @@ export type DesktopBridgeApi = {
     newFromTaskId: string,
     newToTaskId: string,
     baseGraphVersion?: string,
-    layoutSnapshot?: DesktopLayout
+    layoutSnapshot?: DesktopLayoutBridgeValue,
+    layoutIntent?: DesktopLayoutIntent
   ): Promise<DesktopGraphEditResult>;
   undoPlanGraphCommand(
     ref: DesktopCanvasReference,
@@ -549,13 +555,20 @@ export type DesktopBridgeApi = {
     ref: DesktopCanvasReference,
     expectedIdentity: DesktopProjectPromptRequest["expectedIdentity"]
   ): Promise<DesktopGraphEditResult>;
-  getDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayout>;
+  getDesktopLayout(ref: DesktopCanvasReference): Promise<DesktopLayoutBridgeValue>;
   saveDesktopLayout(
     ref: DesktopCanvasWriteReference,
-    layout: DesktopLayout
-  ): Promise<DesktopLayout>;
-  resetDesktopLayout(ref: DesktopCanvasWriteReference): Promise<DesktopLayout>;
-  applyCanvasLaneLayout(ref: DesktopCanvasWriteReference): Promise<DesktopLayout>;
+    layout: DesktopLayoutBridgeValue,
+    intent?: DesktopLayoutIntent
+  ): Promise<DesktopLayoutBridgeValue>;
+  resetDesktopLayout(
+    ref: DesktopCanvasWriteReference,
+    intent?: DesktopLayoutIntent
+  ): Promise<DesktopLayoutBridgeValue>;
+  applyCanvasLaneLayout(
+    ref: DesktopCanvasWriteReference,
+    intent?: DesktopLayoutIntent
+  ): Promise<DesktopLayoutBridgeValue>;
   createPackageFileSnapshot(ref: DesktopCanvasReference): Promise<DesktopPackageFileSnapshotRef>;
   detectPackageFileChanges(
     ref: DesktopCanvasReference,

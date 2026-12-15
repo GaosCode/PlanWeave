@@ -64,3 +64,4 @@ export {
   sameProjectInstance,
   type ProjectIdentity
 } from "./projectInstance.js";
+export { desktopLayoutIntentSchema } from "./desktop/types/desktopLayoutSchema.js";

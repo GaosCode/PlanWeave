@@ -162,7 +162,8 @@ describe("desktop mutation IPC transport schemas", () => {
         "T-001",
         "T-002",
         "gv-1",
-        validLayout
+        validLayout,
+        undefined
       );
 
       runtimeMock.addDependencyEdge.mockClear();
@@ -188,14 +189,37 @@ describe("desktop mutation IPC transport schemas", () => {
       ).rejects.toThrow();
       expect(runtimeMock.addDependencyEdge).not.toHaveBeenCalled();
     });
+
+    it("extracts the baseline from a returned layout for old dependency calls", async () => {
+      const handler = registeredHandler(desktopBridgeInvokeChannels.addDependencyEdge);
+      await handler({}, validRef, "T-001", "T-002", "gv-1", {
+        ...validLayout,
+        layoutBase: validLayout
+      });
+      expect(runtimeMock.addDependencyEdge).toHaveBeenCalledExactlyOnceWith(
+        resolvedWorkspace,
+        "T-001",
+        "T-002",
+        "gv-1",
+        validLayout,
+        { base: validLayout }
+      );
+    });
   });
 
   describe("saveDesktopLayout", () => {
     it("parses layout at main and rejects unknown fields / non-array nodes", async () => {
       const handler = registeredHandler(desktopBridgeInvokeChannels.saveDesktopLayout);
 
-      await expect(handler({}, validRef, validLayout)).resolves.toEqual(validLayout);
-      expect(runtimeMock.saveDesktopLayout).toHaveBeenCalledWith(resolvedWorkspace, validLayout);
+      await expect(handler({}, validRef, validLayout)).resolves.toEqual({
+        ...validLayout,
+        layoutBase: validLayout
+      });
+      expect(runtimeMock.saveDesktopLayout).toHaveBeenCalledWith(
+        resolvedWorkspace,
+        validLayout,
+        undefined
+      );
 
       runtimeMock.saveDesktopLayout.mockClear();
       await expect(handler({}, validRef, { ...validLayout, extra: true })).rejects.toThrow();
@@ -209,6 +233,69 @@ describe("desktop mutation IPC transport schemas", () => {
         })
       ).rejects.toThrow();
       expect(runtimeMock.saveDesktopLayout).not.toHaveBeenCalled();
+    });
+
+    it("attaches a detached baseline and accepts spreading either prior response", async () => {
+      runtimeMock.getDesktopLayout.mockResolvedValue(validLayout);
+      const get = registeredHandler(desktopBridgeInvokeChannels.getDesktopLayout);
+      const save = registeredHandler(desktopBridgeInvokeChannels.saveDesktopLayout);
+      const viewed = await get({}, validRef);
+      expect(viewed.layoutBase).toEqual(validLayout);
+      expect(viewed.layoutBase.nodes[0]).not.toBe(viewed.nodes[0]);
+      const changed = { ...validLayout, nodes: [{ nodeId: "T-001", x: 31, y: 20 }] };
+      const saved = await save({}, validRef, { ...viewed, nodes: changed.nodes });
+      expect(runtimeMock.saveDesktopLayout).toHaveBeenLastCalledWith(resolvedWorkspace, changed, {
+        base: validLayout
+      });
+      expect(saved).toEqual({ ...changed, layoutBase: changed });
+      await save({}, validRef, { ...saved, nodes: validLayout.nodes });
+      expect(runtimeMock.saveDesktopLayout).toHaveBeenLastCalledWith(
+        resolvedWorkspace,
+        validLayout,
+        { base: changed }
+      );
+    });
+
+    it("validates an explicit baseline and rejects malformed layout intent before writing", async () => {
+      const handler = registeredHandler(desktopBridgeInvokeChannels.saveDesktopLayout);
+      await handler({}, validRef, validLayout, {
+        base: { ...validLayout, layoutBase: validLayout },
+        nodeIds: ["T-001"]
+      });
+      expect(runtimeMock.saveDesktopLayout).toHaveBeenCalledExactlyOnceWith(
+        resolvedWorkspace,
+        validLayout,
+        { base: validLayout, nodeIds: ["T-001"] }
+      );
+      runtimeMock.saveDesktopLayout.mockClear();
+      await expect(
+        handler({}, validRef, validLayout, { base: validLayout, nodeIds: [1] })
+      ).rejects.toThrow();
+      await expect(
+        handler({}, validRef, validLayout, { base: validLayout, full: true, nodeIds: [] })
+      ).rejects.toThrow();
+      await expect(
+        handler({}, validRef, { ...validLayout, layoutBase: { ...validLayout, extra: true } })
+      ).rejects.toThrow();
+      expect(runtimeMock.saveDesktopLayout).not.toHaveBeenCalled();
+    });
+
+    it("forwards full-layout baselines for reset and automatic lane layout", async () => {
+      runtimeMock.resetDesktopLayout.mockResolvedValue({ ...validLayout, nodes: [] });
+      const reset = registeredHandler(desktopBridgeInvokeChannels.resetDesktopLayout);
+      const applyLanes = registeredHandler(desktopBridgeInvokeChannels.applyCanvasLaneLayout);
+      const intent = { base: validLayout, full: true };
+      await reset({}, validRef, intent);
+      await applyLanes({}, validRef, intent);
+      expect(runtimeMock.resetDesktopLayout).toHaveBeenCalledExactlyOnceWith(
+        resolvedWorkspace,
+        intent
+      );
+      expect(runtimeMock.applyCanvasLaneLayout).toHaveBeenCalledExactlyOnceWith(
+        resolvedWorkspace,
+        undefined,
+        intent
+      );
     });
   });
 

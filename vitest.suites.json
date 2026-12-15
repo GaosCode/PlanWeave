@@ -473,6 +473,7 @@
         "runtimeBridgePublicationHistory.test.ts",
         "runtimeBridgeLayoutHistory.test.ts",
         "runtimeBridgeLayoutReplay.test.ts",
+        "runtimeBridgeLayoutIntent.test.ts",
         "runtimeBridgeImportHandlers.test.ts",
         "runtimeBridgeTaskWorkspaceHandlers.test.ts",
         "runtimeBridgeTerminalHandlers.test.ts",

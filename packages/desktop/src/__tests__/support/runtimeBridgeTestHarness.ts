@@ -136,7 +136,13 @@ const runtimeMock = vi.hoisted(() => {
   const autoRunEventListeners = new Set<AutoRunEventListener>();
   return {
     autoRunEventListeners,
-    applyCanvasLaneLayout: vi.fn(async (workspace: unknown) => ({ workspace, nodes: [] })),
+    applyCanvasLaneLayout: vi.fn(async (workspace: unknown) => ({
+      workspace,
+      version: "desktop-layout/v1",
+      projectId: "proj-1",
+      nodes: [],
+      updatedAt: "2026-07-19T00:00:00.000Z"
+    })),
     checkDesktopProjectDoctor: vi.fn(async () => ({
       ok: true,
       repaired: false,
@@ -489,6 +495,8 @@ const runtimeMock = vi.hoisted(() => {
       warnings: [],
       canvasReports: []
     })),
+    getDesktopLayout: vi.fn(),
+    resetDesktopLayout: vi.fn(),
     saveDesktopLayout: vi.fn(async (_workspace: unknown, layout: unknown) => layout),
     startAutoRun: vi.fn(
       async (
@@ -599,6 +607,8 @@ vi.mock("@planweave-ai/runtime", async () => {
     removeDependencyEdge: runtimeMock.removeDependencyEdge,
     reconnectDependencyEdge: runtimeMock.reconnectDependencyEdge,
     repairDesktopProjectDoctor: runtimeMock.repairDesktopProjectDoctor,
+    getDesktopLayout: runtimeMock.getDesktopLayout,
+    resetDesktopLayout: runtimeMock.resetDesktopLayout,
     saveDesktopLayout: runtimeMock.saveDesktopLayout,
     startAutoRun: runtimeMock.startAutoRun,
     subscribeAutoRunEvents: runtimeMock.subscribeAutoRunEvents,
@@ -680,6 +690,8 @@ export async function resetRuntimeBridgeMocks(): Promise<void> {
   runtimeMock.removeDependencyEdge.mockClear();
   runtimeMock.reconnectDependencyEdge.mockClear();
   runtimeMock.repairDesktopProjectDoctor.mockClear();
+  runtimeMock.getDesktopLayout.mockReset();
+  runtimeMock.resetDesktopLayout.mockReset();
   runtimeMock.saveDesktopLayout.mockClear();
   runtimeMock.startAutoRun.mockClear();
   runtimeMock.subscribeAutoRunEvents.mockClear();
