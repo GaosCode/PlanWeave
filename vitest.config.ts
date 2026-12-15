@@ -23,6 +23,7 @@ export function createVitestConfig(include: string[]) {
     test: {
       include,
       exclude: ["**/node_modules/**", "**/dist/**"],
+      globalSetup: ["./scripts/vitest-temporary-directories.mjs"],
       setupFiles: ["./vitest.setup.ts"],
       maxWorkers: 4,
       testTimeout: 10_000

@@ -893,6 +893,7 @@
         "submitReviewRecovery.test.ts",
         "taskResultIndex.test.ts",
         "terminalAgentExecutor.test.ts",
+        "testTemporaryDirectories.test.ts",
         "tmuxExecutor.test.ts",
         "tmuxRunnerScript.test.ts",
         "validatePackage.test.ts",
