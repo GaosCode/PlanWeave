@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { optionalStat } from "../fs/optionalFile.js";
 import {
-  canReadRunSessionSnapshot,
+  readStableRunSessionSnapshot,
   withCurrentRunSessionReadRepair
 } from "../runSessions/storageMutation.js";
 import type { ProjectWorkspace } from "../types.js";
@@ -192,15 +192,13 @@ async function readLatestPersistedAutoRunStateFromPointer(
   };
 }
 
-async function readStableLatestState(
+async function readLatestWithoutRepair(
   workspace: ProjectWorkspace,
   options: LatestReadOptions
 ): Promise<LatestPersistedAutoRunStateResult | null> {
-  if (!(await canReadRunSessionSnapshot(workspace))) return null;
   const pointer = await readLatestAutoRunStatePointer(workspace);
   if (!pointer) {
     if (await optionalStat(autoRunsRoot(workspace))) return null;
-    if (!(await canReadRunSessionSnapshot(workspace))) return null;
     return { state: null, diagnostics: [] };
   }
   const read = await readLatestPersistedAutoRunStateFromPointer(workspace, pointer, options);
@@ -210,7 +208,6 @@ async function readStableLatestState(
   const result =
     read.kind === "result" ? read.result : await readFilteredLatestState(workspace, options);
   if (!isDeepStrictEqual(pointer, await readLatestAutoRunStatePointer(workspace))) return null;
-  if (!(await canReadRunSessionSnapshot(workspace))) return null;
   return result;
 }
 
@@ -256,7 +253,9 @@ export async function readLatestPersistedAutoRunState(
   workspace: ProjectWorkspace,
   options: LatestReadOptions = {}
 ): Promise<LatestPersistedAutoRunStateResult> {
-  const stable = await readStableLatestState(workspace, options);
+  const stable = await readStableRunSessionSnapshot(workspace, () =>
+    readLatestWithoutRepair(workspace, options)
+  );
   if (stable) return stable;
   return withCurrentRunSessionReadRepair(
     workspace,

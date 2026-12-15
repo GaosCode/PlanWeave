@@ -2,6 +2,9 @@ import { dirname } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import * as json from "../json.js";
+import * as persistence from "../desktop/runStatePersistence.js";
+import { readLatestPersistedAutoRunState } from "../desktop/runStateRebuild.js";
+import { withCurrentRunSessionStorage } from "../runSessions/storageMutation.js";
 import {
   inspectPendingTransitionsForWorkspace,
   pendingTransitionPath,
@@ -9,8 +12,38 @@ import {
 } from "../desktop/autoRunTransition.js";
 import { createTestWorkspace } from "./promptTestHelpers.js";
 import { observeAutoRunStorageLockOrder } from "./helpers/autoRunStorageLockOrderProcessFixture.js";
+import { persistedAutoRunState } from "./support/desktopAutoRunTestSupport.js";
 
 describe("Auto Run storage and transition lock order", () => {
+  it("discards a transient run state when a writer rolls back to the same pointer", async () => {
+    const {
+      init: { workspace }
+    } = await createTestWorkspace();
+    const original = persistedAutoRunState(workspace);
+    const transient = persistedAutoRunState(workspace, { latestOutputSummary: "rolled back" });
+    await persistence.writePersistedAutoRunState(original);
+    const read = persistence.readPersistedAutoRunStateWithDiagnostics;
+    const spy = vi
+      .spyOn(persistence, "readPersistedAutoRunStateWithDiagnostics")
+      .mockImplementationOnce((...args) =>
+        withCurrentRunSessionStorage(workspace, async () => {
+          await persistence.writePersistedAutoRunState(transient);
+          const result = await read(...args);
+          await persistence.writePersistedAutoRunState(original);
+          return result;
+        })
+      );
+    try {
+      const result = await readLatestPersistedAutoRunState(workspace, {
+        matches: (state) => state.projectRoot === workspace.rootPath
+      });
+      expect(result.state?.latestOutputSummary).toBe(original.latestOutputSummary);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("skips absent intents without opening them and detects later damage in history order", async () => {
     const {
       init: { workspace }
