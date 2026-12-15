@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { updateTaskPrompt } from "../desktop/index.js";
 import {
   createSqlitePlanGraphStore,
@@ -19,7 +19,9 @@ import {
   rejectAppend,
   runCanvasInFreshProcess
 } from "./canvasDependencyHistoryTestHelpers.js";
+import { temporaryLockHome } from "./support/temporaryLockHome.mjs";
 
+beforeAll(temporaryLockHome);
 const newPrompt = "# 修改\r\n\t正文  \r\n";
 
 async function promptHistoryFixture(block: boolean) {

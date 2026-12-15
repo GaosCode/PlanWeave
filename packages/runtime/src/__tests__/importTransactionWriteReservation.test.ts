@@ -1,6 +1,7 @@
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as content from "../package/importTransactionContent.js";
 import * as consistency from "../package/packageFileConsistency.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,6 +20,7 @@ import { withCanvasStorageReplacement } from "../package/withCanvasStorageMutati
 import { withCanvasStorageMutation } from "../package/withCanvasStorageMutation.js";
 import { spawnImportStorageWriter } from "./helpers/importTransactionStorageWriterProcessFixture.js";
 import { ImportTransaction } from "../package/importTransaction.js";
+import { importTransactionWorkspaceLockPath } from "../package/importTransactionLock.js";
 import { createEmptyState, readState, writeState } from "../state.js";
 import { createRunSession } from "../runSessions/repository.js";
 import { writeFeedbackArtifact } from "../taskManager/feedbackArtifacts.js";
@@ -34,7 +36,9 @@ import {
   writeJsonFile,
   type RecoveryJson
 } from "./support/importTransactionTestHarness.js";
+import { temporaryLockHome } from "./support/temporaryLockHome.mjs";
 
+beforeAll(temporaryLockHome);
 const directories: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -51,6 +55,14 @@ describe("Import transaction write reservations", () => {
     const writer = spawnImportStorageWriter(workspace, "state", true);
     try {
       await writer.ready;
+      const gate = await importTransactionWorkspaceLockPath(dirname(workspace.stateFile));
+      expect(gate.startsWith(join(tmpdir(), "pw-lock-home-"))).toBe(true);
+      const readers = `${gate}.readers`;
+      const receipts = await readdir(readers);
+      expect(receipts).toHaveLength(1);
+      expect(JSON.parse(await readFile(join(readers, receipts[0]), "utf8"))).toEqual({
+        pid: writer.child.pid
+      });
     } finally {
       writer.child.kill("SIGTERM");
       await writer.done;

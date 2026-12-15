@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { updateTaskPrompt } from "../desktop/index.js";
 import {
   createSqlitePlanGraphStore,
@@ -15,7 +15,9 @@ import {
   originalEdges,
   removeFirst
 } from "./canvasDependencyHistoryTestHelpers.js";
+import { temporaryLockHome } from "./support/temporaryLockHome.mjs";
 
+beforeAll(temporaryLockHome);
 const body = "# 新正文\r\n  内容\t\r\n";
 const child = `
   import fs from "node:fs/promises";

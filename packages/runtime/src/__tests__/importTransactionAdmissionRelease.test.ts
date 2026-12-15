@@ -14,15 +14,17 @@ import { listProjects } from "../desktop/projectApi.js";
 import { renameTaskCanvas } from "../desktop/canvasApi.js";
 import { loadProjectGraph } from "../projectGraph/loadProjectGraph.js";
 import * as fs from "node:fs/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as json from "../json.js";
 import { createEmptyState, readState, writeState } from "../state.js";
 import { createTestWorkspace } from "./promptTestHelpers.js";
+import { temporaryLockHome } from "./support/temporaryLockHome.mjs";
 
 vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof import("node:fs/promises")>())
 }));
 
+beforeAll(temporaryLockHome);
 afterEach(() => vi.restoreAllMocks());
 
 it("scans empty recovery roots without creating holders or reader receipts", async () => {
@@ -257,6 +259,7 @@ it("preserves diagnostics and the receipt when both cleanup attempts fail", asyn
       errors
     });
     expect(attempts).toBe(2);
+    expect(receipt.startsWith(join(tmpdir(), "pw-lock-home-"))).toBe(true);
     expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual({ pid: process.pid });
   } finally {
     vi.restoreAllMocks();
