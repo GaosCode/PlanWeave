@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { Stats } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join, normalize, relative, sep } from "node:path";
 import { isNodeFileNotFoundError, optionalReaddir, optionalStat } from "../fs/optionalFile.js";
@@ -122,6 +121,22 @@ async function collectOrphanCandidates(
   }
 }
 
+const promptMetadataConcurrency = 8;
+
+async function* checkPromptMetadata<T, R>(
+  items: T[],
+  inspect: (item: T) => Promise<R>,
+  concurrency: number
+) {
+  for (let offset = 0; offset < items.length; offset += concurrency) {
+    const batch = items.slice(offset, offset + concurrency);
+    const results = await Promise.allSettled(batch.map(async (item) => inspect(item)));
+    for (const [index, result] of results.entries()) {
+      yield { item: batch[index]!, result };
+    }
+  }
+}
+
 export async function resolvePackagePromptTargets(
   packageDir: string,
   referencePaths: Iterable<string>,
@@ -144,10 +159,19 @@ export async function resolvePackagePromptTargets(
   const linkLocations = new Map<string, string[]>();
   const candidates = new Set(referencePaths);
   if (options.includeOrphans) await collectOrphanCandidates(root, "nodes", candidates, diagnostics);
-  for (const path of candidates) {
-    const original = options.manifestPaths?.get(path) ?? path;
+  const checks = checkPromptMetadata(
+    Array.from(candidates, (path) => ({
+      path,
+      original: options.manifestPaths?.get(path) ?? path
+    })),
+    ({ original }) => resolveTarget(original),
+    promptMetadataConcurrency
+  );
+  for await (const { item, result } of checks) {
+    const { path, original } = item;
     try {
-      const target = await resolveTarget(original);
+      if (result.status === "rejected") throw result.reason;
+      const target = result.value;
       paths.set(path, target);
       if (options.resolveWatchLinks && join(root, original) !== target) {
         linkLocations.set(path, await packagePathLinkLocations(root, original));
@@ -224,18 +248,26 @@ export async function capturePackagePrompts(
   const markdown = new Map<string, string>();
   const diagnostics = [...targets.diagnostics];
   const failures = new Map(targets.failures);
-  for (const [target, paths] of promptTargetPaths(targets)) {
-    const references = paths.filter((path) => referencedPaths.has(path));
-    if (references.length === 0 && !options.includeOrphanFingerprints) continue;
-    let metadata: Stats | null;
-    try {
-      metadata = await optionalStat(target);
-    } catch (error) {
+  const files = Array.from(promptTargetPaths(targets), ([target, paths]) => ({
+    target,
+    paths,
+    references: paths.filter((path) => referencedPaths.has(path))
+  })).filter(({ references }) => references.length > 0 || options.includeOrphanFingerprints);
+  const checks = checkPromptMetadata(
+    files,
+    ({ target }) => optionalStat(target),
+    mode === "stat" ? promptMetadataConcurrency : 1
+  );
+  for await (const { item, result } of checks) {
+    const { target, paths, references } = item;
+    if (result.status === "rejected") {
+      const error = result.reason;
       if (references.length === 0) throw error;
       diagnostics.push(...references.map((path) => accessIssue(path, error)));
       for (const path of references) failures.set(path, promptReadError(path, error));
       continue;
     }
+    const metadata = result.value;
     if (!metadata?.isFile()) {
       for (const path of references) {
         const diagnostic = {

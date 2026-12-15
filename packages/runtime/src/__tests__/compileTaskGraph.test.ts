@@ -123,6 +123,57 @@ describe("compileTaskGraph", () => {
 });
 
 describe("compilePackageGraph", () => {
+  it("retains per-path diagnostics when resolution rejects a path synchronously", async () => {
+    const packageDir = await createPackageDir();
+    const manifest = basicManifest();
+    const task = manifest.nodes[0];
+    task.prompt = "../outside.md";
+    task.blocks[1].prompt = "nodes/missing.md";
+    const graph = await compilePackageGraph(manifest, packageDir, {
+      validatePromptContents: false
+    });
+    expect(graph.diagnostics.errors).toEqual([
+      expect.objectContaining({ code: "package_path_outside", path: task.prompt }),
+      expect.objectContaining({ code: "prompt_missing", path: task.blocks[1].prompt })
+    ]);
+  });
+
+  it("bounds concurrent metadata probes and reports failures in manifest order", async () => {
+    const packageDir = await mkdtemp(join(tmpdir(), "planweave-compile-graph-"));
+    const manifest = basicManifest();
+    const task = manifest.nodes[0];
+    const template = task.blocks[0];
+    task.blocks = Array.from({ length: 25 }, (_, index) => {
+      const id = `B-${String(index + 1).padStart(3, "0")}`;
+      return { ...template, id, prompt: `nodes/T-001/blocks/${id}.prompt.md` };
+    });
+    await writePromptFiles(packageDir, manifest);
+    let active = 0;
+    let peak = 0;
+    const failures = [task.prompt, task.blocks[0].prompt, task.blocks[24].prompt];
+    vi.mocked(stat).mockImplementation(async (path, options) => {
+      peak = Math.max(peak, ++active);
+      try {
+        if (pathEndsWith(path, task.prompt)) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        if (failures.some((suffix) => pathEndsWith(path, suffix))) throw nodeIoError("EACCES");
+        return await actualFs.stat(path, options);
+      } finally {
+        active--;
+      }
+    });
+    vi.mocked(readFile).mockClear();
+    const graph = await compilePackageGraph(manifest, packageDir, {
+      validatePromptContents: false
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(active).toBe(0);
+    expect(graph.diagnostics.errors.map((issue) => issue.path)).toEqual(failures);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
   it("reports EACCES while checking a referenced prompt instead of treating it as missing", async () => {
     const packageDir = await createPackageDir();
     vi.mocked(stat).mockImplementation((path, options) => {
