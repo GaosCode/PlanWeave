@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { planweaveLockDirectory } from "../homeIsolation.js";
 import { dirname, join, resolve } from "node:path";
 import { withAdvisoryDirectoryLock } from "../fs/advisoryDirectoryLock.js";
 import { withImportAdmissions } from "./importTransactionAdmission.js";
 import { canonicalPackageFileTarget } from "./packageFileConsistency.js";
 
 async function importTransactionLockRoot(): Promise<string> {
-  const root = join(userInfo().homedir, ".cache", "planweave", "import-transaction-locks");
+  const root = planweaveLockDirectory("import-transaction-locks");
   await mkdir(root, { recursive: true, mode: 0o700 });
   return root;
 }

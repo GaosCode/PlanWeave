@@ -126,6 +126,7 @@ export type {
   WslDistributionsResult,
   WslExecutionOptions
 } from "./process/wslExecutionHost.js";
+export { isolatePlanweaveHome, isolatedHomePath, planweaveHomeIsolation } from "./homeIsolation.js";
 export { readProjectPaths, resolvePlanweaveHome } from "./paths.js";
 export * from "./workspaceExecution/node.js";
 export { readGlobalPrompt, updateGlobalPrompt } from "./globalPrompt.js";

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readGlobalPromptFile } from "../globalPrompt.js";
 import { isNodeFileNotFoundError } from "../fs/optionalFile.js";
 import { resolvePackagePath } from "../package/resolvePackagePath.js";
 import { resolvePlanweaveHome } from "../paths.js";
@@ -77,6 +77,10 @@ function promptCacheKey(path: string, allowMissing: boolean): string {
 
 function createPromptSourceReader(workspace: ProjectWorkspace): PromptSourceReader {
   let projectPromptPolicy: Promise<ProjectPromptPolicy> | undefined;
+  const globalPrompt = memoizeAsync(async (home: string) => {
+    const markdown = await readGlobalPromptFile(home);
+    return { markdown: markdown ?? "", missing: markdown === undefined };
+  });
   const promptFiles = new Map<string, Promise<PromptSource>>();
   const packagePrompts = new Map<string, Promise<PromptSource>>();
   const reportSnippets = memoizeAsync(readLatestReportSnippet);
@@ -96,8 +100,7 @@ function createPromptSourceReader(workspace: ProjectWorkspace): PromptSourceRead
       projectPromptPolicy ??= readProjectPromptPolicy(workspace);
       return projectPromptPolicy;
     },
-    readGlobalPrompt: () =>
-      memoizedPromptFile(join(resolvePlanweaveHome(), "config", "global-prompt.md"), true),
+    readGlobalPrompt: () => globalPrompt(resolvePlanweaveHome()),
     readProjectPrompt: () => memoizedPromptFile(workspace.projectPromptFile, true),
     readPackagePrompt: (packagePath, options = {}) => {
       const allowMissing = options.allowMissing ?? false;

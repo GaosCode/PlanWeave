@@ -1,7 +1,7 @@
 import { confirmWorkspaceWriteAuthority } from "./workspaceWriteAuthority.js";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { planweaveLockDirectory } from "../homeIsolation.js";
 import { join } from "node:path";
 import { withAdvisoryDirectoryLock } from "./advisoryDirectoryLock.js";
 import { canonicalFileTarget } from "./canonicalFileTarget.js";
@@ -37,7 +37,7 @@ export async function withProjectMutationLock<T>(
   const operation =
     provided && provided.length > 0 ? provided : DEFAULT_PROJECT_MUTATION_LOCK_OPERATION;
 
-  const lockRoot = join(userInfo().homedir, ".cache", "planweave", "project-locks");
+  const lockRoot = planweaveLockDirectory("project-locks");
   await mkdir(lockRoot, { recursive: true, mode: 0o700 });
   const roots =
     typeof projectWorkspaceRoot === "string" ? [projectWorkspaceRoot] : projectWorkspaceRoot;

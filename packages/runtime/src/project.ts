@@ -1,3 +1,4 @@
+import { validatePlanweaveHome } from "./homeIsolation.js";
 import {
   projectDirectoryFields,
   sameProjectInstance,
@@ -46,6 +47,7 @@ export function projectWorkspacePaths(input: {
   planweaveHome: string;
   workspaceRoot: string;
 }): ProjectWorkspace {
+  validatePlanweaveHome(input.planweaveHome);
   const defaultCanvasWorkspace = canonicalCanvasWorkspacePaths("default");
   return {
     ...input,
@@ -113,6 +115,7 @@ export async function directRegisteredWorkspaceId(
   planweaveHome: string,
   rootPath: string
 ): Promise<string | null> {
+  validatePlanweaveHome(planweaveHome);
   let projectsRoot: string;
   try {
     projectsRoot = await realpath(join(planweaveHome, "projects"));
@@ -158,6 +161,7 @@ export function captureProjectWorkspaceAdmissionIdentity(
   canonicalRoot: string,
   canonicalHome: string
 ): ProjectWorkspaceAdmissionIdentity {
+  validatePlanweaveHome(canonicalHome);
   const projectsRoot = realpathSync.native(join(canonicalHome, "projects"));
   const id =
     registeredWorkspaceIdAtRoot(projectsRoot, canonicalRoot) ??
@@ -247,7 +251,8 @@ export async function locateProjectWorkspace(
   projectRoot: string,
   planweaveHome: string = resolvePlanweaveHome()
 ): Promise<ProjectWorkspace> {
-  return resolveProjectWorkspaceAtRoot(await realpath(projectRoot), planweaveHome);
+  const home = validatePlanweaveHome(planweaveHome);
+  return resolveProjectWorkspaceAtRoot(await realpath(projectRoot), home);
 }
 
 export async function hasProjectRegistration(projectRoot: string): Promise<boolean> {

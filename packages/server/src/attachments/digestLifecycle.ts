@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "@planweave-ai/runtime";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -146,6 +147,7 @@ export class CommentAttachmentDigestLifecycle {
     };
     // Never unlink these files: replacing their inode could admit two owners of one digest.
     const path = join(this.lockDirectory, `${digest}.sqlite`);
+    planweaveHomeIsolation()?.home.sqlite(path);
     const database = new DatabaseSync(path);
     try {
       chmodSync(path, 0o600);
@@ -165,6 +167,7 @@ export class CommentAttachmentDigestLifecycle {
     const { DatabaseSync } = require("node:sqlite") as {
       DatabaseSync: new (path: string) => SqliteDatabase;
     };
+    planweaveHomeIsolation()?.home.sqlite(this.path);
     const database = new DatabaseSync(this.path);
     try {
       database.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");

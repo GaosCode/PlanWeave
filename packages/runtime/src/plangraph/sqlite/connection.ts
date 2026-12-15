@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "../../homeIsolation.js";
 import { assertWorkspaceWriteAuthority } from "../../fs/workspaceWriteAuthority.js";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -44,12 +45,15 @@ export async function openDatabase(
   indexPath: string,
   options: { readOnly?: boolean } = {}
 ): Promise<SqliteDatabase> {
+  const home = planweaveHomeIsolation()?.home;
+  if (home) home.directory(dirname(indexPath));
   if (!options.readOnly) {
     assertWorkspaceWriteAuthority();
     await mkdir(dirname(indexPath), { recursive: true });
     assertWorkspaceWriteAuthority();
   }
   const sqlite = loadSqliteModule();
+  home?.sqlite(indexPath);
   const db = new sqlite.DatabaseSync(indexPath, options);
   try {
     db.exec("PRAGMA foreign_keys = ON");

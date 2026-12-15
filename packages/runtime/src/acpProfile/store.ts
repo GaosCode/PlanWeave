@@ -1,3 +1,4 @@
+import { validatePlanweaveHome } from "../homeIsolation.js";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -241,6 +242,7 @@ async function withAcpProfileLock<T>(
 }
 
 export function defaultAcpProfileCatalogPath(planweaveHome = resolvePlanweaveHome()): string {
+  validatePlanweaveHome(planweaveHome);
   return join(planweaveHome, "config", "acp-profiles.json");
 }
 

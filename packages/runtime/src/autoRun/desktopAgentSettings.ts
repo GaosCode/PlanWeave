@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "../homeIsolation.js";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -63,7 +64,12 @@ function readDesktopAgentSettings(): DesktopAgentRuntimeSettings | null {
   const settingsFile = desktopSettingsFile();
   let raw: string;
   try {
-    raw = readFileSync(settingsFile, "utf8");
+    const isolation = planweaveHomeIsolation();
+    const contents = isolation
+      ? isolation.profile.readText(settingsFile)
+      : readFileSync(settingsFile, "utf8");
+    if (contents === undefined) return null;
+    raw = contents;
   } catch (caught) {
     if (isRecord(caught) && caught.code === "ENOENT") {
       return null;

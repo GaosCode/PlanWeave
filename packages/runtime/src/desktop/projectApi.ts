@@ -1,3 +1,4 @@
+import { validatePlanweaveHome } from "../homeIsolation.js";
 import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import {
   projectDirectoryFields,
@@ -459,6 +460,7 @@ export async function resolveDesktopProjectReference(
 export async function listProjects(
   planweaveHome: string = resolvePlanweaveHome()
 ): Promise<DesktopProjectSummary[]> {
+  validatePlanweaveHome(planweaveHome);
   const projectsRoot = join(planweaveHome, "projects");
   const entries = await optionalReaddir(projectsRoot, { withFileTypes: true });
   if (!entries) {

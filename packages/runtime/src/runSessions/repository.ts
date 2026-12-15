@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { userInfo } from "node:os";
+import { planweaveLockDirectory } from "../homeIsolation.js";
 import { withAdvisoryDirectoryLock } from "../fs/advisoryDirectoryLock.js";
 import { optionalReaddir, optionalStat } from "../fs/optionalFile.js";
 import { canonicalPackageFileTarget } from "../package/packageFileConsistency.js";
@@ -78,13 +78,7 @@ async function scopeLockPath(workspace: ProjectWorkspace, scope: RunSessionScope
       })
     )
     .digest("hex");
-  return join(
-    userInfo().homedir,
-    ".cache",
-    "planweave",
-    "run-session-scope-locks",
-    `${digest}.lock`
-  );
+  return join(planweaveLockDirectory("run-session-scope-locks"), `${digest}.lock`);
 }
 
 export class RunSessionStateVersionConflictError extends Error {
@@ -107,7 +101,7 @@ export async function withRunSessionScopeLock<T>(
 ): Promise<T> {
   const workspace = await resolveSessionWorkspace(projectRoot);
   const lockPath = await scopeLockPath(workspace, scope);
-  await mkdir(join(userInfo().homedir, ".cache", "planweave", "run-session-scope-locks"), {
+  await mkdir(planweaveLockDirectory("run-session-scope-locks"), {
     recursive: true
   });
   return withAdvisoryDirectoryLock(

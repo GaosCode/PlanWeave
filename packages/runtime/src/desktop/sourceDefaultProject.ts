@@ -1,3 +1,4 @@
+import { validatePlanweaveHome } from "../homeIsolation.js";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { isNodeFileNotFoundError, optionalReaddir, optionalStat } from "../fs/optionalFile.js";
@@ -36,6 +37,7 @@ type SourceDefaultProjectFile = {
 };
 
 function sourceDefaultProjectFilePath(planweaveHome: string): string {
+  validatePlanweaveHome(planweaveHome);
   return join(planweaveHome, "source-defaults.json");
 }
 
@@ -44,6 +46,7 @@ export async function withSourceDefaultProjectMutation<T>(
   planweaveHome: string,
   apply: () => Promise<T>
 ): Promise<T> {
+  validatePlanweaveHome(planweaveHome);
   const locksRoot = join(planweaveHome, "locks");
   await mkdir(locksRoot, { recursive: true });
   return withAdvisoryDirectoryLock(

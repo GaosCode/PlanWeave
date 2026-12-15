@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { planweaveLockDirectory } from "../homeIsolation.js";
 import { join } from "node:path";
 import { withAdvisoryDirectoryLock } from "../fs/advisoryDirectoryLock.js";
 import { canonicalFileTarget as canonicalPackageFileTarget } from "../fs/canonicalFileTarget.js";
@@ -15,7 +15,7 @@ export async function withPackageFileConsistency<T>(
   roots: readonly string[],
   action: () => Promise<T>
 ): Promise<T> {
-  const lockRoot = join(userInfo().homedir, ".cache", "planweave", "package-locks");
+  const lockRoot = planweaveLockDirectory("package-locks");
   await mkdir(lockRoot, { recursive: true, mode: 0o700 });
   const targets = await Promise.all(roots.map(canonicalPackageFileTarget));
   const keys = [

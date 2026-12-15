@@ -2,7 +2,7 @@ import { withImportTransactionReadAdmission } from "./importTransactionLock.js";
 import { assertResultsStorageIdentity } from "./packageStorageIdentity.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { planweaveLockDirectory } from "../homeIsolation.js";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "../json.js";
@@ -28,7 +28,7 @@ const leaseSchema = z
   .strict();
 
 function leaseRoot(): string {
-  return join(userInfo().homedir, ".cache", "planweave", "executor-results-leases");
+  return planweaveLockDirectory("executor-results-leases");
 }
 function overlaps(parent: string, child: string): boolean {
   const path = relative(parent, child);

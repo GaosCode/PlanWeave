@@ -1,3 +1,4 @@
+import { validatePlanweaveHome } from "../homeIsolation.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import * as nodePath from "node:path";
@@ -252,6 +253,7 @@ export async function createManagedProjectFromAuthoritativeContent(input: {
   lineage: WorkspaceForkLineage | null;
 }> {
   const planweaveHome = input.planweaveHome ?? resolvePlanweaveHome();
+  validatePlanweaveHome(planweaveHome);
   const importMode = managedContentImportModeSchema.parse(input.importMode ?? "replica");
   if (importMode === "fork") {
     if (!input.sourceLineage) {

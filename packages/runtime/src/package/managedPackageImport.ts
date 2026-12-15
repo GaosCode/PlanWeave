@@ -10,6 +10,7 @@ import {
 import { withProjectMutationLock } from "../fs/withProjectMutationLock.js";
 import { assertManagedWorkspaceReservation, initManagedWorkspace } from "../initWorkspace.js";
 import { writeJsonFile } from "../json.js";
+import { initializeGlobalPrompt } from "../globalPrompt.js";
 import { resolvePlanweaveHome } from "../paths.js";
 import {
   assertCurrentProjectWorkspace,
@@ -117,9 +118,7 @@ export async function importManagedPackage(options: {
           });
           staged = initialized.workspace.workspaceRoot;
           // Keep the user-level prompt initialization owned by ordinary workspace init.
-          const globalPrompt = join(planweaveHome, "config", "global-prompt.md");
-          await mkdir(join(planweaveHome, "config"), { recursive: true });
-          await cp(join(stagingRoot, "config", "global-prompt.md"), globalPrompt, { force: false });
+          await initializeGlobalPrompt(planweaveHome, stagingRoot);
         }
         const target = canvas ? workspace.packageDir : root;
         const transactionRoot = canvas ? root : planweaveHome;

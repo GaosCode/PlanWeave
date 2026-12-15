@@ -1,3 +1,4 @@
+import { isolatedHomePath } from "./homeIsolation.js";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getActiveTaskCanvasId, resolveTaskCanvasWorkspace } from "./desktop/canvasApi.js";
@@ -10,6 +11,8 @@ import {
 import type { ProjectPathsResult } from "./types.js";
 
 export function resolvePlanweaveHome(): string {
+  const isolated = isolatedHomePath(process.env.PLANWEAVE_HOME);
+  if (isolated) return isolated;
   return process.env.PLANWEAVE_HOME
     ? resolve(process.env.PLANWEAVE_HOME)
     : join(homedir(), ".planweave");

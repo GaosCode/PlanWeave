@@ -14,6 +14,8 @@ import { optionalStat } from "./fs/optionalFile.js";
 import { assertProjectGraphReplayAcknowledged } from "./plangraph/sqlite/projectGraphHistoryAdmission.js";
 import { withProjectMutationLock } from "./fs/withProjectMutationLock.js";
 import { readProjectMetadataFile } from "./projectMetadata.js";
+import { initializeGlobalPrompt } from "./globalPrompt.js";
+import { isolatedHomePath, planweaveHomeIsolation } from "./homeIsolation.js";
 import { resolvePlanweaveHome } from "./paths.js";
 import {
   assertCurrentProjectWorkspace,
@@ -162,18 +164,13 @@ async function initializeWorkspaceLocked(
         }
       }
 
-      await mkdir(join(workspace.planweaveHome, "config"), { recursive: true });
+      if (!planweaveHomeIsolation())
+        await mkdir(join(workspace.planweaveHome, "config"), { recursive: true });
       await mkdir(join(workspace.packageDir, "nodes"), { recursive: true });
       await mkdir(dirname(workspace.projectPromptFile), { recursive: true });
       await mkdir(workspace.resultsDir, { recursive: true });
 
-      if (!(await exists(join(workspace.planweaveHome, "config", "global-prompt.md")))) {
-        await writeFile(
-          join(workspace.planweaveHome, "config", "global-prompt.md"),
-          "# Global Prompt\n",
-          "utf8"
-        );
-      }
+      await initializeGlobalPrompt(workspace.planweaveHome);
       if (!(await exists(workspace.projectPromptFile))) {
         await writeFile(workspace.projectPromptFile, "# Project Prompt\n", "utf8");
       }
@@ -212,6 +209,11 @@ async function initializeWorkspaceLocked(
   };
 }
 
+function workspaceHome(override?: string): string {
+  if (override === undefined) return resolvePlanweaveHome();
+  return isolatedHomePath(override) ?? override;
+}
+
 export async function initWorkspace(options: {
   projectRoot: string;
   planweaveHome?: string;
@@ -220,7 +222,7 @@ export async function initWorkspace(options: {
   resetResults?: boolean;
   projectGraph?: boolean;
 }): Promise<InitWorkspaceResult> {
-  const planweaveHome = options.planweaveHome ?? resolvePlanweaveHome();
+  const planweaveHome = workspaceHome(options.planweaveHome);
   const rootPath = await realpath(options.projectRoot);
   let canonicalPlanweaveHome: string;
   try {
@@ -268,7 +270,7 @@ export async function initManagedWorkspace(options: {
   if (!projectName) {
     throw new Error("Managed project name must not be empty.");
   }
-  const planweaveHome = options.planweaveHome ?? resolvePlanweaveHome();
+  const planweaveHome = workspaceHome(options.planweaveHome);
   const id = createManagedProjectId(projectName);
   const workspaceRoot = join(planweaveHome, "projects", id);
   const workspace = projectWorkspacePaths({

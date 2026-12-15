@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "@planweave-ai/runtime";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
@@ -18,10 +19,12 @@ export async function openServerDatabase(
   path: string,
   busyTimeoutMs: number
 ): Promise<SqliteDatabase> {
+  planweaveHomeIsolation()?.home.directory(dirname(path));
   await mkdir(dirname(path), { recursive: true });
   const { DatabaseSync } = require("node:sqlite") as {
     DatabaseSync: new (path: string) => SqliteDatabase;
   };
+  planweaveHomeIsolation()?.home.sqlite(path);
   const database = new DatabaseSync(path);
   database.exec(
     `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busyTimeoutMs};`
