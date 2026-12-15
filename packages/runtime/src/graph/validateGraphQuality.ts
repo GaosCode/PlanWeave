@@ -1,5 +1,6 @@
 import { compilePackageGraph } from "./compileTaskGraph.js";
 import { requireMapValue } from "./requireMapValue.js";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { loadPackage } from "../package/loadPackage.js";
 import { resolvePackagePath } from "../package/resolvePackagePath.js";
@@ -395,9 +396,16 @@ function acceptanceTooWeak(
   });
 }
 
+type PromptGroupReader = (prompt: string) => Promise<string | undefined>;
+
+export async function readPromptGroupKey(path: string): Promise<string> {
+  const content = (await readFile(path, "utf8")).trim();
+  return content ? createHash("sha256").update(content).digest("hex") : "";
+}
+
 async function promptDuplicateMany(
   graph: CompiledExecutionGraph,
-  packageDir: string,
+  readGroup: PromptGroupReader,
   heuristics: "on" | "off"
 ): Promise<GraphQualityDiagnostic[]> {
   if (heuristics === "off") {
@@ -411,18 +419,12 @@ async function promptDuplicateMany(
       continue;
     }
     try {
-      const content = (
-        await readFile(
-          await resolvePackagePath(packageDir, block.prompt, { requireExisting: true }),
-          "utf8"
-        )
-      ).trim();
-      if (!content) {
-        continue;
-      }
-      const refs = refsByPrompt.get(content) ?? [];
+      const key = await readGroup(block.prompt);
+      if (key === undefined) unreadableRefs.push(ref);
+      if (!key) continue;
+      const refs = refsByPrompt.get(key) ?? [];
       refs.push(ref);
-      refsByPrompt.set(content, refs);
+      refsByPrompt.set(key, refs);
     } catch {
       unreadableRefs.push(ref);
     }
@@ -479,21 +481,32 @@ function qualityScore(errorCount: number, warningCount: number, infoCount: numbe
 export async function validateGraphQuality(
   input: ValidateGraphQualityInput
 ): Promise<GraphQualityReport> {
+  const { workspace, manifest } = await loadPackage(input.projectRoot);
+  const graph = await compilePackageGraph(manifest, workspace.packageDir, {
+    validatePromptContents: false
+  });
+  return validateGraphQualityFromGraph(
+    graph,
+    async (prompt) =>
+      readPromptGroupKey(
+        await resolvePackagePath(workspace.packageDir, prompt, { requireExisting: true })
+      ),
+    input
+  );
+}
+
+export async function validateGraphQualityFromGraph(
+  graph: CompiledExecutionGraph,
+  readGroup: PromptGroupReader,
+  input: Omit<ValidateGraphQualityInput, "projectRoot"> = {}
+): Promise<GraphQualityReport> {
   const reviewPolicy = input.reviewPolicy ?? "risk-based";
   const gatePolicy = input.gatePolicy ?? "none";
   const heuristics = input.heuristics ?? "on";
   const strict = input.strict ?? false;
   const minTaskCountForSparseCheck =
     input.minTaskCountForSparseCheck ?? DEFAULT_SPARSE_TASK_THRESHOLD;
-  const { workspace, manifest } = await loadPackage(input.projectRoot);
-  const graph = await compilePackageGraph(manifest, workspace.packageDir, {
-    validatePromptContents: false
-  });
-  const promptHeuristicDiagnostics = await promptDuplicateMany(
-    graph,
-    workspace.packageDir,
-    heuristics
-  );
+  const promptHeuristicDiagnostics = await promptDuplicateMany(graph, readGroup, heuristics);
   const diagnostics = [
     ...compileGraphDiagnostics(graph),
     missingImplementationTasks(graph),

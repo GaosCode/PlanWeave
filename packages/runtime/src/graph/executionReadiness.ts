@@ -1,4 +1,5 @@
 import { getExecutionStatus } from "../taskManager/index.js";
+import type { ExecutionStatus } from "../taskManager/executionStatus.js";
 import type {
   ExecutionReadinessDiagnostic,
   ExecutionReadinessReport,
@@ -24,7 +25,12 @@ function diagnostic(input: {
 export async function validateExecutionReadiness(options: {
   projectRoot: PackageWorkspaceRef;
 }): Promise<ExecutionReadinessReport> {
-  const status = await getExecutionStatus({ projectRoot: options.projectRoot });
+  return executionReadinessFromStatus(
+    await getExecutionStatus({ projectRoot: options.projectRoot })
+  );
+}
+
+export function executionReadinessFromStatus(status: ExecutionStatus): ExecutionReadinessReport {
   const diagnostics: ExecutionReadinessDiagnostic[] = [];
 
   if (status.currentRefs.length > 0) {

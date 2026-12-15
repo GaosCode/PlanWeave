@@ -259,7 +259,7 @@ export async function capturePackagePrompts(
       const bytes = mode === "content" ? await readFile(target) : null;
       const hash = bytes
         ? createHash("sha256").update(bytes).digest("hex")
-        : `stat:${metadata.mtimeMs}:${metadata.ctimeMs}:${metadata.size}`;
+        : `stat:${metadata.dev}:${metadata.ino}:${metadata.mtimeMs}:${metadata.ctimeMs}:${metadata.size}`;
       if (bytes) {
         const content = bytes.toString("utf8");
         for (const path of references) markdown.set(path, content);
