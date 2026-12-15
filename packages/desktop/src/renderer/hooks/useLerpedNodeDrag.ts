@@ -19,6 +19,7 @@ type UseLerpedNodeDragOptions<NodeType extends Node> = {
   onNodesChange: OnNodesChange<NodeType>;
   enabled: boolean;
   scopeKey: string;
+  scopeOwner?: object;
   alpha?: number;
   epsilon?: number;
 };
@@ -111,6 +112,7 @@ export function useLerpedNodeDrag<NodeType extends Node>({
   onNodesChange,
   enabled,
   scopeKey,
+  scopeOwner,
   alpha = DEFAULT_DRAG_LERP_ALPHA,
   epsilon = DEFAULT_DRAG_LERP_EPSILON
 }: UseLerpedNodeDragOptions<NodeType>) {
@@ -118,7 +120,7 @@ export function useLerpedNodeDrag<NodeType extends Node>({
   const latestNodesRef = useRef(nodes);
   const frameRef = useRef<number | null>(null);
   const pendingFrameRef = useRef<PendingDragFrame | null>(null);
-  const scope = useMemo(() => ({ key: scopeKey }), [scopeKey]);
+  const scope = useMemo(() => ({ key: scopeKey, owner: scopeOwner }), [scopeKey, scopeOwner]);
   const activeScopeRef = useRef<typeof scope | null>(null);
   const [systemReducedMotion, setSystemReducedMotion] = useState(supportsReducedMotion);
   const [isAnimating, setIsAnimating] = useState(false);
@@ -274,6 +276,10 @@ export function useLerpedNodeDrag<NodeType extends Node>({
           directChanges.push(withoutPosition(change));
           recordedTarget = true;
         } else {
+          if (change.type === "position" && change.dragging === false && change.position) {
+            if (targetsRef.current.delete(change.id) && targetsRef.current.size === 0)
+              clearTargets();
+          }
           directChanges.push(change);
         }
       }
@@ -286,7 +292,7 @@ export function useLerpedNodeDrag<NodeType extends Node>({
         scheduleFrame();
       }
     },
-    [onNodesChange, scheduleFrame, scope, shouldAnimate]
+    [clearTargets, onNodesChange, scheduleFrame, scope, shouldAnimate]
   );
 
   const commitDragTargets = useCallback(

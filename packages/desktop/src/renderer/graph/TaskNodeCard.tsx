@@ -33,6 +33,7 @@ import {
   PopoverTitle,
   PopoverTrigger
 } from "@/components/ui/popover";
+import { registerDragSurface } from "../hooks/graphLayoutDrag";
 import { commentActionLabel } from "../collaboration/commentViewModels";
 import { AgentEndpointSelect } from "../collaboration/AgentEndpointSelect";
 import { isUnassignedAgentEndpointSelectionId } from "../collaboration/agentEndpointPreferences";
@@ -162,6 +163,7 @@ export function TaskNodeCard({ data, selected }: NodeProps<TaskFlowNode>) {
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <Card
+          ref={registerDragSurface}
           className={cn(
             "h-auto min-h-[220px] w-[320px] border transition-[border-color,box-shadow,opacity] duration-[var(--motion-duration-fast)] ease-[var(--motion-ease-standard)]",
             statusVisual.cardClassName,

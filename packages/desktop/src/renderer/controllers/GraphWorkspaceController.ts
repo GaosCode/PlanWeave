@@ -1,3 +1,4 @@
+import type { GraphNodeDragStart } from "../hooks/graphLayoutDrag";
 import type { Dispatch, DragEvent, SetStateAction } from "react";
 import type {
   Connection,
@@ -64,6 +65,9 @@ export function useGraphWorkspaceController({
   nodeTypes,
   nodes,
   onEdgesChange,
+  dragOwner,
+  onNodeDrag,
+  onNodeDragStart,
   onNodeDragStop,
   onNodesChange,
   searchQuery,
@@ -106,6 +110,9 @@ export function useGraphWorkspaceController({
   nodeTypes: AppNodeTypes;
   nodes: AppFlowNode[];
   onEdgesChange: OnEdgesChange<Edge>;
+  dragOwner?: object;
+  onNodeDrag?: OnNodeDrag;
+  onNodeDragStart?: GraphNodeDragStart;
   onNodeDragStop: OnNodeDrag;
   onNodesChange: OnNodesChange<AppFlowNode>;
   searchQuery: string;
@@ -147,6 +154,9 @@ export function useGraphWorkspaceController({
     nodeTypes,
     nodes,
     onEdgesChange,
+    dragOwner,
+    onNodeDrag,
+    onNodeDragStart,
     onNodeDragStop,
     onNodesChange,
     onTaskPanelSelect: handleTaskPanelSelect,

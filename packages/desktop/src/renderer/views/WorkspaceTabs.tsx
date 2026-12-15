@@ -1,3 +1,4 @@
+import type { GraphNodeDragStart } from "../hooks/graphLayoutDrag";
 import type { TaskCanvasRenameHandler } from "../renameResult";
 import type { EndpointScopeCancellationState } from "../hooks/useWorkspaceAgentEndpointRun";
 import {
@@ -140,6 +141,9 @@ export type WorkspaceTabsGraphWorkspaceProps = {
   nodes: AppFlowNode[];
   onAgentPromptCopied: () => void;
   onEdgesChange: OnEdgesChange<Edge>;
+  dragOwner?: object;
+  onNodeDrag?: OnNodeDrag;
+  onNodeDragStart?: GraphNodeDragStart;
   onNodeDragStop: OnNodeDrag;
   onNodesChange: OnNodesChange<AppFlowNode>;
   onTaskPanelSelect: (taskId: string | null) => void;

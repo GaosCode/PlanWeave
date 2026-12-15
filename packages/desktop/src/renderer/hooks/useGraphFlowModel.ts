@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { Edge } from "@xyflow/react";
 import type {
@@ -69,6 +69,7 @@ type GraphFlowBlockActions = {
 };
 
 type GraphFlowState = {
+  dragOwner?: object;
   setEdges: Dispatch<SetStateAction<Edge[]>>;
   setNodes: Dispatch<SetStateAction<AppFlowNode[]>>;
   setSelectedBlock: TaskNodeData["onSelectedBlockChange"];
@@ -128,13 +129,16 @@ export function useGraphFlowModel({
     startAutoRunWithScope
   } = taskActions;
   const { saveSelectedBlockPrompt, saveSelectedBlockTitle } = blockActions;
-  const { setEdges, setNodes, setSelectedBlock } = flowState;
+  const { dragOwner, setEdges, setNodes, setSelectedBlock } = flowState;
+  const projectionOwner = useRef<object | undefined>(undefined);
   const agentEndpointFleetCatalogError = formatAgentEndpointFleetCatalogError(
     agentEndpointCatalogErrorCode,
     t
   );
 
   useEffect(() => {
+    const keepPreview = dragOwner && projectionOwner.current === dragOwner;
+    projectionOwner.current = graph ? dragOwner : undefined;
     if (!graph) {
       setNodes([]);
       setEdges([]);
@@ -191,11 +195,21 @@ export function useGraphFlowModel({
       const currentById = new Map(currentNodes.map((node) => [node.id, node]));
       return nextNodes.map((node) => {
         const current = currentById.get(node.id);
-        return current?.type === node.type ? { ...node, measured: current.measured } : node;
+        if (!current || current.type !== node.type) return node;
+        if (keepPreview && current.dragging) {
+          return {
+            ...node,
+            measured: current.measured,
+            position: current.position,
+            dragging: true
+          };
+        }
+        return { ...node, measured: current.measured };
       });
     });
     setEdges(graphEdges(graph, { activeResource }));
   }, [
+    dragOwner,
     activeResource,
     assigneeUi,
     commentUi,

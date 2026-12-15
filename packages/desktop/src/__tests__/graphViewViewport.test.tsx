@@ -12,6 +12,7 @@ import type { AppFlowNode } from "../renderer/types";
 
 const reactFlowMock = vi.hoisted(() => ({
   flowInstance: {
+    getViewport: () => ({ x: 218, y: 92, zoom: 0.75 }),
     fitView: vi.fn(),
     screenToFlowPosition: vi.fn((position: { x: number; y: number }) => ({
       x: position.x - 10,
@@ -24,6 +25,7 @@ const reactFlowMock = vi.hoisted(() => ({
 vi.mock("@xyflow/react", async () => {
   const React = await import("react");
   return {
+    useStoreApi: () => React.useMemo(() => ({ getState: vi.fn(), setState: vi.fn() }), []),
     Background: () => <div data-testid="react-flow-background" />,
     Controls: () => <div data-testid="react-flow-controls" />,
     MiniMap: () => <div data-testid="react-flow-minimap" />,
@@ -35,7 +37,10 @@ vi.mock("@xyflow/react", async () => {
       }, [props.onInit]);
       reactFlowMock.props.push(props);
       return (
-        <div data-testid="react-flow">
+        <div
+          data-testid="react-flow"
+          onMouseDownCapture={props.onMouseDownCapture as React.MouseEventHandler<HTMLDivElement>}
+        >
           <button
             type="button"
             aria-label="Canvas background"
@@ -384,6 +389,26 @@ describe("GraphView viewport fitting", () => {
 
     await waitFor(() => expect(reactFlowMock.props.length).toBeGreaterThan(0));
     expect(reactFlowMock.props.at(-1)?.onlyRenderVisibleElements).toBe(true);
+  });
+
+  it("isolates a press before the drag threshold only when the selection changes and keeps its viewport", () => {
+    const props = defaultProps({ dragOwner: {} });
+    const { rerender } = render(<GraphView {...props} />);
+    const original = screen.getByTestId("react-flow");
+    fireEvent.mouseDown(original);
+    rerender(<GraphView {...props} graph={graph("updated")} />);
+    expect(screen.getByTestId("react-flow")).toBe(original);
+    rerender(<GraphView {...props} dragOwner={{}} />);
+    const reopened = screen.getByTestId("react-flow");
+    expect(reopened).not.toBe(original);
+    expect(reactFlowMock.props.at(-1)?.defaultViewport).toEqual(
+      reactFlowMock.flowInstance.getViewport()
+    );
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(reopened);
+    fireEvent.mouseUp(window);
+    rerender(<GraphView {...props} dragOwner={{}} />);
+    expect(screen.getByTestId("react-flow")).toBe(reopened);
   });
 
   it("shows a loading placeholder instead of the empty project prompt while project data is loading", () => {

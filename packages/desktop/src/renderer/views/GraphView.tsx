@@ -1,3 +1,4 @@
+import type { GraphNodeDragStart } from "../hooks/graphLayoutDrag";
 import type { EndpointScopeCancellationState } from "../hooks/useWorkspaceAgentEndpointRun";
 import {
   useCallback,
@@ -45,7 +46,7 @@ import { styleDependencyEdgesForInteraction } from "../graph/dependencyEdgeVisua
 import { CanvasPresenceOverlay } from "../graph/CanvasPresenceOverlay";
 import type { AppEdgeTypes, AppNodeTypes } from "../graph/flowModel";
 import { sharedResourceColor } from "../graph/sharedResourceColors";
-import { useGraphViewportLifecycle } from "../hooks/useGraphViewportLifecycle";
+import { GraphDragLifecycle, useGraphViewportLifecycle } from "../hooks/useGraphViewportLifecycle";
 import { useEdgeReconnect } from "../hooks/useEdgeReconnect";
 import { ResourceInspector } from "../inspector/ResourceInspector";
 import type { AppView } from "../types";
@@ -120,6 +121,9 @@ type GraphViewProps = {
   t: ReturnType<typeof createTranslator>;
   visibleTaskIds: Set<string>;
   visibleTasks: DesktopGraphViewModel["tasks"] | undefined;
+  dragOwner?: object;
+  onNodeDrag?: OnNodeDrag;
+  onNodeDragStart?: GraphNodeDragStart;
   onNodeDragStop: OnNodeDrag;
   pinnedResource: string | null;
   onResourceHover: (name: string | null) => void;
@@ -204,6 +208,9 @@ export function GraphView({
   projectLoading,
   preserveSourceViewport,
   onEdgesChange,
+  dragOwner,
+  onNodeDrag,
+  onNodeDragStart,
   onNodeDragStop,
   onNodesChange,
   onTaskPanelSelect,
@@ -263,11 +270,23 @@ export function GraphView({
     }
     return `${graph.projectId}:${selectedCanvasId ?? "default"}`;
   }, [graph, selectedCanvasId]);
-  const { handleFlowInit, localFlowInstance } = useGraphViewportLifecycle({
+  const {
+    handleFlowInit,
+    localFlowInstance,
+    surfaceKey,
+    defaultViewport,
+    onMouseDownCapture,
+    readViewport,
+    handleNodeDragStart,
+    onTouchStartCapture
+  } = useGraphViewportLifecycle({
+    dragOwner,
     graphScopeId,
     preserveSourceViewport,
     selectedTaskPanelId,
     setFlowInstance,
+    visibleNodeIds,
+    onNodeDragStart,
     visibleNodeCount: visibleNodes.length
   });
   /**
@@ -426,6 +445,10 @@ export function GraphView({
         </div>
       ) : (
         <ReactFlow
+          key={surfaceKey}
+          defaultViewport={defaultViewport}
+          onMouseDownCapture={onMouseDownCapture}
+          onTouchStartCapture={onTouchStartCapture}
           nodes={visibleNodes}
           edges={styledVisibleEdges}
           edgeTypes={edgeTypes}
@@ -475,11 +498,14 @@ export function GraphView({
             setMiniRunPanelOpen(false);
           }}
           onSelectionChange={presence?.onSelectionChange}
+          onNodeDragStart={handleNodeDragStart}
+          onNodeDrag={onNodeDrag}
           onNodeDragStop={onNodeDragStop}
           onInit={handleFlowInit}
           proOptions={{ hideAttribution: true }}
           minZoom={0.1}
         >
+          <GraphDragLifecycle readViewport={readViewport} />
           <Background color="var(--border)" gap={24} />
           <Controls />
           <MiniMap pannable zoomable />

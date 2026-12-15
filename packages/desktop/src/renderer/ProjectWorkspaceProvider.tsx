@@ -170,11 +170,15 @@ export function ProjectWorkspaceProvider({
     selectRemoteCanvas,
     workspaceCanvasCommands
   } = useProjectWorkspaceAuthority(shellInput);
+  const dragOwner = workspaceCanvasCommands.enabled
+    ? workspaceCanvasCommands.sessionAuthority
+    : desktopProject.captureProjectSelection().selection;
   const lerpedNodeDrag = useLerpedNodeDrag({
     nodes,
     setNodes,
     onNodesChange,
     enabled: !settings.reducedMotion,
+    scopeOwner: dragOwner,
     scopeKey: JSON.stringify([
       settings.planweaveHome,
       activeView === "graph" && graphNotificationScope
@@ -830,6 +834,7 @@ export function ProjectWorkspaceProvider({
       titleSaveErrors
     },
     flowState: {
+      dragOwner,
       setEdges,
       setNodes,
       setSelectedBlock
@@ -1036,6 +1041,7 @@ export function ProjectWorkspaceProvider({
     nodeTypes,
     nodes,
     onEdgesChange,
+    dragOwner,
     onNodeDragStop: handleNodeDragStop,
     onNodesChange: lerpedNodeDrag.onNodesChange,
     searchQuery: searchController.searchQuery,
