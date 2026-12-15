@@ -39,6 +39,9 @@ patchedDependencies:
   '@electron/asar@3.4.1':
     hash: 2bee052a0492454b5b3fcadcf2ec963be1e1d2788821aca6e02b6351077c26cc
     path: patches/@electron__asar@3.4.1.patch
+  '@xyflow/system@0.0.76':
+    hash: 0d10e023c1b76d6d7a85eec335a3eb9ebbbe25193ab7733370aa08c052c0a777
+    path: patches/@xyflow__system@0.0.76.patch
   dir-compare@4.2.0:
     hash: def92076ac5babd332ca60d7c2e7bd8d3aa0a85b1a2b444c78ad1956b13645bc
     path: patches/dir-compare@4.2.0.patch
@@ -5215,7 +5218,7 @@ snapshots:
 
   '@xyflow/react@12.10.2(@types/react@19.2.15)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
     dependencies:
-      '@xyflow/system': 0.0.76
+      '@xyflow/system': 0.0.76(patch_hash=0d10e023c1b76d6d7a85eec335a3eb9ebbbe25193ab7733370aa08c052c0a777)
       classcat: 5.0.5
       react: 19.2.6
       react-dom: 19.2.6(react@19.2.6)
@@ -5224,7 +5227,7 @@ snapshots:
       - '@types/react'
       - immer
 
-  '@xyflow/system@0.0.76':
+  '@xyflow/system@0.0.76(patch_hash=0d10e023c1b76d6d7a85eec335a3eb9ebbbe25193ab7733370aa08c052c0a777)':
     dependencies:
       '@types/d3-drag': 3.0.7
       '@types/d3-interpolate': 3.0.4

@@ -1,0 +1,334 @@
+diff --git a/dist/esm/index.js b/dist/esm/index.js
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -2064,4 +2064,11 @@
+     let lastPos = { x: null, y: null };
+     let autoPanId = 0;
++    let autoPanOwner;
++    function stopAutoPan() {
++        autoPanOwner?.();
++        autoPanOwner = undefined;
++        autoPanStarted = false;
++        cancelAnimationFrame(autoPanId);
++    }
+     let dragItems = new Map();
+     let autoPanStarted = false;
+@@ -2070,4 +2077,10 @@
+     let dragStarted = false;
+     let d3Selection = null;
++    const presses = new Map();
++    function releasePress(identifier) {
++        const press = presses.get(identifier);
++        presses.delete(identifier);
++        press?.receipt?.release();
++    }
+     let abortDrag = false; // prevents unintentional dragging on multitouch
+     let nodePositionsChanged = false;
+@@ -2076,5 +2089,13 @@
+     // public functions
+     function update({ noDragClassName, handleSelector, domNode, isSelectable, nodeId, nodeClickDistance = 0, }) {
+-        d3Selection = select(domNode);
++        const binding = select(domNode);
++        d3Selection = binding;
++        function pressTargets() {
++            const { nodeLookup, nodesDraggable, multiSelectionActive } = getStoreItems();
++            if (nodeId && !multiSelectionActive && !nodeLookup.get(nodeId)?.selected) {
++                return [nodeId];
++            }
++            return Array.from(getDragItems(nodeLookup, nodesDraggable, { x: 0, y: 0 }, nodeId).keys());
++        }
+         function updateNodes({ x, y }) {
+             const { nodeLookup, nodeExtent, snapGrid, snapToGrid, nodeOrigin, onNodeDrag, onSelectionDrag, onError, updateNodePositions, } = getStoreItems();
+@@ -2151,5 +2172,6 @@
+         }
+         async function autoPan() {
+-            if (!containerBounds) {
++            const owner = autoPanOwner;
++            if (!owner || !containerBounds) {
+                 return;
+             }
+@@ -2164,11 +2186,23 @@
+                 lastPos.x = (lastPos.x ?? 0) - xMovement / transform[2];
+                 lastPos.y = (lastPos.y ?? 0) - yMovement / transform[2];
+-                if (await panBy({ x: xMovement, y: yMovement })) {
++                if (await panBy({ x: xMovement, y: yMovement }) && owner === autoPanOwner) {
+                     updateNodes(lastPos);
+                 }
+             }
+-            autoPanId = requestAnimationFrame(autoPan);
++            if (owner === autoPanOwner) {
++                autoPanId = requestAnimationFrame(autoPan);
++            }
+         }
+         function startDrag(event) {
++            stopAutoPan();
++            const { identifier } = event;
++            const interrupt = ({ touches }) => {
++                if (touches.length > 1 && Array.from(touches).some((touch) =>
++                    touch.identifier === identifier || domNode.contains(touch.target))) {
++                    stopAutoPan();
++                }
++            };
++            domNode.ownerDocument.addEventListener('touchstart', interrupt, true);
++            autoPanOwner = () => domNode.ownerDocument.removeEventListener('touchstart', interrupt, true);
+             const { nodeLookup, multiSelectionActive, nodesDraggable, transform, snapGrid, snapToGrid, selectNodesOnDrag, onNodeDragStart, onSelectionDragStart, unselectNodesAndEdges, } = getStoreItems();
+             dragStarted = true;
+@@ -2206,6 +2240,35 @@
+-            nodePositionsChanged = false;
++            if (!dragStarted) nodePositionsChanged = false;
+             dragEvent = event.sourceEvent;
++            releasePress(event.identifier);
+             if (nodeDragThreshold === 0) {
+                 startDrag(event);
++            }
++            else {
++                const targets = pressTargets();
++                const receipt = getStoreItems().onNodeDragStart?.capturePress?.(targets, event.sourceEvent);
++                const origin = transform.slice();
++                const press = {
++                    receipt,
++                    valid: true,
++                    multiTouch: event.sourceEvent.touches?.length > 1,
++                    drag: undefined,
++                    activate() {
++                        if (this.drag === dragItems) return;
++                        this.drag = dragItems;
++                        receipt?.activate(() => {
++                            if (this.drag === dragItems) stopAutoPan();
++                        });
++                    },
++                    isCurrent() {
++                        if (!this.valid) return false;
++                        if (dragStarted && this.drag === dragItems) return !receipt || receipt.isCurrent();
++                        const current = new Set(pressTargets());
++                        this.valid = (!receipt || receipt.isCurrent()) &&
++                            current.size === targets.length && targets.every((id) => current.has(id)) &&
++                            origin.every((value, index) => value === getStoreItems().transform[index]);
++                        return this.valid;
++                    },
++                };
++                presses.set(event.identifier, press);
+             }
+             const pointerPos = getPointerPosition(event.sourceEvent, { transform, snapGrid, snapToGrid, containerBounds });
+@@ -2214,4 +2277,8 @@
+         })
+             .on('drag', (event) => {
++            if (binding !== d3Selection && !dragStarted) return;
++            const press = presses.get(event.identifier);
++            if (press && (press.multiTouch || !press.isCurrent())) return;
++            if (press && dragStarted) press.activate();
+             const { autoPanOnNodeDrag, transform, snapGrid, snapToGrid, nodeDragThreshold, nodeLookup } = getStoreItems();
+             const pointerPos = getPointerPosition(event.sourceEvent, { transform, snapGrid, snapToGrid, containerBounds });
+@@ -2220,4 +2287,5 @@
+                 // if user deletes a node while dragging, we need to abort the drag to prevent errors
+                 (nodeId && !nodeLookup.has(nodeId))) {
++                stopAutoPan();
+                 abortDrag = true;
+             }
+@@ -2225,5 +2293,5 @@
+                 return;
+             }
+-            if (!autoPanStarted && autoPanOnNodeDrag && dragStarted) {
++            if (autoPanOwner && !autoPanStarted && autoPanOnNodeDrag && dragStarted) {
+                 autoPanStarted = true;
+                 autoPan();
+@@ -2236,4 +2304,5 @@
+                 const distance = Math.sqrt(x * x + y * y);
+                 if (distance > nodeDragThreshold) {
+                     startDrag(event);
++                    press?.activate();
+                 }
+@@ -2246,10 +2315,15 @@
+         })
+             .on('end', (event) => {
++            if (binding === d3Selection) {
++                const press = presses.get(event.identifier);
++                const valid = !press || press.multiTouch || press.drag === dragItems || press.isCurrent();
++                releasePress(event.identifier);
++                if (!valid) return;
++            }
+             if (!dragStarted || abortDrag) {
+                 return;
+             }
+-            autoPanStarted = false;
++            stopAutoPan();
+             dragStarted = false;
+-            cancelAnimationFrame(autoPanId);
+             if (dragItems.size > 0) {
+                 const { nodeLookup, updateNodePositions, onNodeDragStop, onSelectionDragStop } = getStoreItems();
+@@ -2283,5 +2357,8 @@
+     }
+     function destroy() {
++        stopAutoPan();
++        for (const identifier of presses.keys()) releasePress(identifier);
+         d3Selection?.on('.drag', null);
++        d3Selection = null;
+     }
+     return {
+diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
+--- a/dist/esm/index.mjs
++++ b/dist/esm/index.mjs
+@@ -2064,4 +2064,11 @@
+     let lastPos = { x: null, y: null };
+     let autoPanId = 0;
++    let autoPanOwner;
++    function stopAutoPan() {
++        autoPanOwner?.();
++        autoPanOwner = undefined;
++        autoPanStarted = false;
++        cancelAnimationFrame(autoPanId);
++    }
+     let dragItems = new Map();
+     let autoPanStarted = false;
+@@ -2070,4 +2077,10 @@
+     let dragStarted = false;
+     let d3Selection = null;
++    const presses = new Map();
++    function releasePress(identifier) {
++        const press = presses.get(identifier);
++        presses.delete(identifier);
++        press?.receipt?.release();
++    }
+     let abortDrag = false; // prevents unintentional dragging on multitouch
+     let nodePositionsChanged = false;
+@@ -2076,5 +2089,13 @@
+     // public functions
+     function update({ noDragClassName, handleSelector, domNode, isSelectable, nodeId, nodeClickDistance = 0, }) {
+-        d3Selection = select(domNode);
++        const binding = select(domNode);
++        d3Selection = binding;
++        function pressTargets() {
++            const { nodeLookup, nodesDraggable, multiSelectionActive } = getStoreItems();
++            if (nodeId && !multiSelectionActive && !nodeLookup.get(nodeId)?.selected) {
++                return [nodeId];
++            }
++            return Array.from(getDragItems(nodeLookup, nodesDraggable, { x: 0, y: 0 }, nodeId).keys());
++        }
+         function updateNodes({ x, y }) {
+             const { nodeLookup, nodeExtent, snapGrid, snapToGrid, nodeOrigin, onNodeDrag, onSelectionDrag, onError, updateNodePositions, } = getStoreItems();
+@@ -2151,5 +2172,6 @@
+         }
+         async function autoPan() {
+-            if (!containerBounds) {
++            const owner = autoPanOwner;
++            if (!owner || !containerBounds) {
+                 return;
+             }
+@@ -2164,11 +2186,23 @@
+                 lastPos.x = (lastPos.x ?? 0) - xMovement / transform[2];
+                 lastPos.y = (lastPos.y ?? 0) - yMovement / transform[2];
+-                if (await panBy({ x: xMovement, y: yMovement })) {
++                if (await panBy({ x: xMovement, y: yMovement }) && owner === autoPanOwner) {
+                     updateNodes(lastPos);
+                 }
+             }
+-            autoPanId = requestAnimationFrame(autoPan);
++            if (owner === autoPanOwner) {
++                autoPanId = requestAnimationFrame(autoPan);
++            }
+         }
+         function startDrag(event) {
++            stopAutoPan();
++            const { identifier } = event;
++            const interrupt = ({ touches }) => {
++                if (touches.length > 1 && Array.from(touches).some((touch) =>
++                    touch.identifier === identifier || domNode.contains(touch.target))) {
++                    stopAutoPan();
++                }
++            };
++            domNode.ownerDocument.addEventListener('touchstart', interrupt, true);
++            autoPanOwner = () => domNode.ownerDocument.removeEventListener('touchstart', interrupt, true);
+             const { nodeLookup, multiSelectionActive, nodesDraggable, transform, snapGrid, snapToGrid, selectNodesOnDrag, onNodeDragStart, onSelectionDragStart, unselectNodesAndEdges, } = getStoreItems();
+             dragStarted = true;
+@@ -2206,6 +2240,35 @@
+-            nodePositionsChanged = false;
++            if (!dragStarted) nodePositionsChanged = false;
+             dragEvent = event.sourceEvent;
++            releasePress(event.identifier);
+             if (nodeDragThreshold === 0) {
+                 startDrag(event);
++            }
++            else {
++                const targets = pressTargets();
++                const receipt = getStoreItems().onNodeDragStart?.capturePress?.(targets, event.sourceEvent);
++                const origin = transform.slice();
++                const press = {
++                    receipt,
++                    valid: true,
++                    multiTouch: event.sourceEvent.touches?.length > 1,
++                    drag: undefined,
++                    activate() {
++                        if (this.drag === dragItems) return;
++                        this.drag = dragItems;
++                        receipt?.activate(() => {
++                            if (this.drag === dragItems) stopAutoPan();
++                        });
++                    },
++                    isCurrent() {
++                        if (!this.valid) return false;
++                        if (dragStarted && this.drag === dragItems) return !receipt || receipt.isCurrent();
++                        const current = new Set(pressTargets());
++                        this.valid = (!receipt || receipt.isCurrent()) &&
++                            current.size === targets.length && targets.every((id) => current.has(id)) &&
++                            origin.every((value, index) => value === getStoreItems().transform[index]);
++                        return this.valid;
++                    },
++                };
++                presses.set(event.identifier, press);
+             }
+             const pointerPos = getPointerPosition(event.sourceEvent, { transform, snapGrid, snapToGrid, containerBounds });
+@@ -2214,4 +2277,8 @@
+         })
+             .on('drag', (event) => {
++            if (binding !== d3Selection && !dragStarted) return;
++            const press = presses.get(event.identifier);
++            if (press && (press.multiTouch || !press.isCurrent())) return;
++            if (press && dragStarted) press.activate();
+             const { autoPanOnNodeDrag, transform, snapGrid, snapToGrid, nodeDragThreshold, nodeLookup } = getStoreItems();
+             const pointerPos = getPointerPosition(event.sourceEvent, { transform, snapGrid, snapToGrid, containerBounds });
+@@ -2220,4 +2287,5 @@
+                 // if user deletes a node while dragging, we need to abort the drag to prevent errors
+                 (nodeId && !nodeLookup.has(nodeId))) {
++                stopAutoPan();
+                 abortDrag = true;
+             }
+@@ -2225,5 +2293,5 @@
+                 return;
+             }
+-            if (!autoPanStarted && autoPanOnNodeDrag && dragStarted) {
++            if (autoPanOwner && !autoPanStarted && autoPanOnNodeDrag && dragStarted) {
+                 autoPanStarted = true;
+                 autoPan();
+@@ -2236,4 +2304,5 @@
+                 const distance = Math.sqrt(x * x + y * y);
+                 if (distance > nodeDragThreshold) {
+                     startDrag(event);
++                    press?.activate();
+                 }
+@@ -2246,10 +2315,15 @@
+         })
+             .on('end', (event) => {
++            if (binding === d3Selection) {
++                const press = presses.get(event.identifier);
++                const valid = !press || press.multiTouch || press.drag === dragItems || press.isCurrent();
++                releasePress(event.identifier);
++                if (!valid) return;
++            }
+             if (!dragStarted || abortDrag) {
+                 return;
+             }
+-            autoPanStarted = false;
++            stopAutoPan();
+             dragStarted = false;
+-            cancelAnimationFrame(autoPanId);
+             if (dragItems.size > 0) {
+                 const { nodeLookup, updateNodePositions, onNodeDragStop, onSelectionDragStop } = getStoreItems();
+@@ -2283,5 +2357,8 @@
+     }
+     function destroy() {
++        stopAutoPan();
++        for (const identifier of presses.keys()) releasePress(identifier);
+         d3Selection?.on('.drag', null);
++        d3Selection = null;
+     }
+     return {

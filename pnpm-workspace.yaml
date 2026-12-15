@@ -46,5 +46,6 @@ allowUnusedPatches: true
 
 patchedDependencies:
   "@electron/asar@3.4.1": patches/@electron__asar@3.4.1.patch
+  "@xyflow/system@0.0.76": patches/@xyflow__system@0.0.76.patch
   "dir-compare@4.2.0": patches/dir-compare@4.2.0.patch
   "glob@7.2.3": patches/glob@7.2.3.patch
