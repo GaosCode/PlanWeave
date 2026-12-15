@@ -1,8 +1,12 @@
+import {
+  assertBackgroundTestBuild,
+  createBackgroundTestEnvironment
+} from "../../../scripts/desktop-background-test.mjs";
 import { z } from "zod";
 import { mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { withIsolatedPlanweaveHome } from "../../../../runtime/src/homeIsolation.js";
 import { initWorkspace } from "../../../../runtime/src/initWorkspace.js";
 import {
   basicManifest,
@@ -30,13 +34,34 @@ const agent = fileURLToPath(
 );
 
 /** Creates only owned temporary data; never starts an installed Desktop or a model provider. */
-export async function createTaskWorkspaceAcpSmokeFixture() {
-  const directory = await mkdtemp(join(tmpdir(), "planweave-task-workspace-acp-"));
-  const home = join(directory, "home");
+export async function createTaskWorkspaceAcpSmokeFixture(
+  directories?: Parameters<typeof createBackgroundTestEnvironment>[1]
+) {
+  assertBackgroundTestBuild();
+  const environment = createBackgroundTestEnvironment({}, directories);
+  const directory = await mkdtemp(
+    join(environment.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR, "planweave-task-workspace-acp-")
+  );
+  return withIsolatedPlanweaveHome(
+    environment.PLANWEAVE_HOME,
+    environment.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR,
+    () => prepareFixture(directory, environment)
+  );
+}
+
+async function prepareFixture(
+  directory: string,
+  environment: ReturnType<typeof createBackgroundTestEnvironment>
+) {
+  const {
+    PLANWEAVE_HOME: home,
+    PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR: userData,
+    PLANWEAVE_DESKTOP_SETTINGS_FILE: settingsFile
+  } = environment;
   const root = join(directory, "repository");
   await mkdir(root);
   process.env.PLANWEAVE_HOME = home;
-  process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE = join(home, "desktop-settings.json");
+  process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE = settingsFile;
   const init = await initWorkspace({ projectRoot: root });
   const manifest = basicManifest();
   manifest.project.title = "Isolated ACP composer lifecycle";
@@ -196,18 +221,15 @@ export async function createTaskWorkspaceAcpSmokeFixture() {
     runs.push({ name, runId, runDir, controlDir, identity: promptIdentity });
   }
   await rebuildBlockRunIndex(join(init.workspace.resultsDir, "T-001", "blocks", "B-001", "runs"));
-  const userData = join(directory, "user-data");
-  await mkdir(userData);
   const launcher = join(directory, "launch-source-electron.cjs");
   const mainEntry = fileURLToPath(new URL("../../../dist/main/main.js", import.meta.url));
   await writeFile(
     launcher,
     `${[
       'const { app } = require("electron");',
-      `app.setPath("userData", ${JSON.stringify(userData)});`,
-      `process.env.PLANWEAVE_HOME = ${JSON.stringify(home)};`,
-      `process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR = ${JSON.stringify(userData)};`,
-      `process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE = ${JSON.stringify(join(userData, "config", "desktop-settings.json"))};`,
+      'if (process.platform === "darwin") app.setActivationPolicy("accessory");',
+      'for (const key of Object.keys(process.env)) if (key.startsWith("PLANWEAVE_DESKTOP_")) delete process.env[key];',
+      `Object.assign(process.env, ${JSON.stringify(environment)});`,
       `import(${JSON.stringify(pathToFileURL(mainEntry).href)}).catch((error) => { console.error(error); app.exit(1); });`
     ].join("\n")}\n`
   );

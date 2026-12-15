@@ -43,7 +43,14 @@ const electronMock = vi.hoisted(() => {
   });
 
   return {
-    app: { getLocale: vi.fn(() => "en-US") },
+    clipboard: { readText: vi.fn(), writeText: vi.fn() },
+    app: {
+      isPackaged: false,
+      setPath: vi.fn(),
+      on: vi.fn(),
+      setActivationPolicy: vi.fn(),
+      getLocale: vi.fn(() => "en-US")
+    },
     browserWindow,
     shell: { openExternal: vi.fn() },
     windows
@@ -52,12 +59,15 @@ const electronMock = vi.hoisted(() => {
 
 vi.mock("electron", () => ({
   app: electronMock.app,
+  clipboard: electronMock.clipboard,
   BrowserWindow: electronMock.browserWindow,
   shell: electronMock.shell
 }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  electronMock.app.isPackaged = false;
+  vi.clearAllMocks();
   electronMock.browserWindow.mockClear();
   electronMock.shell.openExternal.mockClear();
   electronMock.windows.length = 0;
@@ -172,5 +182,94 @@ describe("block inspector window security", () => {
     const deniedNavigation = { preventDefault: vi.fn() };
     handleNavigation(deniedNavigation, "https://example.com/");
     expect(deniedNavigation.preventDefault).toHaveBeenCalledOnce();
+  });
+});
+
+vi.mock("../main/windowAppearance.js", () => ({
+  windowBackgroundColor: () => "#ffffff",
+  applyLiquidGlassToWindow: vi.fn()
+}));
+
+describe("desktop presentation policy", () => {
+  it.each([
+    false,
+    true
+  ])("keeps main and reused inspectors consistent (background=%s)", async (background) => {
+    vi.stubEnv("PLANWEAVE_DESKTOP_BACKGROUND_TEST", background ? "1" : undefined);
+    const { createWindow } = await import("../main/window");
+    const { openTaskInspectorWindow } = await import("../main/taskInspectorWindow");
+    const { openBlockInspectorWindow } = await import("../main/blockInspectorWindow");
+    await createWindow({ isDev: false, isSmoke: false });
+    const input = { language: "en", canvas: { projectRoot: "/isolated" } };
+    for (let i = 0; i < 2; i++) {
+      await openTaskInspectorWindow({ ...input, taskId: "T-001" });
+      await openBlockInspectorWindow({ ...input, blockRef: "T-001#B-001" });
+    }
+    expect(electronMock.windows).toHaveLength(3);
+    for (const [index, { options, window }] of electronMock.windows.entries()) {
+      expect(options).toMatchObject({ show: index === 0 && !background });
+      if (background) {
+        expect(options).toMatchObject({
+          focusable: false,
+          skipTaskbar: true,
+          webPreferences: { backgroundThrottling: false, disableDialogs: true }
+        });
+        windowOpenHandler(window)({ url: "https://github.com/GaosCode/PlanWeave/releases/latest" });
+        expect(electronMock.shell.openExternal).not.toHaveBeenCalled();
+      } else {
+        expect(options).not.toHaveProperty("focusable");
+      }
+      expect(window.show).toHaveBeenCalledTimes(index > 0 && !background ? 1 : 0);
+      expect(window.focus).toHaveBeenCalledTimes(index > 0 && !background ? 1 : 0);
+    }
+  });
+
+  it.each([
+    "PLANWEAVE_DESKTOP_BACKGROUND_TEST",
+    "PLANWEAVE_DESKTOP_SMOKE",
+    "PLANWEAVE_DESKTOP_STARTUP_SMOKE"
+  ])("isolates %s before readiness", async (flag) => {
+    vi.stubEnv(flag, "1");
+    vi.stubEnv("PLANWEAVE_HOME", "/real/home");
+    vi.stubEnv("PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR", "/real/profile");
+    vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", "/real/settings");
+    electronMock.app.isPackaged = flag !== "PLANWEAVE_DESKTOP_BACKGROUND_TEST";
+    const { configureBackgroundTest, requireForegroundDesktop } = await import(
+      "../main/backgroundTest"
+    );
+    configureBackgroundTest();
+    expect(process.env.PLANWEAVE_HOME).toContain("planweave-background-home-");
+    const profile = process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR;
+    expect(profile).toContain("planweave-background-profile-");
+    expect(process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE).toContain(profile);
+    expect(electronMock.app.setPath.mock.calls).toEqual([
+      ["userData", profile],
+      ["sessionData", profile]
+    ]);
+    if (process.platform === "darwin") {
+      expect(electronMock.app.setActivationPolicy).toHaveBeenCalledWith("accessory");
+      expect(electronMock.app.setActivationPolicy).toHaveBeenCalledBefore(electronMock.app.setPath);
+    }
+    expect(requireForegroundDesktop).toThrow("Native UI");
+    const { desktopClipboard } = await import("../main/desktopClipboard");
+    desktopClipboard.writeText("synthetic");
+    expect(desktopClipboard.readText()).toBe("synthetic");
+    expect(electronMock.clipboard.readText).not.toHaveBeenCalled();
+    expect(electronMock.clipboard.writeText).not.toHaveBeenCalled();
+  });
+
+  it("ignores inherited development flags for an installed app", async () => {
+    vi.stubEnv("PLANWEAVE_DESKTOP_BACKGROUND_TEST", "1");
+    electronMock.app.isPackaged = true;
+    const { configureBackgroundTest, desktopWindowOptions } = await import(
+      "../main/backgroundTest"
+    );
+    configureBackgroundTest();
+    expect(electronMock.app.setPath).not.toHaveBeenCalled();
+    expect(electronMock.app.setActivationPolicy).not.toHaveBeenCalled();
+    expect(desktopWindowOptions(true)).toEqual({ show: true });
+    const { desktopClipboard } = await import("../main/desktopClipboard");
+    desktopClipboard.writeText("normal");
+    expect(electronMock.clipboard.writeText).toHaveBeenCalledWith("normal");
   });
 });

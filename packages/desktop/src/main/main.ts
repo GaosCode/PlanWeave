@@ -1,8 +1,17 @@
-import { app, BrowserWindow, clipboard, ipcMain, safeStorage } from "electron";
+import { background } from "./backgroundTestStartup.js";
+import { bindBackgroundFileAccess } from "./backgroundFileAccess.js";
+import { backgroundSession, requireForegroundDesktop } from "./backgroundTest.js";
+import { guardBackgroundDownloads } from "./backgroundDownloads.js";
+import { desktopClipboard } from "./desktopClipboard.js";
+import { app, BrowserWindow, ipcMain, safeStorage } from "electron";
 import { detectCliInstallation } from "./cliInstallation.js";
 import { cliInstallCommand } from "../shared/cliInstallation.js";
 import { cliInstallationInvokeChannels } from "../shared/ipcChannels.js";
-import { shutdownDesktopAutoRuns } from "@planweave-ai/runtime";
+import {
+  isolatePlanweaveHome,
+  planweaveHomeIsolation,
+  shutdownDesktopAutoRuns
+} from "@planweave-ai/runtime";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { registerApplicationMenu } from "./appMenu.js";
@@ -45,6 +54,13 @@ import { registerCredentialStorageSettingsHandlers } from "./credentialStorage/c
 import { migrateCredentialStorage } from "./credentialStorage/credentialStorageMigration.js";
 import { mcpTunnelConfigStorePaths } from "./mcpTunnel/tunnelClientStore.js";
 import type { CredentialStorageMode } from "../shared/credentialStorageSettings.js";
+
+if (background) {
+  const { home, profile } = backgroundSession();
+  isolatePlanweaveHome(home, profile);
+  bindBackgroundFileAccess(planweaveHomeIsolation());
+  app.on("web-contents-created", (_event, contents) => guardBackgroundDownloads(contents.session));
+}
 
 const isDev = process.env.PLANWEAVE_DESKTOP_DEV_SERVER_URL !== undefined;
 const isSmoke = process.env.PLANWEAVE_DESKTOP_SMOKE === "1";
@@ -98,10 +114,6 @@ function startDesktopApplication(): void {
     console.error(caught instanceof Error ? caught.message : String(caught));
   }
 
-  if (isSmokeRun && process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR) {
-    app.setPath("userData", process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR);
-  }
-
   const preferencePaths = credentialStoragePaths("application");
   const credentialStoragePreferenceStore = new CredentialStoragePreferenceStore(
     preferencePaths.preferenceFile
@@ -109,9 +121,15 @@ function startDesktopApplication(): void {
   const activeCredentialStorageMode = credentialStoragePreferenceStore.readSync().mode;
   const activeCredentialPaths = credentialStoragePaths(activeCredentialStorageMode);
   const systemCredentialStorage: DesktopCredentialStorage = {
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encryptString: (value) => safeStorage.encryptString(value),
-    decryptString: (value) => safeStorage.decryptString(value)
+    isEncryptionAvailable: () => !background && safeStorage.isEncryptionAvailable(),
+    encryptString: (value) => {
+      requireForegroundDesktop();
+      return safeStorage.encryptString(value);
+    },
+    decryptString: (value) => {
+      requireForegroundDesktop();
+      return safeStorage.decryptString(value);
+    }
   };
   const credentialStorage = selectDesktopCredentialStorage({
     mode: activeCredentialStorageMode,
@@ -128,6 +146,7 @@ function startDesktopApplication(): void {
   // Single Desktop main process per userData profile. Runtime locks still protect
   // independent writers, while this keeps Desktop handlers and windows primary-only.
   startSingleInstanceLifecycle({
+    background,
     requestLock: () => app.requestSingleInstanceLock(),
     quit: () => app.quit(),
     onSecondInstance: (listener) => app.on("second-instance", listener),
@@ -141,9 +160,19 @@ function startDesktopApplication(): void {
       registerRuntimeStateWatchHandlers();
       registerWindowAppearanceHandlers();
       registerAppUpdateHandlers();
-      ipcMain.handle(cliInstallationInvokeChannels.detect, () => detectCliInstallation());
+      ipcMain.handle(cliInstallationInvokeChannels.detect, () =>
+        background
+          ? {
+              cli: { status: "unknown" },
+              node: { status: "unknown" },
+              npm: { status: "unknown" },
+              nodeSupported: false,
+              shellEnvironmentError: "CLI detection is disabled during background testing."
+            }
+          : detectCliInstallation()
+      );
       ipcMain.handle(cliInstallationInvokeChannels.copyInstallCommand, () =>
-        clipboard.writeText(cliInstallCommand)
+        desktopClipboard.writeText(cliInstallCommand)
       );
       registerCredentialStorageSettingsHandlers({
         store: credentialStoragePreferenceStore,
@@ -181,7 +210,7 @@ function startDesktopApplication(): void {
         coordinatorCredentialsPath: activeCredentialPaths.coordinatorCredentialsFile
       });
       registerWorkspaceExecutionHandlers({ collaboration });
-      registerApplicationMenu({ checkForUpdates: checkForAppUpdate });
+      if (!background) registerApplicationMenu({ checkForUpdates: checkForAppUpdate });
 
       app.whenReady().then(() => {
         void (async () => {
@@ -198,7 +227,7 @@ function startDesktopApplication(): void {
             console.log(JSON.stringify(result));
             return;
           }
-          void autoStartMcpTunnel();
+          if (!background) void autoStartMcpTunnel();
           if (app.isPackaged && !isSmokeRun) {
             void checkForAppUpdate();
           }
@@ -219,7 +248,7 @@ function startDesktopApplication(): void {
       });
 
       app.on("activate", () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
+        if (!background && BrowserWindow.getAllWindows().length === 0) {
           void createWindow({ isDev, isSmoke, isStartupSmoke });
         }
       });
@@ -253,7 +282,7 @@ function startDesktopApplication(): void {
       app.on("before-quit", (event) => shutdownController.handleBeforeQuit(event));
 
       app.on("window-all-closed", () => {
-        if (process.platform !== "darwin") {
+        if (background || process.platform !== "darwin") {
           app.quit();
         }
       });

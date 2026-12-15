@@ -64,9 +64,14 @@ describe("desktop renderer workflow guardrails", () => {
     expect(smokeDriverSource).toContain("assertSmokeProcess");
     expect(mainSource).toContain("app.isPackaged && !isDev && !isSmokeRun");
     expect(mainSource).toContain("delete process.env.PLANWEAVE_HOME");
-    expect(mainSource).toContain(
-      'app.setPath("userData", process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR)'
+    const policy = await readFile(resolve(sourceDir, "main", "backgroundTest.ts"), "utf8");
+    expect(policy).toContain('app.setPath("userData", profile)');
+    expect(policy).toContain('app.setPath("sessionData", profile)');
+    expect(mainSource.startsWith('import { background } from "./backgroundTestStartup.js";')).toBe(
+      true
     );
+    const startup = await readFile(resolve(sourceDir, "main", "backgroundTestStartup.ts"), "utf8");
+    expect(startup).toContain("configureBackgroundTest();");
     for (const name of [
       "smoke.ts",
       "__tests__/smoke/smokeCollaboration.ts",

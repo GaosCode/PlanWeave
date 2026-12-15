@@ -1,3 +1,8 @@
+import {
+  backgroundWebPreferences,
+  desktopWindowOptions,
+  isBackgroundTest
+} from "./backgroundTest.js";
 import { recordDesktopError } from "./desktopDiagnosticsLog.js";
 import { BrowserWindow, shell } from "electron";
 import { dirname, join, resolve, sep } from "node:path";
@@ -52,7 +57,7 @@ export function isAllowedNavigation(url: string, options: { isDev: boolean }): b
 
 export function configureExternalLinkHandling(window: Pick<BrowserWindow, "webContents">): void {
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (allowedExternalUrls.has(url)) {
+    if (!isBackgroundTest() && allowedExternalUrls.has(url)) {
       void shell.openExternal(url);
     }
     return { action: "deny" };
@@ -83,12 +88,13 @@ export async function createWindow(options: {
     height: 860,
     minWidth: 1100,
     minHeight: 720,
-    show: !options.isSmoke && !options.isStartupSmoke,
+    ...desktopWindowOptions(!options.isSmoke && !options.isStartupSmoke),
     title: "PlanWeave Desktop",
     ...windowChromeOptions(process.platform),
     transparent: isMac,
     backgroundColor: isMac ? "#00000000" : windowBackgroundColor("system"),
     webPreferences: {
+      ...backgroundWebPreferences(),
       preload: join(__dirname, "..", "preload", "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,

@@ -1,13 +1,15 @@
+import {
+  assertBackgroundTestBuild,
+  createBackgroundTestEnvironment,
+  createBackgroundTestLaunch
+} from "./desktop-background-test.mjs";
 import { spawn } from "node:child_process";
 import { cp, mkdtemp, readdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { initWorkspace } from "@planweave-ai/runtime";
+import { initWorkspace, isolatePlanweaveHome } from "@planweave-ai/runtime";
 import { assertSmokeProcess } from "./smokeProcessGate.js";
 import { startCollaborationSmokeFixture } from "./collaboration-smoke-fixture.js";
 
-const mainEntry = resolve(process.cwd(), "dist", "main", "main.js");
-const electronBin = resolve(process.cwd(), "node_modules", ".bin", "electron");
 const repoRoot = resolve(process.cwd(), "../..");
 const usePackagedApp = process.env.PLANWEAVE_DESKTOP_SMOKE_PACKAGED === "1";
 const localCollaborationOnly = process.argv.includes("--local-collaboration");
@@ -44,10 +46,15 @@ async function packageCurrentDesktopApp(
   });
 }
 
-const smokeHome = await mkdtemp(join(tmpdir(), "planweave-desktop-smoke-home-"));
-const smokeUserData = await mkdtemp(join(tmpdir(), "planweave-desktop-smoke-user-data-"));
-const smokeProjectRoot = await mkdtemp(join(tmpdir(), "planweave-desktop-smoke-project-"));
+const launch = usePackagedApp ? null : await createBackgroundTestLaunch();
+const background = launch?.env ?? createBackgroundTestEnvironment();
+const smokeHome = background.PLANWEAVE_HOME;
+isolatePlanweaveHome(smokeHome, background.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR);
+const smokeProjectRoot = await mkdtemp(
+  join(background.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR, "planweave-desktop-smoke-project-")
+);
 process.env.PLANWEAVE_HOME = smokeHome;
+process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE = background.PLANWEAVE_DESKTOP_SETTINGS_FILE;
 const init = await initWorkspace({ projectRoot: smokeProjectRoot });
 
 await cp(
@@ -84,15 +91,16 @@ if (usePackagedApp && localCollaborationOnly) {
   await packageCurrentDesktopApp(appendOutput);
 }
 
-const smokeCommand = usePackagedApp ? await resolvePackagedExecutable() : electronBin;
-const smokeArgs = usePackagedApp ? [] : [mainEntry];
-
 try {
+  const smokeCommand = launch?.executablePath ?? (await resolvePackagedExecutable());
+  if (!launch) assertBackgroundTestBuild(resolve(smokeCommand, "../../Resources/app.asar"));
+  const smokeArgs = launch?.args ?? [
+    `--user-data-dir=${background.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR}`
+  ];
   const child = spawn(smokeCommand, smokeArgs, {
     cwd: process.cwd(),
     env: {
-      ...process.env,
-      PLANWEAVE_HOME: smokeHome,
+      ...background,
       PLANWEAVE_DESKTOP_SMOKE_PROJECT_ROOT: smokeProjectRoot,
       PLANWEAVE_DESKTOP_SMOKE_EXTERNAL_PROMPT_PATH: join(
         init.workspace.packageDir,
@@ -100,7 +108,6 @@ try {
         "T-001",
         "prompt.md"
       ),
-      PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR: smokeUserData,
       PLANWEAVE_DESKTOP_SMOKE: "1",
       ...(localCollaborationOnly
         ? {

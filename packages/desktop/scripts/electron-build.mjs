@@ -1,3 +1,4 @@
+import { backgroundFileAccessPlugin } from "./background-file-access.mjs";
 import { rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -41,7 +42,7 @@ export function electronBuildOptions(onBuildEnd) {
   return {
     main: {
       ...commonOptions,
-      plugins: buildEndPlugin("main", onBuildEnd),
+      plugins: [backgroundFileAccessPlugin, ...buildEndPlugin("main", onBuildEnd)],
       entryPoints: [resolve(desktopPackageRoot, "src", "main", "main.ts")],
       outfile: resolve(distMainDir, "main.js")
     },

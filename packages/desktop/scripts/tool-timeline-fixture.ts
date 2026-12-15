@@ -5,6 +5,7 @@ import { normalizedRunnerEventSchema } from "../../runtime/src/autoRun/normalize
 import { getRunRecord } from "../../runtime/src/desktop/recordsApi.js";
 import { acpToolTimelineFixture } from "../src/__tests__/helpers/acpToolTimelineFixture.js";
 import { createTaskWorkspaceAcpSmokeFixture } from "../src/__tests__/helpers/taskWorkspaceAcpSmokeFixture.js";
+import { createTestDirectories } from "../../../scripts/test-temporary-directories.mjs";
 
 const [action = "create", fixturePath, revision = "streamed"] = process.argv.slice(2);
 const safeRevision = revision.replaceAll(/[^a-zA-Z0-9_]/g, "_");
@@ -15,9 +16,10 @@ const fixtureSchema = z.object({
 });
 if (action !== "create" && action !== "update") throw new Error("Expected create or update");
 if (action === "update" && !fixturePath) throw new Error("Pass the owned fixture.json path");
+const directories = createTestDirectories();
 const fixture =
   action === "create"
-    ? await createTaskWorkspaceAcpSmokeFixture()
+    ? await createTaskWorkspaceAcpSmokeFixture(directories)
     : fixtureSchema.parse(JSON.parse(await readFile(fixturePath!, "utf8")));
 process.env.PLANWEAVE_HOME = fixture.home;
 for (const run of fixture.runs) {
@@ -79,3 +81,4 @@ for (const run of fixture.runs) {
     throw new Error("Expected the appended tool update in the projected output");
 }
 process.stdout.write(`${JSON.stringify(fixture, null, 2)}\n`);
+directories.detach();

@@ -5,6 +5,7 @@ import { context } from "esbuild";
 import { resolve } from "node:path";
 import { createServer } from "vite";
 import { createDesktopDevelopmentLaunchEnvironment } from "./desktop-launch-environment.mjs";
+import { createTestDirectories } from "../../../scripts/test-temporary-directories.mjs";
 import {
   desktopPackageRoot,
   electronBuildOptions,
@@ -22,12 +23,14 @@ let viteServer;
 let buildContexts = [];
 
 function launchElectron(rendererUrl) {
+  const directories = createTestDirectories();
   const child = spawn(electronPath, [resolve(desktopPackageRoot, "dist", "main", "main.js")], {
     cwd: desktopPackageRoot,
-    env: createDesktopDevelopmentLaunchEnvironment(rendererUrl),
+    env: createDesktopDevelopmentLaunchEnvironment(rendererUrl, directories),
     stdio: "inherit"
   });
   electronProcess = child;
+  child.once("close", directories.cleanup);
   child.once("error", (error) => {
     console.error(error);
     void shutdown(1);

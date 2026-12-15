@@ -1,3 +1,8 @@
+import {
+  backgroundWebPreferences,
+  desktopWindowOptions,
+  isBackgroundTest
+} from "./backgroundTest.js";
 import { BrowserWindow, app } from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +61,7 @@ export async function openBlockInspectorWindow(
   const key = `${home.generation}:${JSON.stringify(input.canvas.expectedIdentity)}:${blockWindowKey(input)}`;
   const existing = blockInspectorWindows.get(key);
   if (existing && !existing.isDestroyed()) {
-    existing.focus();
+    if (!isBackgroundTest()) existing.focus();
     return;
   }
 
@@ -66,10 +71,11 @@ export async function openBlockInspectorWindow(
     height: 780,
     minWidth: 480,
     minHeight: 520,
-    show: false,
+    ...desktopWindowOptions(false),
     title: createNativeTranslator(input.language, app.getLocale()).blockInspectorTitle,
     backgroundColor: "#ffffff",
     webPreferences: {
+      ...backgroundWebPreferences(),
       preload: join(__dirname, "..", "preload", "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -86,5 +92,5 @@ export async function openBlockInspectorWindow(
   blockInspectorWindows.set(key, window);
   window.on("closed", () => blockInspectorWindows.delete(key));
   await loadBlockWindow(window, input, devServerUrl);
-  window.show();
+  if (!isBackgroundTest()) window.show();
 }

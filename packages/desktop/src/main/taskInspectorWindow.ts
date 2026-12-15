@@ -1,3 +1,8 @@
+import {
+  backgroundWebPreferences,
+  desktopWindowOptions,
+  isBackgroundTest
+} from "./backgroundTest.js";
 import { BrowserWindow, app } from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +59,7 @@ export async function openTaskInspectorWindow(input: OpenTaskInspectorWindowInpu
   const key = `${home.generation}:${JSON.stringify(input.canvas.expectedIdentity)}:${taskWindowKey(input)}`;
   const existing = taskInspectorWindows.get(key);
   if (existing && !existing.isDestroyed()) {
-    existing.focus();
+    if (!isBackgroundTest()) existing.focus();
     return;
   }
 
@@ -64,10 +69,11 @@ export async function openTaskInspectorWindow(input: OpenTaskInspectorWindowInpu
     height: 780,
     minWidth: 480,
     minHeight: 520,
-    show: false,
+    ...desktopWindowOptions(false),
     title: createNativeTranslator(input.language, app.getLocale()).taskInspectorTitle,
     backgroundColor: "#ffffff",
     webPreferences: {
+      ...backgroundWebPreferences(),
       preload: join(__dirname, "..", "preload", "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -84,5 +90,5 @@ export async function openTaskInspectorWindow(input: OpenTaskInspectorWindowInpu
   taskInspectorWindows.set(key, window);
   window.on("closed", () => taskInspectorWindows.delete(key));
   await loadTaskWindow(window, input, devServerUrl);
-  window.show();
+  if (!isBackgroundTest()) window.show();
 }

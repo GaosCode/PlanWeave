@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-import { access, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import {
+  assertBackgroundTestBuild,
+  createBackgroundTestEnvironment
+} from "./desktop-background-test.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listPackage } from "@electron/asar";
@@ -60,6 +63,7 @@ function buildSmokeEnvironment(smokeHome, smokeUserData, startupReportPath) {
   }
   return {
     ...environment,
+    PLANWEAVE_DESKTOP_BACKGROUND_TEST: "1",
     PLANWEAVE_HOME: smokeHome,
     PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR: smokeUserData,
     PLANWEAVE_DESKTOP_STARTUP_SMOKE: "1",
@@ -387,17 +391,22 @@ async function verifyPackagedExtraResources(appAsarPath) {
 }
 
 async function smokeLaunch(executablePath, platform) {
-  const smokeHome = await mkdtemp(join(tmpdir(), "planweave-packaged-smoke-home-"));
-  const smokeUserData = await mkdtemp(join(tmpdir(), "planweave-packaged-smoke-user-data-"));
+  const background = createBackgroundTestEnvironment({});
+  const { PLANWEAVE_HOME: smokeHome, PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR: smokeUserData } =
+    background;
   const startupReportPath = join(smokeUserData, "startup-ready.json");
   const launchArgs = platform === "linux" ? ["--no-sandbox"] : [];
+  launchArgs.push(`--user-data-dir=${smokeUserData}`);
   const startupBudgetMs = packagedStartupBudgetMs(platform);
   const startupStartedAt = Date.now();
   const { child, tree } = spawnManagedProcess({
     command: executablePath,
     args: launchArgs,
     cwd: repoRoot,
-    env: buildSmokeEnvironment(smokeHome, smokeUserData, startupReportPath),
+    env: {
+      ...buildSmokeEnvironment(smokeHome, smokeUserData, startupReportPath),
+      ...background
+    },
     graceMs: 1_000,
     ...(platform === "win32" ? { windowsJobLaunchStrategy: "launcher-job-inheritance" } : {})
   });
@@ -572,6 +581,7 @@ try {
   const packagedApp = await resolvePackagedApp();
   stage = "verify-asar";
   await verifyAsarContents(packagedApp.appAsarPath);
+  assertBackgroundTestBuild(packagedApp.appAsarPath);
   stage = "verify-extra-resources";
   await verifyPackagedExtraResources(packagedApp.appAsarPath);
   stage = "verify-startup";

@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "@planweave-ai/runtime";
 import { randomUUID } from "node:crypto";
 import {
   createServer,
@@ -73,7 +74,9 @@ async function listen(server: HttpServer): Promise<{ origin: string; close: () =
 export async function startCollaborationSmokeFixture(
   input: FixtureInput
 ): Promise<CollaborationSmokeFixture> {
-  const dataDirectory = await mkdtemp(join(tmpdir(), "planweave-desktop-collaboration-server-"));
+  const dataDirectory = await mkdtemp(
+    join(planweaveHomeIsolation()?.home.root ?? tmpdir(), "planweave-desktop-collaboration-server-")
+  );
   const httpServer = createServer();
   const controlKey = randomUUID();
   let failNextWorkspacePicker = false;
