@@ -67,6 +67,15 @@ describe("desktop renderer workflow guardrails", () => {
     expect(mainSource).toContain(
       'app.setPath("userData", process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR)'
     );
+    for (const name of [
+      "smoke.ts",
+      "__tests__/smoke/smokeCollaboration.ts",
+      "__tests__/smoke/smokeCollaborationAccessibility.ts",
+      "__tests__/smoke/smokeRemoteAgentCatalog.ts"
+    ]) {
+      const driver = await readFile(resolve(sourceDir, "main", name), "utf8");
+      expect(driver).not.toMatch(/steal:|\.show\(|webContents\.focus\(|sendInputEvent/);
+    }
     expect(mainSource).toContain("app.requestSingleInstanceLock()");
   });
 
