@@ -40,6 +40,14 @@ describe("desktop single-instance lifecycle", () => {
     expect(startPrimary).toHaveBeenCalledOnce();
   });
 
+  it("leaves a background primary untouched on repeated launch", () => {
+    const { lifecycle, secondInstanceListener } = createLifecycle(true);
+    startSingleInstanceLifecycle({ ...lifecycle, background: true });
+    secondInstanceListener()?.();
+    expect(lifecycle.startPrimary).toHaveBeenCalledOnce();
+    expect(lifecycle.getPrimaryWindow).not.toHaveBeenCalled();
+  });
+
   it.each([
     { minimized: true, restores: 1 },
     { minimized: false, restores: 0 }

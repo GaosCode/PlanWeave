@@ -1,8 +1,9 @@
-import { readFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
-import { resolve } from "node:path";
+import { createTestDirectories } from "../../../../scripts/test-temporary-directories.mjs";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const desktopRoot = resolve(import.meta.dirname, "../..");
 
@@ -165,4 +166,165 @@ describe("desktop development command", () => {
     failedKillChild.emit("exit", 0, null);
     expect(failedKillParent.exitCode).toBe(1);
   });
+});
+
+it("creates fresh background child profiles without inheriting smoke or renderer targets", async () => {
+  const { createBackgroundTestEnvironment } = await importScript<{
+    createBackgroundTestEnvironment: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+  }>("desktop-background-test.mjs");
+  const inherited = {
+    HOME: "/real",
+    CODEX_HOME: "/real",
+    XDG_CONFIG_HOME: "/real",
+    PLANWEAVE_HOME: "/real",
+    PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR: "/real",
+    PLANWEAVE_DESKTOP_SETTINGS_FILE: "/real",
+    PLANWEAVE_DESKTOP_DEV_SERVER_URL: "http://localhost:5173/",
+    PLANWEAVE_DESKTOP_SMOKE: "1"
+  };
+  const first = createBackgroundTestEnvironment(inherited);
+  const next = createBackgroundTestEnvironment(first);
+  expect(first.PLANWEAVE_DESKTOP_BACKGROUND_SESSION).toBeDefined();
+  expect(first.PLANWEAVE_DESKTOP_BACKGROUND_SESSION).not.toEqual(
+    next.PLANWEAVE_DESKTOP_BACKGROUND_SESSION
+  );
+  expect(first.PLANWEAVE_DESKTOP_BACKGROUND_TEST).toBe("1");
+  expect(first.PLANWEAVE_DESKTOP_DEV_SERVER_URL).toBeUndefined();
+  expect(first.PLANWEAVE_DESKTOP_SMOKE).toBeUndefined();
+  for (const key of [
+    "HOME",
+    "CODEX_HOME",
+    "XDG_CONFIG_HOME",
+    "PLANWEAVE_HOME",
+    "PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR",
+    "PLANWEAVE_DESKTOP_SETTINGS_FILE"
+  ] as const) {
+    expect(inherited[key]).toBe("/real");
+    expect(first[key]).toContain("planweave-background-");
+    expect(first[key]).not.toEqual(next[key]);
+  }
+});
+
+it("rejects an old main or preload before launching packaged background checks", async () => {
+  const { createPackage } = await import("@electron/asar");
+  const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { assertBackgroundTestBuild } = await importScript<{
+    assertBackgroundTestBuild: (path: string) => void;
+  }>("desktop-background-test.mjs");
+  const root = await mkdtemp(resolve(tmpdir(), "planweave-guard-"));
+  const source = resolve(root, "source");
+  for (const part of ["main", "preload"]) {
+    await mkdir(resolve(source, "dist", part), { recursive: true });
+  }
+  for (const missing of ["main", "session", "download", "filesystem", "preload", "neither"]) {
+    const asar = resolve(root, `${missing}.asar`);
+    await writeFile(
+      resolve(source, "dist/main/main.js"),
+      [
+        missing === "main" ? "" : "PLANWEAVE_DESKTOP_BACKGROUND_TEST",
+        missing === "session" ? "" : "PLANWEAVE_DESKTOP_BACKGROUND_SESSION",
+        missing === "download" ? "" : "will-download",
+        missing === "filesystem" ? "" : "Background filesystem isolation is not initialized."
+      ].join(" ")
+    );
+    await writeFile(
+      resolve(source, "dist/preload/preload.js"),
+      missing === "preload" ? "old" : "--planweave-background-test"
+    );
+    await createPackage(source, asar);
+    if (missing === "neither") expect(() => assertBackgroundTestBuild(asar)).not.toThrow();
+    else expect(() => assertBackgroundTestBuild(asar)).toThrow("Rebuild Desktop");
+  }
+});
+
+const handlers = vi.hoisted(
+  () => new Map<string, (event: object, payload?: unknown) => Promise<unknown>>()
+);
+vi.mock("electron", () => ({
+  app: {
+    isPackaged: false,
+    setActivationPolicy: vi.fn(),
+    setPath: vi.fn(),
+    on: vi.fn(),
+    exit: vi.fn()
+  },
+  ipcMain: {
+    handle: (channel: string, handler: (event: object, payload?: unknown) => Promise<unknown>) =>
+      handlers.set(channel, handler)
+  },
+  BrowserWindow: { getAllWindows: () => [] }
+}));
+
+it("rejects a replaced launch directory before assigning Electron paths", async () => {
+  const { createBackgroundTestEnvironment } = await importScript<{
+    createBackgroundTestEnvironment: (
+      env: NodeJS.ProcessEnv,
+      directories: ReturnType<typeof createTestDirectories>
+    ) => Record<string, string>;
+  }>("desktop-background-test.mjs");
+  const directories = createTestDirectories();
+  const env = createBackgroundTestEnvironment({}, directories);
+  const home = env.PLANWEAVE_HOME;
+  await rename(home, `${home}-saved`);
+  await mkdir(home);
+  await writeFile(join(home, "sentinel"), "replacement");
+  const { configureBackgroundTest } = await import("../main/backgroundTest");
+  const { app } = await import("electron");
+  vi.stubEnv("PLANWEAVE_DESKTOP_BACKGROUND_TEST", "1");
+  vi.stubEnv("PLANWEAVE_DESKTOP_BACKGROUND_SESSION", env.PLANWEAVE_DESKTOP_BACKGROUND_SESSION);
+  try {
+    expect(configureBackgroundTest).toThrow("identity mismatch");
+    expect(app.setPath).not.toHaveBeenCalled();
+    expect(directories.cleanup).toThrow("Test directory cleanup failed");
+    expect(await readFile(join(home, "sentinel"), "utf8")).toBe("replacement");
+    await expect(readdir(env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR)).rejects.toMatchObject({
+      code: "ENOENT"
+    });
+    directories.cleanup();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps windows hidden and fails the background run on activation, show or focus", async () => {
+  const { app } = await import("electron");
+  const { configureBackgroundTest, desktopWindowOptions, backgroundWebPreferences } = await import(
+    "../main/backgroundTest"
+  );
+  const events = new EventEmitter();
+  const window = Object.assign(new EventEmitter(), { id: 7 });
+  vi.mocked(app.on).mockImplementation((name: string, listener: (...args: unknown[]) => void) => {
+    events.on(name, listener);
+    return app;
+  });
+  vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  for (const key of [
+    "PLANWEAVE_HOME",
+    "PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR",
+    "PLANWEAVE_DESKTOP_SETTINGS_FILE",
+    "PLANWEAVE_DESKTOP_BACKGROUND_SESSION"
+  ])
+    vi.stubEnv(key, undefined);
+  vi.stubEnv("PLANWEAVE_DESKTOP_BACKGROUND_TEST", "1");
+  try {
+    configureBackgroundTest();
+    expect(desktopWindowOptions(true)).toEqual({
+      show: false,
+      focusable: false,
+      skipTaskbar: true
+    });
+    expect(backgroundWebPreferences().disableDialogs).toBe(true);
+    events.emit("browser-window-created", {}, window);
+    expect(app.exit).not.toHaveBeenCalled();
+    window.emit("show");
+    window.emit("focus");
+    events.emit("did-become-active");
+    expect(app.exit).toHaveBeenCalledTimes(3);
+    expect(app.exit).toHaveBeenCalledWith(1);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
 });

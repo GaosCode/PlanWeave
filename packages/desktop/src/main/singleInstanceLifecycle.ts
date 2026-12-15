@@ -5,6 +5,7 @@ export type SingleInstanceWindow = {
 };
 
 export type SingleInstanceLifecycle = {
+  background?: boolean;
   requestLock(): boolean;
   quit(): void;
   onSecondInstance(listener: () => void): void;
@@ -19,6 +20,7 @@ export function startSingleInstanceLifecycle(lifecycle: SingleInstanceLifecycle)
   }
 
   lifecycle.onSecondInstance(() => {
+    if (lifecycle.background) return;
     const existing = lifecycle.getPrimaryWindow();
     if (!existing) {
       return;
