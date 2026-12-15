@@ -4,7 +4,8 @@ import type { ProjectIdentity } from "../projectInstance.js";
 import { canvasFieldEdit, canvasEditTargetPrompts } from "./canvasPromptEdit.js";
 import { withLegacyLayoutWork } from "./sqlite/legacyLayoutSearch.js";
 import { legacyCommittedFieldSource } from "./legacyFieldManifestVersion.js";
-import { packageFilePath } from "./packageRepository.js";
+import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
+import { appliedHistoryReplay, commitCanvasPublication } from "./canvasPublication.js";
 import type { CanvasCursor } from "./sqlite/canvasPublication.js";
 import { captureRemovedPromptLinks, preparePromptLinkMutation } from "./promptLinkHistory.js";
 import { assertCurrentCanvasWorkspace } from "../package/assertCurrentCanvasWorkspace.js";
@@ -53,7 +54,6 @@ import {
 } from "./reviewPipelinePromptWrites.js";
 import { defaultPlanGraphIndexPath } from "./sqlite/indexPath.js";
 import {
-  appliedProjectGraphCommand,
   executeProjectGraphCommand,
   pendingProjectGraphReplayConflict,
   type ProjectGraphHistoryReplay
@@ -77,8 +77,7 @@ import type { LoadedPlanGraphPackage } from "./packageRepository.js";
 import type {
   PlanGraphCommandDependencies,
   PlanGraphOperationLog,
-  PlanGraphOperationLogEntry,
-  ProjectGraphHistorySettlement
+  PlanGraphOperationLogEntry
 } from "./ports.js";
 
 export type ExecutePlanGraphCommandOptions = {
@@ -698,6 +697,22 @@ async function executePlanGraphCommandLocked(
       settled.canvas ? "canvas-replay" : "replay"
     );
   const affected = affectedRefs(options.command, mutation, loaded, handler);
+  const cursor =
+    canvasReplay && replaySettlement && !replaySettlement.recovery && !canvasReplay.legacySource
+      ? { direction: canvasReplay.direction, entry: replaySettlement.entry }
+      : replayCursor;
+  if ((recordOperation || cursor) && assertWorkspaceWriteAuthority()) {
+    return commitCanvasPublication({
+      loaded,
+      command: options.command,
+      mutation,
+      inverse,
+      affected,
+      dependencies,
+      cursor,
+      indexPath: options.indexPath
+    });
+  }
   const editLog =
     editRecovery &&
     (
@@ -1009,31 +1024,6 @@ function emptyHistory(direction: "undo" | "redo"): PlanGraphCommandResult {
     command: { type: "updateLayout", layoutScope: "desktop", layout: null },
     diagnostics: [diagnostic("history_empty", `No command to ${direction}.`)]
   });
-}
-
-function appliedHistoryReplay(
-  replay: Extract<ProjectGraphHistorySettlement, { kind: "replayed" }>
-): AppliedPlanGraphCommand {
-  if (!replay.canvas) {
-    return {
-      ...appliedProjectGraphCommand(replay.workspace, replay.command, replay.graphVersion),
-      operationId: replay.operationId
-    };
-  }
-  return {
-    ok: true,
-    workspaceRef: replay.workspace,
-    graphVersion: replay.graphVersion,
-    packageFingerprint: replay.canvas.packageFingerprint,
-    command: replay.command,
-    inverse: replay.canvas.inverse,
-    affected: replay.canvas.contentChanged ? replay.canvas.affected : emptyAffectedRefs(),
-    changedPaths: replay.canvas.contentChanged
-      ? replay.canvas.affected.packageFiles.map((path) => packageFilePath(replay.workspace, path))
-      : [],
-    diagnostics: [],
-    operationId: replay.operationId
-  };
 }
 
 async function replayPlanGraphHistory(

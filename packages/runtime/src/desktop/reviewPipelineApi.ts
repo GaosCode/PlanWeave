@@ -7,7 +7,7 @@ import {
   writePromptSideEffects
 } from "../graph/mutation.js";
 import { loadPackage } from "../package/loadPackage.js";
-import { executePlanGraphCommand, type PlanGraphCommandResult } from "../plangraph/index.js";
+import { executeDesktopPlanGraphCommand } from "./graph/editModelCommand.js";
 import { resolvePackagePath } from "../package/resolvePackagePath.js";
 import { normalizeReviewPipelineStepContent } from "./reviewPipelineStepContent.js";
 import { invalidateDesktopProjectProjection } from "./graph/projectProjectionModel.js";
@@ -45,20 +45,6 @@ function nextReviewBlockId(task: ManifestTaskNode, used: Set<string>): string {
 
 function promptPath(taskId: string, blockId: string): string {
   return `nodes/${taskId}/blocks/${blockId}.prompt.md`;
-}
-
-async function graphEditResult(
-  projectRoot: PackageWorkspaceRef,
-  result: PlanGraphCommandResult
-): Promise<GraphEditResult> {
-  const { manifest } = await loadPackage(projectRoot);
-  const graph = compileTaskGraph(manifest);
-  return {
-    ok: result.ok && graph.diagnostics.errors.length === 0,
-    affectedTasks: result.ok ? result.affected.tasks : [],
-    diagnostics: result.ok ? graph.diagnostics.errors : result.diagnostics,
-    graph
-  };
 }
 
 function normalizeTrigger(value: ReviewTriggerCondition | undefined): ReviewTriggerCondition {
@@ -149,18 +135,13 @@ export async function updateReviewPipeline(
 ): Promise<GraphEditResult> {
   const { manifest } = await loadPackage(projectRoot);
   const mutation = buildReviewPipelineMutation(manifest, taskId, input);
-  const result = await executePlanGraphCommand({
-    projectRoot,
-    command: {
-      type: "updateReviewPipeline",
-      taskId: mutation.taskId,
-      packageDefaults: mutation.packageDefaults,
-      reviewBlocks: mutation.reviewBlocks,
-      promptMarkdownByBlockId: mutation.promptMarkdownByBlockId
-    }
+  return executeDesktopPlanGraphCommand(projectRoot, {
+    type: "updateReviewPipeline",
+    taskId: mutation.taskId,
+    packageDefaults: mutation.packageDefaults,
+    reviewBlocks: mutation.reviewBlocks,
+    promptMarkdownByBlockId: mutation.promptMarkdownByBlockId
   });
-  invalidateDesktopProjectProjection(projectRoot);
-  return graphEditResult(projectRoot, result);
 }
 
 type BuiltReviewPipelineMutation = {

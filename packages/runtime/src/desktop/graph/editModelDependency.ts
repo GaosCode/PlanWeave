@@ -1,3 +1,5 @@
+import type { DesktopLayoutIntent } from "../types/desktopLayoutSchema.js";
+import { assertWorkspaceWriteAuthority } from "../../fs/workspaceWriteAuthority.js";
 import { parseBlockRef } from "../../graph/compileTaskGraph.js";
 import { commitPlanPackageGraphMutation } from "../../graph/editGraph.js";
 import {
@@ -32,6 +34,8 @@ export async function removeTaskNode(
   if (blocked) {
     return blocked;
   }
+  if (assertWorkspaceWriteAuthority())
+    return executeDesktopPlanGraphCommand(projectRoot, { type: "removeTask", taskId });
   const layout = await getDesktopLayout(projectRoot);
   return executeDesktopPlanGraphCommand(projectRoot, {
     type: "removeTask",
@@ -198,12 +202,13 @@ export async function addDependencyEdge(
   fromTaskId: string,
   toTaskId: string,
   baseGraphVersion?: string,
-  layoutSnapshot?: DesktopLayout
+  layoutSnapshot?: DesktopLayout,
+  layoutIntent?: DesktopLayoutIntent
 ): Promise<GraphEditResult> {
   return executeDesktopPlanGraphCommand(
     projectRoot,
     { type: "addTaskDependency", fromTaskId, toTaskId, baseGraphVersion },
-    { layoutSnapshot }
+    { layoutSnapshot, layoutIntent }
   );
 }
 
@@ -212,12 +217,13 @@ export async function removeDependencyEdge(
   fromTaskId: string,
   toTaskId: string,
   baseGraphVersion?: string,
-  layoutSnapshot?: DesktopLayout
+  layoutSnapshot?: DesktopLayout,
+  layoutIntent?: DesktopLayoutIntent
 ): Promise<GraphEditResult> {
   return executeDesktopPlanGraphCommand(
     projectRoot,
     { type: "removeTaskDependency", fromTaskId, toTaskId, baseGraphVersion },
-    { layoutSnapshot }
+    { layoutSnapshot, layoutIntent }
   );
 }
 
@@ -228,7 +234,8 @@ export async function reconnectDependencyEdge(
   newFromTaskId: string,
   newToTaskId: string,
   baseGraphVersion?: string,
-  layoutSnapshot?: DesktopLayout
+  layoutSnapshot?: DesktopLayout,
+  layoutIntent?: DesktopLayoutIntent
 ): Promise<GraphEditResult> {
   return executeDesktopPlanGraphCommand(
     projectRoot,
@@ -240,6 +247,6 @@ export async function reconnectDependencyEdge(
       newToTaskId,
       baseGraphVersion
     },
-    { layoutSnapshot }
+    { layoutSnapshot, layoutIntent }
   );
 }

@@ -1,8 +1,8 @@
-import { cp, readFile, rename, writeFile } from "node:fs/promises";
+import { cp, readFile, rename, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { files, history, layoutGate, setup } from "./support/publicationFixture.js";
+import { files, gate, history, layoutGate, setup } from "./support/publicationFixture.js";
 
 describe.each(["managed", "external"] as const)("desktop layout publication in %s", (kind) => {
   it("keeps project canvas selection independent from desktop layout history", async () => {
@@ -170,6 +170,91 @@ describe.each(["managed", "external"] as const)("desktop layout publication in %
       ]);
     });
   });
+  it.each([
+    "delete",
+    "restore",
+    "add",
+    "dependency",
+    "early-target",
+    "early-replace",
+    "target",
+    "replace",
+    "remove",
+    "move"
+  ] as const)("preserves concurrent layout changes for %s", async (op) => {
+    const { runtime, workspace, bridge, ref, root, owner, base } = await setup(kind);
+    const add = (title: string) =>
+      bridge.addTaskNode(ref, {
+        title,
+        blockTypes: ["implementation"],
+        promptMarkdown: title,
+        layoutPosition: { x: 22, y: 33 }
+      });
+    expect(await add("Peer")).toMatchObject({ ok: true });
+    if (op === "restore")
+      expect(await bridge.removeTaskNode(ref, "T-INITIAL")).toMatchObject({ ok: true });
+    const path = join(workspace.workspaceRoot, "desktop", "layout.json");
+    const layout = await runtime.getDesktopLayout(workspace);
+    const content = await files(workspace.packageDir);
+    const before = history(root);
+    const edited = {
+      ...layout,
+      nodes: layout.nodes.map((node) =>
+        node.nodeId === (op.endsWith("target") ? "T-INITIAL" : "T-PEER")
+          ? { ...node, x: 987 }
+          : node
+      )
+    };
+    const bytes = await readFile(path);
+    let hit = false;
+    const change = async () => {
+      if (hit) return;
+      hit = true;
+      if (op.endsWith("replace")) await rename(path, join(base, "old-layout"));
+      if (op === "remove") await unlink(path);
+      else await writeFile(path, op === "early-replace" ? bytes : JSON.stringify(edited));
+    };
+    gate.mockImplementation(async (phase) => {
+      if (phase === "prepared" && !op.startsWith("early")) await change();
+    });
+    layoutGate.mockImplementation(async (phase) => {
+      if (phase === "read" && op.startsWith("early")) await change();
+      if (phase === "before" && op === "move") await change();
+    });
+    const result = await (op === "restore"
+      ? bridge.undoPlanGraphCommand(ref, owner)
+      : op === "add"
+        ? add("Extra")
+        : op === "dependency"
+          ? bridge.addDependencyEdge(ref, "T-INITIAL", "T-PEER", undefined, layout)
+          : op === "move"
+            ? bridge
+                .saveDesktopLayout(ref, { ...layout, nodes: [] })
+                .catch((error: Error) => ({ ok: false, message: error.message }))
+            : bridge.removeTaskNode(ref, "T-INITIAL"));
+    gate.mockReset();
+    layoutGate.mockReset();
+    expect(hit).toBe(true);
+    if (op === "delete" || op === "restore" || op === "add") {
+      expect(result).toMatchObject({ ok: true });
+      const peer = async () =>
+        (await runtime.getDesktopLayout(workspace)).nodes.find((n) => n.nodeId === "T-PEER")?.x;
+      expect(await peer()).toBe(987);
+      expect(
+        await (op === "restore"
+          ? bridge.redoPlanGraphCommand(ref, owner)
+          : bridge.undoPlanGraphCommand(ref, owner))
+      ).toMatchObject({ ok: true });
+      expect(await peer()).toBe(987);
+    } else {
+      expect(result).toMatchObject({ ok: false });
+      expect(history(root)).toEqual(before);
+      expect(await files(workspace.packageDir)).toEqual(content);
+      if (op === "remove") await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      else if (op === "early-replace") expect(await readFile(path)).toEqual(bytes);
+      else expect(await readFile(path, "utf8")).toBe(JSON.stringify(edited));
+    }
+  });
 
   it("rejects a no-op layout response after its Home session ends", async () => {
     const {
@@ -198,5 +283,81 @@ describe.each(["managed", "external"] as const)("desktop layout publication in %
     expect(hit).toBe(true);
     expect(history(root)).toEqual(before);
     expect(await runtime.getDesktopLayout(workspace)).toEqual(layout);
+  });
+
+  it.each([
+    "delete",
+    "restore",
+    "add",
+    "move",
+    "reset",
+    "unchanged"
+  ] as const)("rejects or reconciles transient reads for %s", async (op) => {
+    const { runtime, workspace, bridge, ref, root, owner } = await setup(kind);
+    const add = (title: string) =>
+      bridge.addTaskNode(ref, {
+        title,
+        blockTypes: ["implementation"],
+        promptMarkdown: title,
+        layoutPosition: { x: 22, y: 33 }
+      });
+    expect(await add("Peer")).toMatchObject({ ok: true });
+    if (op === "restore")
+      expect(await bridge.removeTaskNode(ref, "T-INITIAL")).toMatchObject({ ok: true });
+    const path = join(workspace.workspaceRoot, "desktop", "layout.json");
+    const bytes = await readFile(path);
+    const before = history(root);
+    const layout = await runtime.getDesktopLayout(workspace);
+    const transient = {
+      ...layout,
+      nodes: layout.nodes.map((n) => (n.nodeId === "T-PEER" ? { ...n, x: 931 } : n))
+    };
+    let reads = 0;
+    layoutGate.mockImplementation(async (phase) => {
+      if (phase === "reading") {
+        reads++;
+        await writeFile(path, JSON.stringify(transient));
+      }
+      if (phase === "read") await writeFile(path, bytes);
+    });
+    const [result] = await Promise.allSettled([
+      op === "delete"
+        ? bridge.removeTaskNode(ref, "T-INITIAL")
+        : op === "restore"
+          ? bridge.undoPlanGraphCommand(ref, owner)
+          : op === "add"
+            ? add("Extra")
+            : op === "reset"
+              ? bridge.resetDesktopLayout(ref)
+              : bridge.saveDesktopLayout(
+                  ref,
+                  op === "unchanged" ? transient : { ...layout, nodes: [] }
+                )
+    ]);
+    layoutGate.mockReset();
+    expect(reads).toBe(1);
+    if (op === "reset" || op === "move" || op === "unchanged") {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { message: expect.stringContaining("layout changed") }
+      });
+      expect(history(root)).toEqual(before);
+      expect(await readFile(path)).toEqual(bytes);
+    } else {
+      expect(result).toMatchObject({ status: "fulfilled", value: { ok: true } });
+      expect(
+        (await runtime.getDesktopLayout(workspace)).nodes.find((n) => n.nodeId === "T-PEER")?.x
+      ).toBe(22);
+      expect(
+        await (op === "restore"
+          ? bridge.redoPlanGraphCommand(ref, owner)
+          : bridge.undoPlanGraphCommand(ref, owner))
+      ).toMatchObject({ ok: true });
+      const positions = (nodes: typeof layout.nodes) =>
+        new Map(nodes.map((node) => [node.nodeId, node]));
+      expect(positions((await runtime.getDesktopLayout(workspace)).nodes)).toEqual(
+        positions(layout.nodes)
+      );
+    }
   });
 });

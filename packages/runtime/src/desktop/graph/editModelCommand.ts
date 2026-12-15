@@ -1,7 +1,13 @@
+import type { DesktopLayoutIntent } from "../types/desktopLayoutSchema.js";
+import { assertWorkspaceWriteAuthority } from "../../fs/workspaceWriteAuthority.js";
 import type { ProjectIdentity } from "../../projectInstance.js";
 import { compileTaskGraph } from "../../graph/compileTaskGraph.js";
 import { withPackageFileConsistency } from "../../package/packageFileConsistency.js";
-import { layoutPathForWorkspace } from "../layoutStore.js";
+import {
+  layoutPathForWorkspace,
+  desktopLayoutCommandStore,
+  publicationLayoutSnapshot
+} from "../layoutStore.js";
 import { loadPackage, resolvePackageWorkspace } from "../../package/loadPackage.js";
 import {
   executePlanGraphCommand,
@@ -20,7 +26,12 @@ async function commandResult(
   result: PlanGraphCommandResult
 ): Promise<GraphEditResult> {
   const { manifest } = await loadPackage(projectRoot);
-  const graph = compileTaskGraph(manifest);
+  return graphResult(result, compileTaskGraph(manifest));
+}
+function graphResult(
+  result: PlanGraphCommandResult,
+  graph: ReturnType<typeof compileTaskGraph>
+): GraphEditResult {
   return {
     ok: result.ok && graph.diagnostics.errors.length === 0,
     graphVersion: result.graphVersion,
@@ -40,6 +51,7 @@ async function finishDesktopCommand(
     result.ok && !isProjectGraphCommand(result.command) ? result.workspaceRef : initiatingWorkspace;
   invalidateDesktopProjectProjection(resultWorkspace);
   if (!result.ok) return commandResult(resultWorkspace, result);
+  if (result.publishedGraph) return graphResult(result, result.publishedGraph);
   try {
     const workspace = await resolvePackageWorkspace(resultWorkspace);
     await withPackageFileConsistency(
@@ -69,15 +81,34 @@ async function finishDesktopCommand(
 export async function executeDesktopPlanGraphCommand(
   projectRoot: PackageWorkspaceRef,
   command: Parameters<typeof executePlanGraphCommand>[0]["command"],
-  options: { layoutSnapshot?: DesktopLayout | null; baseTaskTitle?: string } = {}
+  options: {
+    layoutSnapshot?: DesktopLayout | null;
+    layoutIntent?: DesktopLayoutIntent;
+    baseTaskTitle?: string;
+  } = {}
 ): Promise<GraphEditResult> {
   const workspace = await resolvePackageWorkspace(projectRoot);
+  const publishLayout = options.layoutSnapshot && assertWorkspaceWriteAuthority();
+  if (options.layoutIntent && !publishLayout)
+    throw new Error("Layout intent requires a local workspace and a layout.");
   const result = await executePlanGraphCommand({
     projectRoot: workspace,
     command,
+    dependencies: options.layoutSnapshot
+      ? {
+          layoutStore: {
+            ...desktopLayoutCommandStore,
+            taskLayout: publicationLayoutSnapshot(options.layoutSnapshot, options.layoutIntent)
+          }
+        }
+      : undefined,
     baseTaskTitle: options.baseTaskTitle
   });
-  return finishDesktopCommand(workspace, result, options.layoutSnapshot);
+  return finishDesktopCommand(
+    workspace,
+    result,
+    publishLayout ? undefined : options.layoutSnapshot
+  );
 }
 
 export async function undoDesktopPlanGraphCommand(
