@@ -27,6 +27,18 @@ export function importTransactionScanRoots(
   return [...roots];
 }
 
+async function workspaceAdmissionPath(lockRoot: string, workspace: string): Promise<string> {
+  const canonical = await canonicalPackageFileTarget(workspace);
+  const key = createHash("sha256")
+    .update(JSON.stringify(["workspace", canonical]))
+    .digest("hex");
+  return join(lockRoot, key);
+}
+
+export async function importTransactionWorkspaceLockPath(workspace: string): Promise<string> {
+  return workspaceAdmissionPath(await importTransactionLockRoot(), workspace);
+}
+
 export async function withImportTransactionAdmission<T>(
   options: {
     exclusiveRoots?: readonly string[];
@@ -43,12 +55,7 @@ export async function withImportTransactionAdmission<T>(
       })),
       ...options.sharedRoots.map((workspace) => ({ workspace, mode: "shared" as const }))
     ].map(async ({ workspace, mode }) => ({
-      path: join(
-        root,
-        createHash("sha256")
-          .update(JSON.stringify(["workspace", await canonicalPackageFileTarget(workspace)]))
-          .digest("hex")
-      ),
+      path: await workspaceAdmissionPath(root, workspace),
       mode
     }))
   );

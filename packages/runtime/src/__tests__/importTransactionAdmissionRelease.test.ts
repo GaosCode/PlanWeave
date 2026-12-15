@@ -4,7 +4,10 @@ import { existsSync, renameSync } from "node:fs";
 import { publishWorkspaceChanges, publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { runWithWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withImportAdmissions } from "../package/importTransactionAdmission.js";
-import { withImportTransactionMutationAdmission } from "../package/importTransactionLock.js";
+import * as locks from "../package/importTransactionLock.js";
+import * as transactions from "../package/importTransaction.js";
+import { listPendingImportTransactions } from "../package/importRecovery.js";
+import { defaultLockFs } from "../fs/advisoryLockOwner.js";
 import { withDesktopWorkspaceWrite } from "../desktop/workspaceWrite.js";
 import { projectInstanceIdentity } from "../projectInstance.js";
 import { listProjects } from "../desktop/projectApi.js";
@@ -13,7 +16,6 @@ import { loadProjectGraph } from "../projectGraph/loadProjectGraph.js";
 import * as fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as json from "../json.js";
-import { ImportTransaction } from "../package/importTransaction.js";
 import { createEmptyState, readState, writeState } from "../state.js";
 import { createTestWorkspace } from "./promptTestHelpers.js";
 
@@ -22,6 +24,58 @@ vi.mock("node:fs/promises", async (original) => ({
 }));
 
 afterEach(() => vi.restoreAllMocks());
+
+it("scans empty recovery roots without creating holders or reader receipts", async () => {
+  const { init } = await createTestWorkspace();
+  const root = init.workspace.workspaceRoot;
+  const recovery = join(root, "desktop", "recovery", "package-import");
+  const holder = vi.spyOn(defaultLockFs, "writeFile");
+  const receipt = vi.spyOn(json, "writeJsonFile");
+  expect(await listPendingImportTransactions(root)).toEqual([]);
+  await fs.mkdir(recovery, { recursive: true });
+  expect(await listPendingImportTransactions(root)).toEqual([]);
+  expect(holder).not.toHaveBeenCalled();
+  expect(receipt).not.toHaveBeenCalled();
+  const transaction = await transactions.ImportTransaction.create({
+    workspaceRoot: root,
+    transactionId: "pending"
+  });
+  try {
+    holder.mockClear();
+    receipt.mockClear();
+    expect(await listPendingImportTransactions(root)).toMatchObject([{ transactionId: "pending" }]);
+    expect(holder).toHaveBeenCalled();
+    expect(receipt).toHaveBeenCalled();
+  } finally {
+    await transaction.rollback();
+  }
+});
+
+it("rechecks the admission gate when a publisher starts during an empty scan", async () => {
+  const { init } = await createTestWorkspace();
+  const root = init.workspace.workspaceRoot;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const locked = vi.spyOn(locks, "withImportTransactionReadAdmission");
+  let writer: Promise<void> | undefined;
+  vi.spyOn(transactions, "hasImportTransactionJournals").mockImplementationOnce(async () => {
+    writer = locks.withImportTransactionMutationAdmission([root], [], async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await Promise.race([writer, entered.promise]);
+    return false;
+  });
+  const scan = listPendingImportTransactions(root);
+  try {
+    await Promise.race([entered.promise, scan]);
+    await vi.waitFor(() => expect(locked).toHaveBeenCalled());
+  } finally {
+    release.resolve();
+    await writer;
+    await expect(scan).resolves.toEqual([]);
+  }
+});
 
 it("leaves no reader directories across distinct paths, including rejected actions", async () => {
   const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
@@ -170,7 +224,9 @@ it.each([
     expect(receipt).not.toBe("");
     await expect(fs.access(receipt)).rejects.toMatchObject({ code: "ENOENT" });
     vi.restoreAllMocks();
-    const transaction = await ImportTransaction.create({ workspaceRoot: workspace.workspaceRoot });
+    const transaction = await transactions.ImportTransaction.create({
+      workspaceRoot: workspace.workspaceRoot
+    });
     await transaction.commit();
   } finally {
     vi.restoreAllMocks();
@@ -286,7 +342,7 @@ it("releases all readers after consecutive desktop canvas renames in the same pr
     for (const receipt of tracked)
       await expect(fs.access(receipt)).rejects.toMatchObject({ code: "ENOENT" });
     tracked.clear();
-    await withImportTransactionMutationAdmission(
+    await locks.withImportTransactionMutationAdmission(
       [init.workspace.workspaceRoot],
       [init.workspace.packageDir],
       async () => {

@@ -2,11 +2,13 @@ import { readdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { optionalStat } from "../fs/optionalFile.js";
 import {
+  hasImportTransactionJournals,
   ImportTransaction,
   readImportTransactionRecoverySummary,
   readImportTransactionRecoveryTargets
 } from "./importTransaction.js";
 import {
+  importTransactionWorkspaceLockPath,
   withImportTransactionLock,
   withImportTransactionReadAdmission
 } from "./importTransactionLock.js";
@@ -73,6 +75,15 @@ export async function listPendingImportTransactions(
   options?: { targetRoot: string }
 ): Promise<PendingImportTransaction[]> {
   const resolvedWorkspaceRoot = resolve(workspaceRoot);
+  const admission = await importTransactionWorkspaceLockPath(resolvedWorkspaceRoot);
+  if (
+    !(await optionalStat(admission)) &&
+    !(await hasImportTransactionJournals(resolvedWorkspaceRoot, [])) &&
+    admission === (await importTransactionWorkspaceLockPath(resolvedWorkspaceRoot)) &&
+    !(await optionalStat(admission))
+  ) {
+    return [];
+  }
   const entries = await withImportTransactionReadAdmission(
     [resolvedWorkspaceRoot],
     [],
