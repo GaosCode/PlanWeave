@@ -3,7 +3,7 @@ import type {
   ReviewPipelinePromptFileRestore,
   ReviewPipelinePromptWrite
 } from "./reviewPipelinePromptSchema.js";
-import type { DesktopLayoutNode } from "../desktop/types/desktopLayoutSchema.js";
+import type { DesktopLayout, DesktopLayoutNode } from "../desktop/types/desktopLayoutSchema.js";
 import type {
   PlanPackageExecutionPolicyFieldEditInput,
   PlanPackageTaskFieldEditInput,
@@ -11,6 +11,7 @@ import type {
 } from "../graph/fieldEditMutation.js";
 import type { ProjectTaskRef } from "../projectGraph/types.js";
 import type {
+  CompiledExecutionGraph,
   ManifestBlock,
   ManifestEdge,
   ManifestReviewBlock,
@@ -236,6 +237,8 @@ export type AppliedPlanGraphCommand = {
   affected: PlanGraphAffectedRefs;
   changedPaths: string[];
   diagnostics: [];
+  publishedGraph?: CompiledExecutionGraph;
+  publishedLayout?: DesktopLayout;
   operationId?: number;
 };
 

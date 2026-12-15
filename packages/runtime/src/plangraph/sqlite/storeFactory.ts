@@ -68,7 +68,7 @@ async function resolveIndexPath(
   return { workspace, indexPath: indexPath ?? defaultPlanGraphIndexPath(projectWorkspace) };
 }
 
-async function openPlanGraphDatabase(indexPath: string): Promise<SqliteDatabase> {
+export async function openPlanGraphDatabase(indexPath: string): Promise<SqliteDatabase> {
   const db = await openDatabase(indexPath);
   try {
     ensureSchema(db);

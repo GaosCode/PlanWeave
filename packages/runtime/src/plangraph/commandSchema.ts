@@ -355,6 +355,7 @@ const planGraphCommandArrayOrSingleSchema = z.union([
 ]);
 
 type PlanGraphOperationLogField =
+  | "affected_json"
   | "command_json"
   | "inverse_json"
   | "workspace_ref_json"

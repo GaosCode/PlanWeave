@@ -1,5 +1,7 @@
+import type { LayoutChange } from "../desktop/layoutPublication.js";
 import type {
   PlanGraphCommand,
+  RemoveTaskCommand,
   PlanGraphAffectedRefs,
   PlanGraphCommandDiagnostic,
   ProjectGraphCommand,
@@ -75,6 +77,7 @@ export type PlanGraphPackageRepository = {
 };
 
 export type PlanGraphOperationLogEntry = {
+  layoutChange?: LayoutChange;
   id: number;
   workspaceRef: PackageWorkspaceRef;
   graphVersionBefore: string;
@@ -220,6 +223,21 @@ export type PlanGraphIndexStoreFactory = (options: {
 }) => Promise<PlanGraphIndexStore & { log: PlanGraphOperationLog; indexPath: string }>;
 
 export type PlanGraphLayoutStore = {
+  taskLayout?(
+    workspace: ProjectWorkspace,
+    command: PlanGraphCommand,
+    manifest: PlanPackageManifest,
+    expectedNode?: RemoveTaskCommand["layoutNode"],
+    replay?: { change: LayoutChange; direction: "undo" | "redo" }
+  ): Promise<
+    | {
+        change?: LayoutChange;
+        write?: CanvasOperationHistoryWrite["layout"];
+        verify?: () => void;
+        previousNode?: RemoveTaskCommand["layoutNode"];
+      }
+    | undefined
+  >;
   read(
     projectRoot: PackageWorkspaceRef,
     layoutScope: UpdateLayoutCommand["layoutScope"]

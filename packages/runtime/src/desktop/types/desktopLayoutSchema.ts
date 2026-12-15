@@ -32,3 +32,17 @@ export type DesktopLayoutNodeInput = DesktopLayoutNode;
 
 /** @deprecated Prefer DesktopLayout — alias kept for existing Input-named exports. */
 export type DesktopLayoutFileInput = DesktopLayout;
+
+export const desktopLayoutIntentSchema = z
+  .object({
+    base: desktopLayoutFileSchema,
+    nodeIds: z.array(z.string().min(1)).optional(),
+    full: z.boolean().optional()
+  })
+  .strict()
+  .refine(
+    ({ full, nodeIds }) => !full || nodeIds === undefined,
+    "Full layout writes cannot specify a selection."
+  );
+
+export type DesktopLayoutIntent = z.infer<typeof desktopLayoutIntentSchema>;

@@ -1,3 +1,12 @@
+import type { DesktopLayoutIntent } from "./types/desktopLayoutSchema.js";
+import {
+  assertLayoutPosition,
+  captureLayoutFile,
+  changedPositions,
+  mergeLayoutReplay,
+  resolveLayoutIntent,
+  type LayoutChange
+} from "./layoutPublication.js";
 import { assertWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
 import { withImportTransactionReadAdmission } from "../package/importTransactionLock.js";
 import { withPackageFileConsistency } from "../package/packageFileConsistency.js";
@@ -33,7 +42,7 @@ export function layoutPathForWorkspace(workspace: ProjectWorkspace): string {
   return join(workspace.workspaceRoot, "desktop", "layout.json");
 }
 
-function manifestNodeIds(manifest: PlanPackageManifest): Set<string> {
+export function manifestNodeIds(manifest: PlanPackageManifest): Set<string> {
   return new Set(manifest.nodes.map((node) => node.id));
 }
 
@@ -167,6 +176,89 @@ export async function getDesktopLayoutForPackage(
   });
 }
 
+export function layoutForSave(
+  workspace: ProjectWorkspace,
+  layout: DesktopLayout,
+  manifest: PlanPackageManifest,
+  updatedAt?: string
+) {
+  return filterLayoutNodes(
+    {
+      ...layout,
+      version: "desktop-layout/v1",
+      projectId: workspace.id,
+      updatedAt: updatedAt ?? new Date().toISOString()
+    },
+    manifest
+  );
+}
+
+export async function captureDesktopLayout(workspace: ProjectWorkspace) {
+  const path = layoutPathForWorkspace(workspace);
+  return withPackageFileConsistency([workspace.packageDir, path], async () => {
+    const file = await captureLayoutFile(path);
+    return { ...file, path, layout: normalizeLayout(file.input, workspace.id) };
+  });
+}
+
+function publishLayoutChange(
+  baseline: Awaited<ReturnType<typeof captureDesktopLayout>>,
+  change: LayoutChange,
+  direction?: "undo" | "redo"
+) {
+  if (
+    change.before?.length === 1 &&
+    change.after.length === 1 &&
+    !changedPositions(change.before, change.after)
+  ) {
+    const expected = change.before[0];
+    return {
+      change: direction ? undefined : change,
+      verify: () => {
+        baseline.assertCurrent();
+        assertLayoutPosition(baseline.layout, expected.nodeId, expected);
+      }
+    };
+  }
+  const source = direction === "undo" ? change.after : change.before;
+  const target = direction === "undo" ? change.before : change.after;
+  return {
+    change: direction ? undefined : change,
+    verify: baseline.assertCurrent,
+    write: {
+      path: baseline.path,
+      prepare: async () => {
+        const current = baseline.layout;
+        const layout = mergeLayoutReplay(
+          current,
+          { ...current, nodes: source ?? [] },
+          { ...current, nodes: target ?? [] }
+        );
+        if (target === null && !layout.nodes.length) return null;
+        return {
+          value: { ...layout, updatedAt: new Date().toISOString() },
+          reconcile: baseline.assertCurrent
+        };
+      }
+    }
+  };
+}
+
+export function publicationLayoutSnapshot(
+  layout: DesktopLayout,
+  intent?: DesktopLayoutIntent
+): PlanGraphLayoutStore["taskLayout"] {
+  return async (workspace, _, manifest) => {
+    const baseline = await captureDesktopLayout(workspace);
+    const current = filterLayoutNodes(baseline.layout, manifest);
+    const target = intent
+      ? resolveLayoutIntent(current, layout, intent, manifestNodeIds(manifest), true)
+      : filterLayoutNodes(layout, manifest);
+    const change = changedPositions(baseline.exists ? current.nodes : null, target.nodes);
+    return change ? publishLayoutChange(baseline, change) : { verify: baseline.assertCurrent };
+  };
+}
+
 export async function saveDesktopLayoutDirect(
   projectRoot: PackageWorkspaceRef,
   layout: DesktopLayout,
@@ -185,15 +277,7 @@ export async function saveDesktopLayoutDirect(
             target: layoutPathForWorkspace(workspace)
           });
           const { manifest } = await loadPackage(workspace);
-          const next = filterLayoutNodes(
-            {
-              ...layout,
-              version: "desktop-layout/v1",
-              projectId: workspace.id,
-              updatedAt: options.updatedAt ?? new Date().toISOString()
-            },
-            manifest
-          );
+          const next = layoutForSave(workspace, layout, manifest, options.updatedAt);
           const path = layoutPathForWorkspace(workspace);
           assertWorkspaceWriteAuthority();
           await mkdir(dirname(path), { recursive: true });
@@ -230,6 +314,64 @@ export async function resetDesktopLayoutDirect(
 }
 
 export const desktopLayoutCommandStore: PlanGraphLayoutStore = {
+  async taskLayout(workspace, command, _manifest, expectedNode, replay) {
+    if (replay)
+      return publishLayoutChange(
+        await captureDesktopLayout(workspace),
+        replay.change,
+        replay.direction
+      );
+    if (
+      command.type !== "removeTask" &&
+      command.type !== "addTask" &&
+      command.type !== "restoreTask"
+    )
+      return;
+    const nodeId = command.type === "removeTask" ? command.taskId : command.snapshot.task.id;
+    const node = command.type === "removeTask" ? null : command.snapshot.layoutNode;
+    if (node && node.nodeId !== nodeId)
+      throw new Error("Task layout position belongs to another node.");
+    const writes = command.type === "removeTask" || !!node;
+    const baseline = await captureDesktopLayout(workspace);
+    const prior = baseline.layout.nodes.filter((item) => item.nodeId === nodeId);
+    if (expectedNode === undefined && prior.length) {
+      if (command.type === "addTask")
+        return publishLayoutChange(baseline, { before: prior, after: node ? [node] : [] });
+      if (command.type === "removeTask" && prior.length > 1)
+        return {
+          ...publishLayoutChange(baseline, { before: prior, after: [] }),
+          previousNode: prior[0]
+        };
+    }
+    return {
+      previousNode: prior[0] ?? null,
+      verify: () => {
+        if (expectedNode !== undefined) assertLayoutPosition(baseline.layout, nodeId, expectedNode);
+        if (!writes) baseline.assertCurrent();
+      },
+      write: !writes
+        ? undefined
+        : {
+            path: baseline.path,
+            prepare: async () => {
+              const apply = (layout: DesktopLayout) => {
+                const nodes = layout.nodes.filter((item) => item.nodeId !== nodeId);
+                if (node) nodes.push(node);
+                return {
+                  ...layout,
+                  projectId: workspace.id,
+                  nodes,
+                  updatedAt: new Date().toISOString()
+                };
+              };
+              return {
+                value: apply(baseline.layout),
+                reconcile: () => baseline.reconcile(nodeId, apply)
+              };
+            }
+          }
+    };
+  },
   async read(projectRoot, layoutScope) {
     if (layoutScope === "canvas") {
       return typeof projectRoot === "string"

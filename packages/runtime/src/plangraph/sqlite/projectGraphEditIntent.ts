@@ -89,7 +89,9 @@ function commandKey(command: ProjectGraphEdit["command"]): string {
   return stableJson(JSON.parse(jsonString(command)));
 }
 
-function normalizedEditCommand(command: ProjectGraphEdit["command"]): ProjectGraphEdit["command"] {
+export function normalizedEditCommand(
+  command: ProjectGraphEdit["command"]
+): ProjectGraphEdit["command"] {
   if (command.type === "updateTaskFields")
     return { ...command, fields: { ...command.fields, ...normalizeTaskFields(command.fields) } };
   if (command.type === "updateBlockFields")
@@ -516,21 +518,37 @@ export async function settleProjectGraphEdit(
     );
     discardReplayAcknowledgement(db, root);
     if (target.canvas && canvasReceipt) {
-      const key = target.workspace.workspaceRoot;
-      if (
-        promptPaths.length &&
-        !canvasReceipt.affected.packageFiles.includes("manifest.json") &&
-        db.prepare("SELECT graph_version FROM graph_meta WHERE project_root = ?").get(key)
-          ?.graph_version === sourceVersion
-      ) {
-        writeChangedPromptIndex(db, key, target.canvas.graph, promptPaths);
-      } else {
-        writeGraphIndex(db, key, target.canvas.graph);
-      }
+      writeCanvasEditIndex(
+        db,
+        target.canvas,
+        sourceVersion,
+        promptPaths,
+        canvasReceipt.affected.packageFiles
+      );
     }
     clearProjectionVersions(db, target.workspace.workspaceRoot);
     deleteIntent(db, root);
     const recorded = { kind: "recorded", graphVersion, operationId } as const;
     return canvasReceipt ? { ...recorded, canvas: canvasReceipt } : recorded;
   });
+}
+
+export function writeCanvasEditIndex(
+  db: SqliteDatabase,
+  target: LoadedPlanGraphPackage,
+  sourceVersion: string,
+  promptPaths: string[],
+  packageFiles: string[]
+) {
+  const key = target.workspace.workspaceRoot;
+  if (
+    promptPaths.length &&
+    !packageFiles.includes("manifest.json") &&
+    db.prepare("SELECT graph_version FROM graph_meta WHERE project_root = ?").get(key)
+      ?.graph_version === sourceVersion
+  ) {
+    writeChangedPromptIndex(db, key, target.graph, promptPaths);
+  } else {
+    writeGraphIndex(db, key, target.graph);
+  }
 }

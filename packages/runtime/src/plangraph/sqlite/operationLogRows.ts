@@ -1,3 +1,5 @@
+import { type LayoutChange, layoutChangeSchema } from "../../desktop/layoutPublication.js";
+import { isCanvasDependencyReplayCommand } from "../canvasDependencyReplay.js";
 import { canvasFieldEdit, canvasFieldEditRef, editedFieldNames } from "../canvasPromptEdit.js";
 import { stableJson } from "../hash.js";
 import {
@@ -26,8 +28,15 @@ export type OperationLogCoalescingEntry = {
   affected: PlanGraphAffectedRefs;
 };
 
+function affectedRecord(value: string) {
+  return parseJsonRecord(value, "affected_json") as PlanGraphAffectedRefs & {
+    layoutChange?: unknown;
+  };
+}
+
 export function parseAffected(value: string): PlanGraphAffectedRefs {
-  return parseJsonRecord(value, "affected_json") as PlanGraphAffectedRefs;
+  const { layoutChange: _, ...affected } = affectedRecord(value);
+  return affected;
 }
 
 function operationLogJson(
@@ -78,15 +87,41 @@ function operationLogInverse(row: Record<string, unknown>): PlanGraphCommand | P
   }
 }
 
+function validLayoutChange(command: PlanGraphCommand, change: LayoutChange) {
+  if (isCanvasDependencyReplayCommand(command)) return true;
+  if (!change.before?.length) return false;
+  if (command.type === "removeTask")
+    return (
+      change.after.length === 0 &&
+      change.before.every((node) => node.nodeId === command.taskId) &&
+      stableJson(change.before[0]) === stableJson(command.layoutNode)
+    );
+  if (command.type !== "addTask") return false;
+  return (
+    change.before.every((node) => node.nodeId === command.snapshot.task.id) &&
+    stableJson(change.after) ===
+      stableJson(command.snapshot.layoutNode ? [command.snapshot.layoutNode] : [])
+  );
+}
+
 export async function operationLogEntry(
   row: Record<string, unknown>,
   workspace: ProjectWorkspace
 ): Promise<PlanGraphOperationLogEntry> {
   const command = operationLogCommand(row);
   const workspaceRef = await operationLogWorkspaceRef(row, workspace, command);
+  const { layoutChange, ...affected } = affectedRecord(stringColumn(row, "affected_json"));
+  const decoded = layoutChangeSchema.optional().safeParse(layoutChange);
+  if (!decoded.success || (decoded.data && !validLayoutChange(command, decoded.data)))
+    throw new PlanGraphOperationLogParseError({
+      operationId: numberColumn(row, "id"),
+      fieldName: "affected_json",
+      issueSummary: "Invalid layout change for this operation."
+    });
   return {
     ...operationLogReplay(row, workspaceRef, command),
-    affected: parseAffected(stringColumn(row, "affected_json")),
+    ...(decoded.data && { layoutChange: decoded.data }),
+    affected,
     createdAt: stringColumn(row, "created_at")
   };
 }
