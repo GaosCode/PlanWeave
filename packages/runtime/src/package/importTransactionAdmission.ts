@@ -5,12 +5,40 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { withAdvisoryDirectoryLock } from "../fs/advisoryDirectoryLock.js";
-import { optionalReaddir } from "../fs/optionalFile.js";
+import { defaultLockFs, isErrno, removeEmptyLockRoot } from "../fs/advisoryLockOwner.js";
+import { optionalReaddir, optionalStat } from "../fs/optionalFile.js";
 import { readJsonFile, writeJsonFile } from "../json.js";
 
 export type ImportAdmissionMode = "shared" | "exclusive";
 const heldAdmissions = new AsyncLocalStorage<ReadonlyMap<string, ImportAdmissionMode>>();
 const readerSchema = z.object({ pid: z.number().int().positive() }).strict();
+const admissionTimeoutMs = 10_000;
+
+async function registerReader(readers: string, receipt: string): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    try {
+      await mkdir(readers, { recursive: true, mode: 0o700 });
+      await writeJsonFile(receipt, { pid: process.pid });
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof Error && "syscall" in error) ||
+        (error.syscall !== "open" && error.syscall !== "mkdir") ||
+        !(isErrno(error, "ENOENT") || isErrno(error, "EINVAL")) ||
+        performance.now() - started >= admissionTimeoutMs ||
+        (await optionalStat(readers))
+      ) {
+        throw error;
+      }
+    }
+  }
+}
+
+async function releaseReader(readers: string, receipt: string): Promise<void> {
+  await rm(receipt, { force: true });
+  await removeEmptyLockRoot(readers, defaultLockFs);
+}
 
 function alive(pid: number): boolean {
   try {
@@ -41,8 +69,11 @@ async function waitForReaders(root: string): Promise<void> {
       if (alive(reader.pid)) occupied = true;
       else await rm(path, { force: true });
     }
-    if (!occupied) return;
-    if (performance.now() - started >= 10_000) {
+    if (!occupied) {
+      if (readers) await removeEmptyLockRoot(root, defaultLockFs);
+      return;
+    }
+    if (performance.now() - started >= admissionTimeoutMs) {
       throw new Error(`Import transaction admission timed out waiting for readers at '${root}'.`);
     }
     await delay(25);
@@ -93,10 +124,7 @@ export async function withImportAdmissions<T>(
     try {
       await withAdvisoryDirectoryLock(
         { lockPath: path, operation: "import-transaction-scan" },
-        async () => {
-          await mkdir(readers, { recursive: true, mode: 0o700 });
-          await writeJsonFile(receipt, { pid: process.pid });
-        }
+        () => registerReader(readers, receipt)
       );
       result = { ok: true, value: await heldAdmissions.run(next, () => acquire(index + 1)) };
     } catch (error) {
@@ -104,11 +132,11 @@ export async function withImportAdmissions<T>(
     }
     // Release without the gate so an exclusive waiter can drain existing readers.
     try {
-      await rm(receipt, { force: true });
+      await releaseReader(readers, receipt);
     } catch (releaseError) {
       const failures = result.ok ? [releaseError] : [result.error, releaseError];
       try {
-        await rm(receipt, { force: true });
+        await releaseReader(readers, receipt);
       } catch (retryError) {
         failures.push(retryError);
       }

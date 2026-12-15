@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { existsSync, renameSync } from "node:fs";
 import { publishWorkspaceChanges, publishWorkspaceFiles } from "../fs/workspacePublication.js";
 import { runWithWorkspaceWriteAuthority } from "../fs/workspaceWriteAuthority.js";
@@ -21,6 +22,114 @@ vi.mock("node:fs/promises", async (original) => ({
 }));
 
 afterEach(() => vi.restoreAllMocks());
+
+it("leaves no reader directories across distinct paths, including rejected actions", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const requests = Array.from({ length: 12 }, (_, i) => ({
+    path: join(root, String(i)),
+    mode: "shared" as const
+  }));
+  const failure = new Error("action failed");
+  await withImportAdmissions(requests, async () => {});
+  expect(await fs.readdir(root)).toEqual([]);
+  await expect(
+    withImportAdmissions(requests, async () => {
+      throw failure;
+    })
+  ).rejects.toBe(failure);
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("retains an overlapping reader and removes the directory only on last release", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const path = join(root, "shared");
+  const readers = `${path}.readers`;
+  const requests = [{ path, mode: "shared" as const }];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const first = withImportAdmissions(requests, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  try {
+    await Promise.race([entered.promise, first]);
+    const original = await fs.readdir(readers);
+    await withImportAdmissions(requests, async () => {
+      expect(await fs.readdir(readers)).toHaveLength(2);
+    });
+    expect(await fs.readdir(readers)).toEqual(original);
+  } finally {
+    release.resolve();
+    await first;
+  }
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("publishes the next reader even when the last release removes its empty directory", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const path = join(root, "shared");
+  const readers = `${path}.readers`;
+  const write = fs.writeFile;
+  let raced = false;
+  vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
+    if (!raced && dirname(String(file)) === readers) {
+      raced = true;
+      await fs.rmdir(readers);
+    }
+    return write(file, data, options);
+  });
+  await withImportAdmissions([{ path, mode: "shared" }], async () => {
+    expect(raced).toBe(true);
+    expect(await fs.readdir(readers)).toHaveLength(1);
+  });
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it.each([
+  ["mkdir", "ENOENT"],
+  ["open", "EINVAL"]
+])("retries %s %s only after the reader directory disappears", async (syscall, code) => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const path = join(root, "shared");
+  const readers = `${path}.readers`;
+  const write = vi.spyOn(json, "writeJsonFile").mockImplementationOnce(async () => {
+    await fs.rmdir(readers);
+    throw Object.assign(new Error("reader directory removed"), { syscall, code });
+  });
+  await withImportAdmissions([{ path, mode: "shared" }], async () => {
+    expect(await fs.readdir(readers)).toHaveLength(1);
+  });
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("cleans up a failed registration without retrying unrelated open errors", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const path = join(root, "shared");
+  const failure = Object.assign(new Error("unrelated open"), { code: "ENOENT", syscall: "open" });
+  const write = vi.spyOn(json, "writeJsonFile").mockRejectedValueOnce(failure);
+  const action = vi.fn(async () => {});
+  await expect(withImportAdmissions([{ path, mode: "shared" }], action)).rejects.toBe(failure);
+  expect(action).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("removes stale reader directories on exclusive entry but leaves unrelated files intact", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "pw-admissions-"));
+  const path = join(root, "shared");
+  const readers = `${path}.readers`;
+  await fs.mkdir(readers);
+  await fs.writeFile(join(readers, "stale.json"), JSON.stringify({ pid: 2147483647 }));
+  await withImportAdmissions([{ path, mode: "exclusive" }], async () => {
+    await expect(fs.access(readers)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  await fs.mkdir(readers);
+  await fs.writeFile(join(readers, "keep"), "other");
+  await withImportAdmissions([{ path, mode: "shared" }], async () => {});
+  await withImportAdmissions([{ path, mode: "exclusive" }], async () => {});
+  expect(await fs.readdir(readers)).toEqual(["keep"]);
+});
 
 it.each([
   false,
@@ -148,9 +257,9 @@ it("publishes a reader immediately, drains it before exclusive access and never 
     await writer;
   }
   expect(entered).toBe(true);
-  expect(await fs.readdir(readers)).toEqual([]);
+  await expect(fs.access(readers)).rejects.toMatchObject({ code: "ENOENT" });
   await withImportAdmissions([{ path, mode: "exclusive" }], async () =>
-    expect(await fs.readdir(readers)).toEqual([])
+    expect(fs.access(readers)).rejects.toMatchObject({ code: "ENOENT" })
   );
 });
 
