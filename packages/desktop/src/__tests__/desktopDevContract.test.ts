@@ -1,9 +1,34 @@
 import { EventEmitter } from "node:events";
+import { renameSync, symlinkSync } from "node:fs";
 import { createTestDirectories } from "../../../../scripts/test-temporary-directories.mjs";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import {
+  mkdir,
+  readdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  symlink,
+  writeFile
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, sep, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  initManagedWorkspace,
+  planweaveHomeIsolation,
+  isolatePlanweaveHome,
+  readGlobalPrompt,
+  resolvePlanweaveHome,
+  updateGlobalPrompt
+} from "@planweave-ai/runtime";
+import { defaultDesktopSettings, desktopSettingsInvokeChannels } from "../shared/desktopSettings";
+import {
+  DesktopSettingsStore,
+  applyPersistedPlanweaveHomeSetting
+} from "../main/desktopSettingsStore";
+import { registerBackgroundHomeIOTests } from "./helpers/backgroundHomeIO";
 
 const desktopRoot = resolve(import.meta.dirname, "../..");
 
@@ -285,6 +310,134 @@ it("rejects a replaced launch directory before assigning Electron paths", async 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+describe("background session isolation", () => {
+  let home: string;
+  let profile: string;
+  let foreign: string;
+  let file: string;
+  let sentinel: string;
+  let store: DesktopSettingsStore;
+  beforeAll(async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "planweave-isolation-")));
+    home = join(root, "home");
+    foreign = join(root, "home-other");
+    profile = join(root, "profile");
+    sentinel = join(foreign, "config", "global-prompt.md");
+    for (const path of [home, profile, foreign])
+      await mkdir(join(path, "config"), { recursive: true });
+    await writeFile(sentinel, "outside");
+    isolatePlanweaveHome(home, profile);
+  });
+  beforeEach(async () => {
+    process.env.PLANWEAVE_HOME = home;
+    file = join(await mkdtemp(join(profile, "settings-")), "desktop-settings.json");
+    store = new DesktopSettingsStore({ settingsFile: file, planweaveHomeBaseline: foreign });
+    const { registerDesktopSettingsHandlers } = await import("../main/desktopSettingsHandlers");
+    registerDesktopSettingsHandlers(store);
+  });
+  describe("background Home file operations", registerBackgroundHomeIOTests);
+  const call = (method: keyof typeof desktopSettingsInvokeChannels, payload?: unknown) => {
+    const handler = handlers.get(desktopSettingsInvokeChannels[method]);
+    if (!handler) throw new Error("Missing Desktop settings handler.");
+    return handler({ sender: {} }, payload);
+  };
+  it("rejects invalid startup and reloaded settings before applying or merging", async () => {
+    await writeFile(file, JSON.stringify({ planweaveHome: foreign }));
+    const invalid = await readFile(file);
+    expect(() => applyPersistedPlanweaveHomeSetting(file, foreign)).toThrow(/isolation/);
+    await expect(call("getDesktopSettings")).rejects.toThrow(/isolation/);
+    await expect(call("saveDesktopSettings", { language: "en" })).rejects.toThrow(/isolation/);
+    expect(await readFile(file)).toEqual(invalid);
+    expect(resolvePlanweaveHome()).toBe(home);
+  });
+  it("validates migration and saved paths before changing the file, active Home or project state", async () => {
+    await expect(
+      call("migrateLegacyDesktopSettings", JSON.stringify({ planweaveHome: foreign }))
+    ).rejects.toThrow(/isolation/);
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    const a = join(home, "homes", "A");
+    const b = join(home, "homes", "B");
+    await call("migrateLegacyDesktopSettings", { planweaveHome: a });
+    await updateGlobalPrompt("A");
+    await call("saveDesktopSettings", { planweaveHome: b });
+    await updateGlobalPrompt("B");
+    await call("saveDesktopSettings", { planweaveHome: a });
+    expect(await readGlobalPrompt()).toBe("A");
+    const saved = await readFile(file);
+    await symlink(foreign, join(home, "alias"), "junction");
+    for (const planweaveHome of [
+      foreign,
+      profile,
+      "~",
+      "~/other",
+      "relative",
+      `${home}${sep}..${sep}home-other`,
+      join(home, "alias", "not-created")
+    ]) {
+      await expect(call("saveDesktopSettings", { planweaveHome })).rejects.toThrow(/isolation/);
+      expect(await readFile(file)).toEqual(saved);
+      expect(process.env.PLANWEAVE_HOME).toBe(a);
+    }
+    await expect(
+      store.write({ ...defaultDesktopSettings, planweaveHome: foreign })
+    ).rejects.toThrow(/isolation/);
+    await expect(store.migrateLegacy({ planweaveHome: foreign })).rejects.toThrow(/isolation/);
+    expect(await readFile(file)).toEqual(saved);
+    expect(await readGlobalPrompt()).toBe("A");
+    await call("saveDesktopSettings", { planweaveHome: "" });
+    expect(resolvePlanweaveHome()).toBe(home);
+  });
+  it("revalidates the selected Home after replacement and ignores untrusted fallbacks", async () => {
+    const a = join(home, "replaceable");
+    await call("saveDesktopSettings", { planweaveHome: a });
+    await updateGlobalPrompt("before");
+    const saved = await readFile(file);
+    await rename(a, join(home, "saved"));
+    await symlink(foreign, a, "junction");
+    await expect(readGlobalPrompt()).rejects.toThrow(/isolation/);
+    await expect(updateGlobalPrompt("escape")).rejects.toThrow(/isolation/);
+    await expect(store.read()).rejects.toThrow(/isolation/);
+    expect(await readFile(file)).toEqual(saved);
+    await rename(a, join(home, "rejected-link"));
+    await rename(join(home, "saved"), a);
+    await updateGlobalPrompt("after");
+    expect(await readGlobalPrompt()).toBe("after");
+    await call("saveDesktopSettings", { planweaveHome: "" });
+    expect(resolvePlanweaveHome()).toBe(home);
+    process.env.PLANWEAVE_HOME = foreign;
+    expect(() => resolvePlanweaveHome()).toThrow(/isolation/);
+    await expect(updateGlobalPrompt("escape")).rejects.toThrow(/isolation/);
+    delete process.env.PLANWEAVE_HOME;
+    expect(resolvePlanweaveHome()).toBe(home);
+    expect(await readFile(sentinel, "utf8")).toBe("outside");
+  });
+  it("rejects linked config paths, explicit initialization outside the session and replaced settings", async () => {
+    const a = join(home, "linked");
+    await mkdir(a);
+    await symlink(join(foreign, "config"), join(a, "config"), "junction");
+    await expect(call("saveDesktopSettings", { planweaveHome: a })).rejects.toThrow(/isolation/);
+    await expect(initManagedWorkspace({ name: "outside", planweaveHome: foreign })).rejects.toThrow(
+      /isolation/
+    );
+    expect(await readdir(foreign)).toEqual(["config"]);
+    const parent = join(profile, "replaceable");
+    await mkdir(parent);
+    const settings = join(parent, "settings.json");
+    const isolation = planweaveHomeIsolation();
+    if (!isolation) throw new Error("Missing test session");
+    const prior = await readdir(profile);
+    expect(() =>
+      isolation.profile.writeText(settings, "invalid", () => {
+        renameSync(parent, `${parent}-saved`);
+        symlinkSync(foreign, parent, "junction");
+      })
+    ).toThrow(/isolation/);
+    expect(await readdir(foreign)).toEqual(["config"]);
+    expect((await readdir(profile)).sort()).toEqual([...prior, "replaceable-saved"].sort());
+    expect(await readFile(sentinel, "utf8")).toBe("outside");
+  });
 });
 
 it("keeps windows hidden and fails the background run on activation, show or focus", async () => {

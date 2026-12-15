@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { app } from "electron";
+import { planweaveHomeIsolation } from "@planweave-ai/runtime";
 import type {
   DesktopTerminalAppDetection,
   DesktopTerminalAppId,
@@ -191,6 +192,7 @@ async function detectTerminalAppsUncached(): Promise<DesktopTerminalAppDetection
  * Failures are not cached; empty successful results are cached as normal detections.
  */
 export async function detectTerminalApps(): Promise<DesktopTerminalAppDetection[]> {
+  if (planweaveHomeIsolation()) return [];
   const { now, detect } = terminalAppDetectionDeps;
   const currentTime = now();
   if (terminalAppDetectionCache.value && currentTime < terminalAppDetectionCache.expiresAt) {
@@ -249,6 +251,8 @@ export function setTerminalAppDetectionDepsForTests(deps: Partial<TerminalAppDet
 export async function assertTerminalAppAvailable(
   appId: DesktopTerminalAppId
 ): Promise<TerminalApp> {
+  if (planweaveHomeIsolation())
+    throw new Error("Terminal access is disabled during background testing.");
   const terminalApp = terminalAppById(appId);
   try {
     await execFileVoid("/usr/bin/open", ["-Ra", terminalApp.macOpenName]);
@@ -262,8 +266,8 @@ function preferencesPath(): string {
   return desktopHomePaths().terminalPreferencesFile;
 }
 
-function legacyPreferencesPath(): string {
-  return join(app.getPath("userData"), "terminal-preferences.json");
+function legacyPreferencesPath(profile = app.getPath("userData")): string {
+  return join(profile, "terminal-preferences.json");
 }
 
 function defaultTerminalPreferences(): DesktopTerminalPreferences {
@@ -286,7 +290,25 @@ function parseTerminalPreferences(raw: unknown): DesktopTerminalPreferences {
   };
 }
 
+function isolatedPreferences(
+  session: NonNullable<ReturnType<typeof planweaveHomeIsolation>>,
+  patch?: Partial<DesktopTerminalPreferences>
+): DesktopTerminalPreferences {
+  const path = preferencesPath();
+  const saved = session.home.readText(path);
+  const raw = saved ?? session.profile.readText(legacyPreferencesPath(session.profile.root));
+  const current =
+    raw === undefined ? defaultTerminalPreferences() : parseTerminalPreferences(JSON.parse(raw));
+  const next = patch === undefined ? current : { ...current, ...patch };
+  if (patch !== undefined || (saved === undefined && raw !== undefined)) {
+    session.home.writeText(path, `${JSON.stringify(next, null, 2)}\n`);
+  }
+  return next;
+}
+
 export async function getTerminalPreferences(): Promise<DesktopTerminalPreferences> {
+  const session = planweaveHomeIsolation();
+  if (session) return isolatedPreferences(session);
   try {
     const raw = JSON.parse(await readFile(preferencesPath(), "utf8")) as unknown;
     return parseTerminalPreferences(raw);
@@ -342,6 +364,8 @@ async function writeTerminalPreferences(preferences: DesktopTerminalPreferences)
 export async function updateTerminalPreferences(
   patch: Partial<DesktopTerminalPreferences>
 ): Promise<DesktopTerminalPreferences> {
+  const session = planweaveHomeIsolation();
+  if (session) return isolatedPreferences(session, validateTerminalPreferencesPatch(patch));
   const current = await getTerminalPreferences();
   const validPatch = validateTerminalPreferencesPatch(patch);
   const next = {

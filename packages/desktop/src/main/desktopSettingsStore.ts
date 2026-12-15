@@ -1,3 +1,4 @@
+import { isolatedHomePath, planweaveHomeIsolation } from "@planweave-ai/runtime";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -86,6 +87,11 @@ export function applyPlanweaveHomeSetting(
   baselinePlanweaveHome: string | null | undefined = process.env.PLANWEAVE_HOME
 ): void {
   const planweaveHome = settings.planweaveHome.trim();
+  const isolated = isolatedHomePath(planweaveHome);
+  if (isolated) {
+    process.env.PLANWEAVE_HOME = isolated;
+    return;
+  }
   if (planweaveHome) {
     process.env.PLANWEAVE_HOME = resolve(expandPlanweaveHomePath(planweaveHome));
     return;
@@ -101,9 +107,11 @@ export function applyPersistedPlanweaveHomeSetting(
   settingsFile = desktopHomePaths().desktopSettingsFile,
   baselinePlanweaveHome: string | null | undefined = process.env.PLANWEAVE_HOME
 ): void {
-  let raw: string;
+  let raw: string | undefined;
   try {
-    raw = readFileSync(settingsFile, "utf8");
+    const isolation = planweaveHomeIsolation();
+    raw = isolation ? isolation.profile.readText(settingsFile) : readFileSync(settingsFile, "utf8");
+    if (raw === undefined) return;
   } catch (caught) {
     if (errorCode(caught) === "ENOENT") {
       return;
@@ -141,23 +149,21 @@ export class DesktopSettingsStore {
     return applyMacosMaterialDefault(defaultDesktopSettings, this.platform);
   }
 
-  async read(): Promise<DesktopUiSettings> {
-    let raw: string;
+  private async load(): Promise<DesktopUiSettings> {
+    let raw: string | undefined;
     try {
-      raw = await readFile(this.settingsFile, "utf8");
+      const isolation = planweaveHomeIsolation();
+      raw = isolation
+        ? isolation.profile.readText(this.settingsFile)
+        : await readFile(this.settingsFile, "utf8");
     } catch (caught) {
-      if (errorCode(caught) === "ENOENT") {
-        const initial = this.initialSettings();
-        applyPlanweaveHomeSetting(initial, this.planweaveHomeBaseline);
-        return initial;
-      }
+      if (errorCode(caught) === "ENOENT") return this.initialSettings();
       throw caught;
     }
-
+    if (raw === undefined) return this.initialSettings();
+    let normalized: DesktopUiSettings;
     try {
-      const normalized = normalizeDesktopSettings(JSON.parse(raw) as unknown);
-      applyPlanweaveHomeSetting(normalized, this.planweaveHomeBaseline);
-      return normalized;
+      normalized = normalizeDesktopSettings(JSON.parse(raw) as unknown);
     } catch (caught) {
       throw new DesktopSettingsStoreError(
         "invalid_json",
@@ -166,20 +172,42 @@ export class DesktopSettingsStore {
         caught
       );
     }
+    isolatedHomePath(normalized.planweaveHome);
+    return normalized;
+  }
+
+  async read(): Promise<DesktopUiSettings> {
+    const settings = await this.load();
+    applyPlanweaveHomeSetting(settings, this.planweaveHomeBaseline);
+    return settings;
+  }
+
+  private async persist(next: DesktopUiSettings): Promise<DesktopUiSettings> {
+    const isolation = planweaveHomeIsolation();
+    if (isolation) {
+      const validate = () => isolatedHomePath(next.planweaveHome);
+      validate();
+      isolation.profile.writeText(
+        this.settingsFile,
+        `${JSON.stringify(next, null, 2)}\n`,
+        validate
+      );
+    } else {
+      await writeJsonAtomically(this.settingsFile, next);
+    }
+    applyPlanweaveHomeSetting(next, this.planweaveHomeBaseline);
+    return next;
   }
 
   async write(next: DesktopUiSettings): Promise<DesktopUiSettings> {
-    const normalized = normalizeDesktopSettings(next);
-    await writeJsonAtomically(this.settingsFile, normalized);
-    applyPlanweaveHomeSetting(normalized, this.planweaveHomeBaseline);
-    return normalized;
+    return this.persist(normalizeDesktopSettings(next));
   }
 
   async mergePatch(
     patch: DesktopSettingsPatch,
     expectedAgentHost?: DesktopAgentHost
   ): Promise<DesktopUiSettings> {
-    const current = await this.read();
+    const current = planweaveHomeIsolation() ? await this.load() : await this.read();
     if (
       expectedAgentHost &&
       desktopAgentHostKey(expectedAgentHost) !== desktopAgentHostKey(current.execution.agentHost)
@@ -187,9 +215,7 @@ export class DesktopSettingsStore {
       throw new Error("The confirmed Agent host changed before ACP settings could be saved.");
     }
     const next = normalizeDesktopSettings(mergeDesktopSettings(current, patch));
-    await writeJsonAtomically(this.settingsFile, next);
-    applyPlanweaveHomeSetting(next, this.planweaveHomeBaseline);
-    return next;
+    return this.persist(next);
   }
 
   async migrateLegacy(payload: unknown): Promise<DesktopUiSettings> {
@@ -208,8 +234,6 @@ export class DesktopSettingsStore {
         caught
       );
     }
-    await writeJsonAtomically(this.settingsFile, next);
-    applyPlanweaveHomeSetting(next, this.planweaveHomeBaseline);
-    return next;
+    return this.persist(next);
   }
 }

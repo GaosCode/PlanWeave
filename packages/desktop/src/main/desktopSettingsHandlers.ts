@@ -1,6 +1,6 @@
 import { access } from "node:fs/promises";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
-import { executionHostSchema } from "@planweave-ai/runtime";
+import { executionHostSchema, planweaveHomeIsolation } from "@planweave-ai/runtime";
 import {
   desktopAgentHostChangedChannel,
   desktopSettingsInvokeChannels,
@@ -31,6 +31,8 @@ function errorCode(caught: unknown): string | null {
 }
 
 async function settingsFileExists(settingsFile: string): Promise<boolean> {
+  const isolation = planweaveHomeIsolation();
+  if (isolation) return Boolean(isolation.profile.file(settingsFile));
   try {
     await access(settingsFile);
     return true;

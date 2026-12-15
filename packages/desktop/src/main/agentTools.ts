@@ -366,6 +366,16 @@ export async function detectWslEnvironment(
   return { supported: true, ...result };
 }
 
+export function backgroundAgentTools(executionHost: ExecutionHost): DesktopAgentDetection[] {
+  return agentProfiles.map((profile) => ({
+    ...profile,
+    executionHost,
+    installed: false,
+    version: null,
+    unavailableReason: "Agent detection is disabled during background testing."
+  }));
+}
+
 export async function detectAgentTools(
   platform: NodeJS.Platform = process.platform,
   hostOverride?: ExecutionHost

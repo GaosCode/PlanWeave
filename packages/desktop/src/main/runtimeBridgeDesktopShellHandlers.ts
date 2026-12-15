@@ -1,3 +1,4 @@
+import { isBackgroundTest, requireForegroundDesktop } from "./backgroundTest.js";
 import {
   getTaskFileManagerPath,
   probeDesktopAgentCapabilities,
@@ -6,7 +7,7 @@ import {
   testExecutorProfile
 } from "@planweave-ai/runtime";
 import { BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
-import { detectAgentTools, detectWslEnvironment } from "./agentTools.js";
+import { backgroundAgentTools, detectAgentTools, detectWslEnvironment } from "./agentTools.js";
 import { DesktopSettingsStore } from "./desktopSettingsStore.js";
 import { openBlockInspectorWindow } from "./blockInspectorWindow.js";
 import {
@@ -21,6 +22,7 @@ import { detectRuntimeTools } from "./runtimeTools.js";
 
 export const runtimeBridgeDesktopShellHandlers = {
   chooseProjectFolder: async (event) => {
+    requireForegroundDesktop();
     const owner = BrowserWindow.fromWebContents(event.sender);
     const options: OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
     const result = owner
@@ -32,6 +34,7 @@ export const runtimeBridgeDesktopShellHandlers = {
     return result.filePaths[0] ?? null;
   },
   chooseSourceRootFolder: async (event) => {
+    requireForegroundDesktop();
     const owner = BrowserWindow.fromWebContents(event.sender);
     const options: OpenDialogOptions = { properties: ["openDirectory"] };
     const result = owner
@@ -46,19 +49,19 @@ export const runtimeBridgeDesktopShellHandlers = {
     if (!isDesktopDevelopmentToolId(toolId)) {
       throw new Error("Development tool id is invalid.");
     }
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+    if (isBackgroundTest()) {
       return;
     }
     await openProjectInDevelopmentTool(rootPath, toolId);
   },
   revealProjectInFinder: async (_event, rootPath) => {
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+    if (isBackgroundTest()) {
       return;
     }
     await shell.openPath(rootPath);
   },
   revealPathInFinder: (_event, path) => {
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+    if (isBackgroundTest()) {
       return;
     }
     shell.showItemInFolder(path);
@@ -69,26 +72,38 @@ export const runtimeBridgeDesktopShellHandlers = {
       recordId,
       artifact
     );
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE !== "1") shell.showItemInFolder(path);
+    if (!isBackgroundTest()) shell.showItemInFolder(path);
   },
   revealTaskCanvasInFinder: async (_event, projectRoot, canvasId) => {
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+    if (isBackgroundTest()) {
       return;
     }
     const workspace = await resolveTaskCanvasWorkspace(projectRoot, canvasId);
     await shell.openPath(workspace.workspaceRoot);
   },
   revealTaskInFinder: async (_event, ref, taskId) => {
-    if (process.env.PLANWEAVE_DESKTOP_SMOKE === "1") {
+    if (isBackgroundTest()) {
       return;
     }
     const workspace = await resolveDesktopCanvasReference(ref);
     shell.showItemInFolder(await getTaskFileManagerPath(workspace, taskId));
   },
-  detectAgentTools: () => detectAgentTools(),
-  detectWslEnvironment: () => detectWslEnvironment(),
-  detectRuntimeTools: () => detectRuntimeTools(),
-  detectDevelopmentTools: () => detectDevelopmentTools(),
+  detectAgentTools: async () =>
+    isBackgroundTest()
+      ? backgroundAgentTools((await new DesktopSettingsStore().read()).execution.agentHost)
+      : detectAgentTools(),
+  detectWslEnvironment: () =>
+    isBackgroundTest()
+      ? {
+          supported: process.platform === "win32",
+          available: false,
+          distributions: [],
+          unavailableReason: "WSL detection is disabled during background testing."
+        }
+      : detectWslEnvironment(),
+  detectRuntimeTools: () =>
+    isBackgroundTest() ? { tmux: { available: false, command: "tmux" } } : detectRuntimeTools(),
+  detectDevelopmentTools: () => (isBackgroundTest() ? [] : detectDevelopmentTools()),
   testExecutorProfile: async (_event, ref, executorName) =>
     testExecutorProfile({ projectRoot: await resolveDesktopCanvasReference(ref), executorName }),
   probeDesktopAgentCapabilities: async (_event, input) => {

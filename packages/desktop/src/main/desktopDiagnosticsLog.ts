@@ -1,3 +1,4 @@
+import { planweaveHomeIsolation } from "@planweave-ai/runtime";
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { desktopHomePaths } from "./planweaveHomePaths.js";
@@ -12,6 +13,11 @@ export function desktopDiagnosticsLogPath(): string {
 
 export async function ensureDesktopDiagnosticsLog(): Promise<string> {
   const path = desktopDiagnosticsLogPath();
+  const isolation = planweaveHomeIsolation();
+  if (isolation) {
+    isolation.home.appendText(path, "");
+    return path;
+  }
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await appendFile(path, "", { mode: 0o600 });
   return path;
@@ -45,6 +51,26 @@ export function recordDesktopError(operation: string, error: unknown): Promise<v
     operation,
     error: errorChain(error)
   });
+  const isolation = planweaveHomeIsolation();
+  if (isolation) {
+    const failed = () =>
+      console.error(
+        "Could not write isolated Desktop diagnostics log. Unsafe path or filesystem error."
+      );
+    try {
+      const path = desktopDiagnosticsLogPath();
+      const confirm = isolation.home.captureDirectory(dirname(path));
+      pending = pending
+        .then(() => {
+          confirm();
+          isolation.home.appendText(path, `${entry}\n`, MAX_LOG_BYTES);
+        })
+        .catch(failed);
+    } catch {
+      failed();
+    }
+    return pending;
+  }
   pending = pending
     .then(async () => {
       const path = desktopDiagnosticsLogPath();

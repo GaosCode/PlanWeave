@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { resolvePlanweaveHome } from "@planweave-ai/runtime";
+import { planweaveHomeIsolation, resolvePlanweaveHome } from "@planweave-ai/runtime";
 
 export type DesktopHomePaths = {
   planweaveHome: string;
@@ -29,7 +29,9 @@ export type DesktopHomePaths = {
 export function desktopHomePaths(): DesktopHomePaths {
   const planweaveHome = resolvePlanweaveHome();
   const desktopSettingsHome =
-    process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR ?? join(homedir(), ".planweave");
+    planweaveHomeIsolation()?.profile.root ??
+    process.env.PLANWEAVE_DESKTOP_SMOKE_USER_DATA_DIR ??
+    join(homedir(), ".planweave");
   const mcpTunnelDir = join(planweaveHome, "desktop", "mcp-tunnel");
   const collaborationDir = join(planweaveHome, "desktop", "collaboration");
   const operatorControlDir = join(planweaveHome, "desktop", "operator-control");
