@@ -93,6 +93,7 @@ export function createAgentEndpointRunPlan(input: {
   const selectionByBlockRef = new Map<string, AgentEndpointBlockSelection>();
   for (const candidateTask of tasks) {
     for (const block of candidateTask.blocks) {
+      if (input.scope.kind === "block" && block.ref !== input.scope.blockRef) continue;
       const executorName = block.executor ?? candidateTask.executorLabel;
       const taskPreferenceKey = input.project
         ? agentEndpointPreferenceKey({

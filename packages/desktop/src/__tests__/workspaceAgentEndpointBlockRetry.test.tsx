@@ -1,0 +1,452 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  claimBlock,
+  claimNext,
+  getBlockDetail,
+  getGraphViewModel,
+  getProjectOverview,
+  markBlockBlocked,
+  previewClaimNext as previewRuntime,
+  resolveTaskCanvasWorkspace,
+  submitBlockResult,
+  submitFeedback,
+  submitReviewResult,
+  unblockBlock,
+  type DesktopAutoRunScope,
+  type DesktopAutoRunState,
+  type DesktopBridgeApi
+} from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { useState } from "react";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { builtinEnvironments } from "vitest/runtime";
+import {
+  basicManifest,
+  createTestWorkspace,
+  writeReport,
+  writeReviewResult
+} from "../../../runtime/src/__tests__/promptTestHelpers";
+import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
+import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
+import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
+import type { PlanWeaveWorkspaceExecutionApi } from "../shared/workspaceExecution";
+import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
+import { deferred } from "./helpers/desktopProjectFixtures";
+
+const bridge = vi.hoisted(() => ({
+  getLatestAutoRunRetrospective: vi.fn(async () => null),
+  getAutoRunRetrospective: vi.fn(async () => null),
+  onAutoRunChanged: vi.fn(() => () => undefined),
+  getBlockDetail: vi.fn<DesktopBridgeApi["getBlockDetail"]>(),
+  unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
+  startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
+  stopAutoRun: vi.fn<DesktopBridgeApi["stopAutoRun"]>()
+}));
+vi.mock("../renderer/bridge", async (original) => ({
+  ...(await original<typeof import("../renderer/bridge")>()),
+  bridge
+}));
+
+beforeAll(async () => {
+  const environment = await builtinEnvironments.jsdom.setup(globalThis, {});
+  return () => environment.teardown(globalThis);
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const target = { kind: "block", blockRef: "T-001#B-001" } as const;
+const sibling = { kind: "block", blockRef: "T-001#B-002" } as const;
+const review = { kind: "block", blockRef: "T-001#R-001" } as const;
+const reviewPeer = { kind: "block", blockRef: "T-001#R-002" } as const;
+const task = { kind: "task", taskId: "T-001" } as const;
+const project = { kind: "project" } as const;
+const reason = "Awaiting input";
+const canvasId = "default";
+
+async function renderRetry(
+  endpoint: "local" | "online" | "offline",
+  history: "review" | "sibling" | "target" | "other-task" | "other-project" | "other-canvas",
+  stale = false
+) {
+  vi.stubEnv("PLANWEAVE_HOME", undefined);
+  vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
+  const manifest = basicManifest({ includeSecondTask: history === "other-task" });
+  const first = manifest.nodes[0];
+  if (first.type !== "task") throw new Error("Expected a task");
+  first.executor = "codex";
+  const withFeedback = history === "review";
+  if (withFeedback) {
+    first.blocks.push({
+      ...first.blocks[1],
+      id: "R-002",
+      prompt: "nodes/T-001/blocks/R-002.prompt.md"
+    });
+  } else {
+    first.blocks = [
+      first.blocks[0],
+      { ...first.blocks[0], id: "B-002", prompt: "nodes/T-001/blocks/B-002.prompt.md" }
+    ];
+  }
+  const { root } = await createTestWorkspace(manifest, { trustPackageExecutors: false });
+  if (withFeedback) {
+    await claimBlock({ projectRoot: root, ref: target.blockRef });
+    await submitBlockResult({
+      projectRoot: root,
+      ref: target.blockRef,
+      reportPath: await writeReport(root, "b.md")
+    });
+    await claimBlock({ projectRoot: root, ref: review.blockRef });
+    await submitReviewResult({
+      projectRoot: root,
+      ref: review.blockRef,
+      resultPath: await writeReviewResult(root, "needs_changes", "Update tests.")
+    });
+  }
+  const currentRef = withFeedback
+    ? reviewPeer.blockRef
+    : history === "sibling"
+      ? sibling.blockRef
+      : history === "other-task"
+        ? "T-002#B-001"
+        : target.blockRef;
+  if (history !== "other-project" && history !== "other-canvas") {
+    await markBlockBlocked({ projectRoot: root, ref: currentRef, reason });
+    if (stale)
+      await unblockBlock({ projectRoot: root, ref: currentRef, reason: "Resolved elsewhere" });
+  }
+  const selectedProject = await getProjectOverview(root);
+  const graph = await getGraphViewModel(root);
+  const previous = autoRunState({
+    projectRoot: history === "other-project" ? `${root}-other` : root,
+    canvasId: history === "other-canvas" ? "other" : canvasId,
+    phase: "blocked",
+    currentRef,
+    scope: { kind: "block", blockRef: currentRef },
+    error: reason
+  });
+  const local = { kind: "local", executorName: "codex" } as const;
+  const common = {
+    executorName: "codex",
+    capabilities: ["acp.codex"],
+    displayName: "Codex",
+    locationName: ""
+  };
+  const setError = vi.fn();
+  const previewClaimNext = vi.fn<DesktopBridgeApi["previewClaimNext"]>((ref, scope) =>
+    previewRuntime(ref.projectRoot, ref.canvasId, scope)
+  );
+  bridge.getBlockDetail.mockImplementation((ref, blockRef) =>
+    getBlockDetail(ref.projectRoot, blockRef)
+  );
+  const api = {
+    startWorkspaceExecution: vi.fn<PlanWeaveWorkspaceExecutionApi["startWorkspaceExecution"]>(),
+    followWorkspaceExecution: vi.fn(),
+    cancelWorkspaceExecution: vi.fn(),
+    recoverWorkspaceExecutionCancellations: vi.fn(),
+    cancelWorkspaceExecutionStart: vi.fn(),
+    respondWorkspaceExecution: vi.fn(),
+    remoteAcpConversation: vi.fn()
+  };
+  bridge.unblockBlock.mockImplementation(async (ref, blockRef, message) => {
+    await unblockBlock({
+      projectRoot: await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
+      ref: blockRef,
+      reason: message
+    });
+  });
+  bridge.startAutoRun.mockImplementation(async (ref, scope) =>
+    autoRunState({
+      projectRoot: ref.projectRoot,
+      canvasId: ref.canvasId ?? null,
+      scope,
+      phase: "completed"
+    })
+  );
+  const hook = renderHook(
+    ({ activeCanvas }) => {
+      const [state, setAutoRunState] = useState<DesktopAutoRunState | null>(previous);
+      const key = (scope: Extract<DesktopAutoRunScope, { kind: "block" }>) =>
+        agentEndpointPreferenceKey({ projectRoot: root, canvasId: activeCanvas, scope });
+      const start = useWorkspaceAgentEndpointRun({
+        activeProjectId: null,
+        agentEndpoints: [
+          {
+            ...common,
+            id: "local:codex",
+            source: "local",
+            localExecutorName: "codex",
+            available: true,
+            unavailableReason: null
+          },
+          {
+            ...common,
+            id: "remote:peer",
+            source: "remote",
+            remoteEndpointId: "peer",
+            agentId: "codex",
+            available: endpoint !== "offline",
+            unavailableReason: endpoint === "offline" ? "host_offline" : null
+          }
+        ],
+        collaborationController: null,
+        graph,
+        preferences: {
+          [key(target)]: local,
+          [key(review)]: { kind: "remote", remoteEndpointId: "peer" },
+          [key(withFeedback ? reviewPeer : sibling)]:
+            endpoint === "local" ? local : { kind: "remote", remoteEndpointId: "peer" }
+        },
+        selectedCanvasId: activeCanvas,
+        selectedProject,
+        runtimeAvailability: { kind: "not_applicable" },
+        setError,
+        api: null,
+        workspaceExecutionApi: api,
+        canvasLocator: {
+          kind: "local",
+          projectId: selectedProject.projectId,
+          canvasId: activeCanvas
+        },
+        previewClaimNext
+      });
+      return useAutoRunControl(
+        defaultAutoRunControlArgs({
+          autoRunState: state,
+          setAutoRunState,
+          setError,
+          selectedProject,
+          selectedCanvasId: activeCanvas,
+          startAutoRunScope: start,
+          stopAutoRunScope: start.stop,
+          endpointScopeCancellation: start.cancellation
+        })
+      );
+    },
+    { initialProps: { activeCanvas: canvasId } }
+  );
+  const ref = {
+    projectRoot: root,
+    canvasId,
+    expectedIdentity: projectInstanceIdentity(selectedProject)
+  };
+  const read = () => getBlockDetail(root, currentRef);
+  const run = (scope: DesktopAutoRunScope) => hook.result.current.startAutoRunWithScope(scope);
+  const expectStarted = (scope: DesktopAutoRunScope) => {
+    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(ref, scope, 20, {
+      tmuxEnabled: false
+    });
+    expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+    expect(previewClaimNext).not.toHaveBeenCalled();
+    expect(api.startWorkspaceExecution).not.toHaveBeenCalled();
+    expect(api.cancelWorkspaceExecution).not.toHaveBeenCalled();
+    expect(setError).not.toHaveBeenCalled();
+    expect(hook.result.current.autoRunState?.scope).toEqual(scope);
+  };
+  return {
+    read,
+    run,
+    ref,
+    setError,
+    expectStarted,
+    rerender: hook.rerender,
+    previewClaimNext,
+    api,
+    stop: () => hook.result.current.stopAutoRunClick()
+  };
+}
+
+for (const endpoint of ["online", "offline", "local"] as const) {
+  it.each([
+    true,
+    false
+  ])(`starts B1 without unblocking ${endpoint} B2, stale summary=%s`, async (stale) => {
+    const h = await renderRetry(endpoint, "sibling", stale);
+    const before = await h.read();
+    expect(before).toMatchObject({
+      ref: sibling.blockRef,
+      status: stale ? "ready" : "blocked",
+      exceptionReason: stale ? null : reason
+    });
+    await act(() => h.run(target));
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(await h.read()).toEqual(before);
+    h.expectStarted(target);
+  });
+}
+
+it.each([
+  "other-task",
+  "other-project",
+  "other-canvas"
+] as const)("ignores a blocked summary with a matching block id from %s", async (history) => {
+  const h = await renderRetry("local", history);
+  const before = await h.read();
+  await act(() => h.run(target));
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(await h.read()).toEqual(before);
+  h.expectStarted(target);
+});
+
+it.each([
+  target,
+  task,
+  project
+])("unblocks the current block once before retrying $kind", async (scope) => {
+  const h = await renderRetry(
+    scope.kind === "block" ? "offline" : "local",
+    scope.kind === "block" ? "target" : "sibling"
+  );
+  const before = await h.read();
+  expect(before).toMatchObject({ status: "blocked", exceptionReason: reason });
+  await act(() => h.run(scope));
+  expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
+    h.ref,
+    before.ref,
+    "Retry requested from Auto Run."
+  );
+  expect(bridge.unblockBlock).toHaveBeenCalledBefore(bridge.startAutoRun);
+  expect(await h.read()).toMatchObject({ status: "ready", exceptionReason: null });
+  h.expectStarted(scope);
+});
+
+it.each([task, project])("keeps $kind preflight ahead of any unblock", async (scope) => {
+  const h = await renderRetry("offline", "sibling");
+  const before = await h.read();
+  await act(() => h.run(scope));
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(
+    "agent_endpoint_unavailable:T-001#B-002:Codex:host_offline"
+  );
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(await h.read()).toEqual(before);
+});
+
+it("surfaces a failed same-block unblock and does not start", async () => {
+  const h = await renderRetry("online", "target", true);
+  await act(() => h.run(target));
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("Block 'T-001#B-001' is not blocked.");
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  "resolve",
+  "reject"
+])("ignores a late unblock %s after a canvas round trip", async (reply) => {
+  const h = await renderRetry("online", "target");
+  const gate = deferred<void>();
+  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.run(target);
+    await Promise.resolve();
+  });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  h.rerender({ activeCanvas: "other" });
+  h.rerender({ activeCanvas: canvasId });
+  await act(async () => {
+    if (reply === "resolve") gate.resolve();
+    else gate.reject(new Error("Old unblock failed"));
+    await pending;
+  });
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  false,
+  true
+])("keeps a single review feedback step inside its block, stale sibling=%s", async (stale) => {
+  const h = await renderRetry("online", "review", stale);
+  const before = await h.read();
+  const paused = autoRunState({
+    projectRoot: h.ref.projectRoot,
+    canvasId,
+    scope: review,
+    currentRef: review.blockRef,
+    phase: "paused",
+    stepLimit: 1,
+    stepCount: 1,
+    error: "Step limit reached."
+  });
+  bridge.startAutoRun.mockImplementationOnce(async ({ projectRoot }, scope) => {
+    const claim = await claimNext({ projectRoot, scope });
+    expect(claim).toMatchObject({
+      kind: "feedback",
+      feedbackId: "FE-001",
+      sourceReviewBlockRef: review.blockRef
+    });
+    await submitFeedback({
+      projectRoot,
+      reportPath: await writeReport(projectRoot, "feedback.md")
+    });
+    return paused;
+  });
+  bridge.stopAutoRun.mockResolvedValueOnce({ ...paused, phase: "stopped" });
+  await act(() => h.run(review));
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(await h.read()).toEqual(before);
+  expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(h.ref, review, 1, {
+    tmuxEnabled: false
+  });
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    paused.runId,
+    paused.statePath,
+    h.ref.expectedIdentity
+  );
+  expect(h.previewClaimNext.mock.calls).toEqual([
+    [h.ref, review],
+    [h.ref, review]
+  ]);
+  await expect(h.previewClaimNext.mock.results[1].value).resolves.toMatchObject({
+    kind: "block",
+    ref: review.blockRef,
+    reason: "feedback_resolved"
+  });
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(
+    "owner_canvas_execution_authority_unavailable"
+  );
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  "wrong review",
+  "stopped"
+])("does not execute a feedback preview for a %s request", async (mode) => {
+  const h = await renderRetry("online", "review");
+  const before = await h.read();
+  const preview = await previewRuntime(h.ref.projectRoot, canvasId, review);
+  if (preview.kind !== "feedback") throw Error("Expected feedback");
+  const entered = deferred<void>(),
+    gate = deferred<typeof preview>();
+  h.previewClaimNext.mockImplementationOnce(() => {
+    entered.resolve();
+    return gate.promise;
+  });
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.run(review);
+    await entered.promise;
+  });
+  if (mode === "stopped") await act(() => h.stop());
+  await act(async () => {
+    gate.resolve(
+      mode === "stopped" ? preview : { ...preview, sourceReviewBlockRef: reviewPeer.blockRef }
+    );
+    await pending;
+  });
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(await h.read()).toEqual(before);
+  if (mode === "wrong review")
+    expect(h.setError).toHaveBeenCalledExactlyOnceWith(
+      `agent_endpoint_selection_missing:${reviewPeer.blockRef}`
+    );
+  else expect(h.setError).not.toHaveBeenCalled();
+});

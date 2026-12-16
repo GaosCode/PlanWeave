@@ -1,5 +1,5 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type {
   DesktopAutoRunRetrospectiveSummary,
@@ -226,8 +226,27 @@ export function useAutoRunControl({
     selectedProject?.rootPath ?? null,
     selectedCanvasId,
     canvasLocator,
-    selectedProject ? JSON.stringify(projectInstanceIdentity(selectedProject)) : null
+    JSON.stringify([
+      selectedProject && projectInstanceIdentity(selectedProject),
+      startAutoRunScope?.scopeIdentity
+    ])
   );
+
+  const pendingScope = useRef<ReturnType<typeof captureSelection> | null>(null);
+  const currentScopePhase = useRef(endpointScopeRunPhase);
+  useLayoutEffect(() => {
+    currentScopePhase.current = endpointScopeRunPhase;
+  }, [endpointScopeRunPhase]);
+  const scopeBusy = useCallback(() => {
+    const phase = currentScopePhase.current;
+    return (
+      phase === "running" ||
+      phase === "preparing" ||
+      phase === "cancelling" ||
+      phase === "cancel_failed" ||
+      Boolean(stopRequest.current || pendingScope.current?.isCurrent())
+    );
+  }, []);
 
   const autoRunControlRef = useCallback((element: HTMLDivElement | null) => {
     setAutoRunControlElement((currentElement) =>
@@ -250,7 +269,7 @@ export function useAutoRunControl({
     async (command: "pause" | "resume" | "stop", owner: DesktopAutoRunState) => {
       const { runId, statePath, eventLogPath } = owner;
       if (!bridge || !selectedProject) return;
-      const request = captureSelection();
+      const request = captureSelection(command === "resume");
       try {
         const current = await bridge.getAutoRunState(runId);
         if (!request.isCurrent()) return;
@@ -491,12 +510,18 @@ export function useAutoRunControl({
         return null;
       }
       const request = captureSelection();
+      if (!request.isCurrent()) return null;
       try {
         setMiniRunPanelOpen(true);
         if (autoRunState && ["running", "pausing"].includes(autoRunState.phase)) {
           return null;
         }
-        if (autoRunState?.phase === "blocked" && autoRunState.currentRef) {
+        if (
+          autoRunState?.phase === "blocked" &&
+          autoRunState.currentRef &&
+          request.matchesRun(autoRunState) &&
+          (scope.kind !== "block" || scope.blockRef === autoRunState.currentRef)
+        ) {
           await bridge.unblockBlock(
             desktopCanvasReference(selectedProject, selectedCanvasId),
             autoRunState.currentRef,
@@ -535,13 +560,22 @@ export function useAutoRunControl({
 
   const startAutoRunWithScope = useCallback(
     async (scope: DesktopAutoRunScope) => {
-      if (endpointScopeCancellation || stopRequest.current) return;
+      const selection = captureSelection();
+      if (!selection.isCurrent()) return;
+      if (scopeBusy()) {
+        if (currentScopePhase.current === "running" || currentScopePhase.current === "preparing")
+          setError("agent_endpoint_scope_run_already_active");
+        return;
+      }
+      if (autoRunState && selection.matchesRun(autoRunState) && isActiveAutoRunState(autoRunState))
+        return;
       if (!runtimeStartAllowed) {
         setError(runtimeUnavailableCode ?? "collaboration_runtime_unavailable");
         return;
       }
       if (startAutoRunScope) {
-        const request = captureSelection();
+        const request = captureSelection(true);
+        pendingScope.current = request;
         setEndpointScopeRunPhase("preparing");
         let lifecycleReported = false;
         try {
@@ -580,13 +614,16 @@ export function useAutoRunControl({
             setEndpointScopeRunPhase("failed");
             throw caught;
           }
+        } finally {
+          if (pendingScope.current === request) pendingScope.current = null;
         }
         return;
       }
       await startLocalAutoRunWithScope(scope);
     },
     [
-      endpointScopeCancellation,
+      autoRunState,
+      scopeBusy,
       runtimeStartAllowed,
       runtimeUnavailableCode,
       setError,
@@ -604,13 +641,7 @@ export function useAutoRunControl({
     }
     try {
       setMiniRunPanelOpen(true);
-      if (
-        endpointScopeRunPhase === "running" ||
-        endpointScopeRunPhase === "preparing" ||
-        endpointScopeRunPhase === "cancelling" ||
-        endpointScopeRunPhase === "cancel_failed"
-      )
-        return;
+      if (!captureSelection().isCurrent() || scopeBusy()) return;
       if (
         !autoRunState ||
         ["completed", "blocked", "failed", "stopped"].includes(autoRunState.phase)
@@ -640,7 +671,8 @@ export function useAutoRunControl({
   }, [
     controlExistingAutoRun,
     autoRunState,
-    endpointScopeRunPhase,
+    captureSelection,
+    scopeBusy,
     runtimeStartAllowed,
     runtimeUnavailableCode,
     selectedAutoRunScope,
@@ -672,6 +704,7 @@ export function useAutoRunControl({
       if (!action.enabled) {
         return;
       }
+      if (["start", "resume", "retry_ref"].includes(action.command) && scopeBusy()) return;
       const request = captureSelection(action.command === "retry_ref");
       if (!request.isCurrent()) return;
       try {
@@ -745,6 +778,7 @@ export function useAutoRunControl({
       controlExistingAutoRun,
       autoRunState,
       openRecordOrRevealPath,
+      scopeBusy,
       selectedAutoRunScope,
       selectedCanvasId,
       selectedProject,
@@ -762,12 +796,8 @@ export function useAutoRunControl({
 
   const stopAutoRunClick = useCallback(async () => {
     const request = captureSelection();
-    if (
-      endpointScopeRunPhase === "running" ||
-      endpointScopeRunPhase === "preparing" ||
-      endpointScopeRunPhase === "cancelling" ||
-      endpointScopeRunPhase === "cancel_failed"
-    ) {
+    if (!request.isCurrent()) return;
+    if (scopeBusy()) {
       if (stopRequest.current || endpointScopeCancellation?.phase === "recovering") return;
       if (!stopAutoRunScope) return;
       const owner = {};
@@ -801,7 +831,7 @@ export function useAutoRunControl({
   }, [
     controlExistingAutoRun,
     autoRunState,
-    endpointScopeRunPhase,
+    scopeBusy,
     runtimeOperationsAllowed,
     runtimeUnavailableCode,
     setError,
@@ -820,13 +850,7 @@ export function useAutoRunControl({
     if (workspaceReset ? !resetWorkspaceRuntime : !bridge || !selectedProject) {
       return;
     }
-    if (
-      isActiveAutoRunState(autoRunState) ||
-      endpointScopeRunPhase === "running" ||
-      endpointScopeRunPhase === "preparing" ||
-      endpointScopeRunPhase === "cancelling" ||
-      endpointScopeRunPhase === "cancel_failed"
-    ) {
+    if (isActiveAutoRunState(autoRunState) || scopeBusy()) {
       setError(t("stopAutoRunBeforeReset"));
       return;
     }
@@ -859,7 +883,7 @@ export function useAutoRunControl({
     captureSelection,
     autoRunState,
     canvasLocator,
-    endpointScopeRunPhase,
+    scopeBusy,
     onAutoRunDerivedStateRefresh,
     selectedCanvasId,
     selectedProject,

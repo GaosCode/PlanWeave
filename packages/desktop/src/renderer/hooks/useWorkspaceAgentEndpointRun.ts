@@ -202,11 +202,14 @@ export type LocalAutoRunScopeStarter = (
   options?: { stepLimit?: number }
 ) => Promise<DesktopAutoRunState | null | undefined>;
 
-export type WorkspaceAgentEndpointScopeStarter = (
-  scope: DesktopAutoRunScope,
-  startLocal: LocalAutoRunScopeStarter,
-  lifecycle?: WorkspaceAgentEndpointScopeLifecycle
-) => Promise<void>;
+export type WorkspaceAgentEndpointScopeStarter = {
+  (
+    scope: DesktopAutoRunScope,
+    startLocal: LocalAutoRunScopeStarter,
+    lifecycle?: WorkspaceAgentEndpointScopeLifecycle
+  ): Promise<void>;
+  readonly scopeIdentity?: string;
+};
 
 export type WorkspaceAgentEndpointScopeController = WorkspaceAgentEndpointScopeStarter & {
   stop: () => Promise<void>;
@@ -316,6 +319,7 @@ export function useWorkspaceAgentEndpointRun(
 
   useEffect(
     () => () => {
+      executionRequestEpoch.current += 1;
       if (activeEndpointScopeRun.current) void abortRunRef.current(activeEndpointScopeRun.current);
     },
     []
@@ -408,9 +412,21 @@ export function useWorkspaceAgentEndpointRun(
       startLocal: LocalAutoRunScopeStarter,
       lifecycle?: WorkspaceAgentEndpointScopeLifecycle
     ) => {
+      const requestEpoch = executionRequestEpoch.current;
       await recoveryPending.current.get(executionScopeIdentity);
-      if (activeExecutionScopeIdentity.current !== executionScopeIdentity) return;
+      if (
+        executionRequestEpoch.current !== requestEpoch ||
+        activeExecutionScopeIdentity.current !== executionScopeIdentity
+      )
+        return;
       if (!input.graph || !input.selectedCanvasId) return;
+      if (
+        recoveryUnconfirmed.current.has(executionScopeIdentity) ||
+        retainedRuns.current.has(executionScopeIdentity)
+      ) {
+        input.setError("agent_endpoint_scope_run_already_active");
+        return;
+      }
       const remoteBinding = input.canvasBinding ?? null;
       const remoteCanvasOnly = !input.selectedProject && remoteBinding !== null;
       const endpoints = remoteCanvasOnly
@@ -480,14 +496,6 @@ export function useWorkspaceAgentEndpointRun(
         input.setError("collaboration_project_unavailable");
         return;
       }
-      if (
-        recoveryUnconfirmed.current.has(executionScopeIdentity) ||
-        retainedRuns.current.has(executionScopeIdentity)
-      ) {
-        input.setError("agent_endpoint_scope_run_already_active");
-        return;
-      }
-
       const selectedProject = input.selectedProject;
       const selectedCanvasId = input.selectedCanvasId;
       const graphProjectId = input.graph.projectId;
@@ -515,7 +523,6 @@ export function useWorkspaceAgentEndpointRun(
         workspaceStarts: new Map(),
         workspaceSessions: new Map()
       };
-      const requestEpoch = executionRequestEpoch.current;
       const requestScopeIdentity = executionScopeIdentity;
       const requestIsCurrent = () =>
         !(
@@ -806,11 +813,15 @@ export function useWorkspaceAgentEndpointRun(
           remoteBlock: { execute: executeClaimUnit },
           feedback: {
             execute: async (claim, signal) => {
+              assertCurrentRequest();
+              if (scope.kind === "block" && claim.sourceReviewBlockRef !== scope.blockRef) {
+                throw new Error(`agent_endpoint_selection_missing:${claim.sourceReviewBlockRef}`);
+              }
               const localApi = input.localAutoRunApi === undefined ? bridge : input.localAutoRunApi;
               if (!localApi) throw new Error("desktop_bridge_unavailable");
               // One claim unit only; real stepLimit ends paused and must be stopped.
               await runClaimBusLocalAutoRunUnit({
-                scope: { kind: "task", taskId: claim.taskId },
+                scope: scope.kind === "block" ? scope : { kind: "task", taskId: claim.taskId },
                 startLocal,
                 stopLocal,
                 api: localApi,
@@ -949,7 +960,7 @@ export function useWorkspaceAgentEndpointRun(
   }, [abortRun, executionScopeIdentity, publishCancellation, recoverCancellation]);
 
   return useMemo(
-    () => Object.assign(startScope, { stop, cancellation }),
-    [startScope, stop, cancellation]
+    () => Object.assign(startScope, { stop, cancellation, scopeIdentity: executionScopeIdentity }),
+    [startScope, stop, cancellation, executionScopeIdentity]
   );
 }

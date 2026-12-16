@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import type { PlanWeaveCollaborationApi } from "../shared/collaboration";
 import type { DesktopWorkspaceExecutionCancelInput } from "../shared/workspaceExecution";
 import type { WorkspaceCanvasLocator } from "../shared/canvasLocator";
 import { renderHook } from "@testing-library/react";
@@ -25,6 +26,14 @@ const operatorControlBridgeMock = vi.hoisted(() => ({
   observeOwnerFleetRemoteOperation: vi.fn()
 }));
 
+const collaborationBridgeMock = vi.hoisted(() => ({
+  initializeWorkspaceCanvasRuntime:
+    vi.fn<PlanWeaveCollaborationApi["initializeWorkspaceCanvasRuntime"]>(),
+  readCollaborationCanvasBindingRuntimeAvailability:
+    vi.fn<PlanWeaveCollaborationApi["readCollaborationCanvasBindingRuntimeAvailability"]>(),
+  onCollaborationObserverSignal: vi.fn(() => () => undefined)
+}));
+
 const bridgeMock = vi.hoisted(() => ({
   getBlockDetail: vi.fn(),
   getTaskDetail: vi.fn(),
@@ -37,6 +46,7 @@ vi.mock("../renderer/bridge", async (importOriginal) => {
   return {
     ...actual,
     bridge: bridgeMock,
+    collaborationBridge: collaborationBridgeMock,
     operatorControlBridge: operatorControlBridgeMock
   };
 });
@@ -229,6 +239,8 @@ export function renderRun(input?: {
   activeProjectId?: string | null;
   remoteTerminal?: RemoteOperationObservation;
   localCanvas?: boolean;
+  remoteCanvasOnly?: boolean;
+  useCollaborationBridge?: boolean;
   waitForTerminal?: ReturnType<typeof vi.fn>;
   startWorkspaceExecution?: ReturnType<typeof vi.fn>;
   cancelWorkspaceExecutionStart?: ReturnType<typeof vi.fn>;
@@ -388,6 +400,20 @@ export function renderRun(input?: {
   const cancelWorkspaceExecution = vi.fn(async (_input?: DesktopWorkspaceExecutionCancelInput) => {
     return workspaceView("stopped", operation("cancelled"));
   });
+  const api: Parameters<typeof useWorkspaceAgentEndpointRun>[0]["api"] = {
+    dispatchCollaborationRemoteOperation: dispatch,
+    observeCollaborationRemoteOperation: observe,
+    executeCollaborationRemoteOperationAction: executeAction,
+    onCollaborationObserverSignal: vi.fn(() => () => undefined),
+    readCollaborationCanvasBindingRuntimeAvailability: readCanvasRuntimeAvailability
+  };
+  if (input?.useCollaborationBridge) {
+    collaborationBridgeMock.initializeWorkspaceCanvasRuntime.mockClear();
+    collaborationBridgeMock.readCollaborationCanvasBindingRuntimeAvailability.mockClear();
+    collaborationBridgeMock.readCollaborationCanvasBindingRuntimeAvailability.mockImplementation(
+      readCanvasRuntimeAvailability
+    );
+  }
   const hook = renderHook(
     ({ authorityKey }: { authorityKey: string }) => {
       const startWithEndpoint = useWorkspaceAgentEndpointRun({
@@ -426,17 +452,11 @@ export function renderRun(input?: {
                 }
               }),
         selectedCanvasId: input?.workspaceLocator?.canvasId ?? "canvas-main",
-        selectedProject: project,
+        selectedProject: input?.remoteCanvasOnly ? null : project,
         workspaceRuntimeAuthorityKey: authorityKey,
         runtimeAvailability: input?.runtimeAvailability ?? { kind: "available" },
         setError,
-        api: {
-          dispatchCollaborationRemoteOperation: dispatch,
-          observeCollaborationRemoteOperation: observe,
-          executeCollaborationRemoteOperationAction: executeAction,
-          onCollaborationObserverSignal: vi.fn(() => () => undefined),
-          readCollaborationCanvasBindingRuntimeAvailability: readCanvasRuntimeAvailability
-        },
+        api: input?.useCollaborationBridge ? undefined : api,
         createId: input?.createId ?? (() => "operation-1"),
         localAutoRunApi: {
           getAutoRunState: vi.fn(async () =>
@@ -482,6 +502,9 @@ export function renderRun(input?: {
     observe,
     executeAction,
     ensureWorkAuthority,
+    initializeWorkspaceCanvasRuntime: collaborationBridgeMock.initializeWorkspaceCanvasRuntime,
+    readBridgeAvailability:
+      collaborationBridgeMock.readCollaborationCanvasBindingRuntimeAvailability,
     readRuntimeAvailability,
     previewClaimNext,
     resolveLiveRemoteBinding,

@@ -109,6 +109,53 @@ describe("createAgentEndpointRunPlan preference routing", () => {
     scope: { kind: "task", taskId: "T-001" }
   });
 
+  it.each([
+    { siblingFirst: false, endpoint: remoteOffline },
+    { siblingFirst: true, endpoint: remoteOffline },
+    { siblingFirst: false, endpoint: remoteGrok },
+    { siblingFirst: true, endpoint: remoteGrok }
+  ])("keeps a local Block local with a completed remote sibling (available=$endpoint.available, siblingFirst=$siblingFirst)", ({
+    siblingFirst,
+    endpoint
+  }) => {
+    const graph = graphWithExecutor("codex");
+    const [task] = graph.tasks;
+    const [target] = task.blocks;
+    const sibling = {
+      ...target,
+      ref: "T-001#B-002",
+      blockId: "B-002",
+      executor: "grok",
+      status: "completed" as const,
+      dispatchable: false
+    };
+    const scope = { kind: "block", blockRef: target.ref } as const;
+    const blockKey = (blockRef: string) =>
+      agentEndpointPreferenceKey({
+        projectRoot: project.rootPath,
+        canvasId: "canvas-main",
+        scope: { kind: "block", blockRef }
+      });
+    const input = {
+      graph,
+      scope,
+      endpoints: [localCodex, endpoint],
+      preferences: {
+        [blockKey(target.ref)]: { kind: "local", executorName: "codex" },
+        [blockKey(sibling.ref)]: { kind: "remote", remoteEndpointId: "endpoint-grok" }
+      },
+      project,
+      canvasId: "canvas-main"
+    } as const;
+    const baseline = createAgentEndpointRunPlan(input);
+    expect(baseline).toEqual({ kind: "local_scope", scope });
+
+    const blocks = siblingFirst ? [sibling, target] : [target, sibling];
+    expect(
+      createAgentEndpointRunPlan({ ...input, graph: { ...graph, tasks: [{ ...task, blocks }] } })
+    ).toEqual(baseline);
+  });
+
   it("routes a remote canvas Block without a local project path", () => {
     const remoteCanvas = {
       workspaceId: "workspace-1",
