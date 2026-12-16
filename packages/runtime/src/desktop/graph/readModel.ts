@@ -350,6 +350,9 @@ export async function buildBlockDetail(
   const planGraphBlock = planGraphBlockForContext(context, ref);
   const blockStatus = requireBlockStatusFromExecution(context.status, ref);
   const claimHint = context.status.claimHints.find((item) => item.ref === ref);
+  const referenceConflict = context.status.warnings.find(
+    (issue) => issue.code === "remote_ownership_status_conflict" && issue.path === ref
+  );
   const prompt = await promptBodyFromContext(context, block.prompt);
   const promptSurface = await renderPromptSurfaceFromContext(context, ref);
   return {
@@ -372,12 +375,17 @@ export async function buildBlockDetail(
     latestRunId: blockStatus.lastRunId ?? null,
     latestReviewAttemptId: blockStatus.latestReviewAttemptId ?? null,
     activeFeedbackId: blockStatus.activeFeedbackId ?? null,
-    exceptionReason: blockStatus.reason ?? null,
+    exceptionReason: referenceConflict?.message ?? blockStatus.reason ?? null,
     reviewGate: claimHint?.reviewGate ?? null,
     remoteDispatchable:
       projectBlockerReason(context.claimGuard, taskId) === null &&
-      remoteBlockDispatchReadiness({ graph, manifest, state: context.runtime.state, ref })
-        .dispatchable,
+      remoteBlockDispatchReadiness({
+        graph,
+        manifest,
+        state: context.runtime.state,
+        ref,
+        warnings: context.status.warnings
+      }).dispatchable,
     remoteExecution: blockStatus.remoteExecution
   };
 }

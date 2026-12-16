@@ -40,7 +40,22 @@ import {
   taskIndexPath,
   updateTaskIndex
 } from "./resultIndex.js";
-import { computeWorkRevision, getBlock, getTask, isActiveFeedbackStatus } from "./selectors.js";
+import {
+  assertRemoteCompletionSource,
+  releaseCurrentBlockPointers
+} from "./blockStatusMutations.js";
+import { assertRemoteRecoverySlot } from "./remoteBlockInspection.js";
+import {
+  computeWorkRevision,
+  claimLimit,
+  assertRemoteClaimReferences,
+  feedbackClaimBlockedReason,
+  openFeedbackForReview,
+  getBlock,
+  getTask,
+  isActiveFeedbackStatus,
+  recordCurrentBlock
+} from "./selectors.js";
 import {
   assertActiveRemoteBlockOwnership,
   matchesRemoteOperationReceipt,
@@ -493,13 +508,15 @@ async function submitReviewResultLocked(
   const context = await loadRuntimeReadonly(options);
   const { workspace, manifest, graph } = context;
   let { state } = context;
-  const { taskId } = parseBlockRef(options.ref);
+  const { taskId, blockId } = parseBlockRef(options.ref);
   const block = getBlock(graph, options.ref);
   if (block.type !== "review") {
     throw new Error("submit-review only accepts review blocks.");
   }
   if (parsed.reviewBlockRef !== options.ref || parsed.taskId !== taskId) {
-    throw new Error("review-result.json does not match the submitted review block ref.");
+    const message = "review-result.json does not match the submitted review block ref.";
+    if (options.remote) throw new RemoteBlockRuntimeError("remote_block_result_conflict", message);
+    throw new Error(message);
   }
   await assertReviewResultsPaths(workspace, options.ref, parsed.verdict);
   const blockState = state.blocks[options.ref];
@@ -534,21 +551,36 @@ async function submitReviewResultLocked(
         );
       }
       const receipt = blockState.remoteOperationReceipt;
-      return withRemoteConversation(async (persist) => {
-        await stageRemoteResult();
-        await persist(receipt.runId);
-        return {
-          ref: options.ref,
-          reviewAttemptId: receipt.runId,
-          verdict: parsed.verdict,
-          status: blockState.status,
-          ...(blockState.completionReason === "passed" ||
-          blockState.completionReason === "max_cycles_reached"
-            ? { completionReason: blockState.completionReason }
-            : {}),
-          feedbackCreated: Boolean(blockState.activeFeedbackId)
-        };
+      const attempt = await readMatchingReviewAttempt({
+        attemptDir: await resolveResultsPath(
+          workspace.resultsDir,
+          taskId,
+          "reviews",
+          blockId,
+          "attempts",
+          receipt.runId
+        ),
+        reviewBlockRef: options.ref,
+        attemptId: receipt.runId,
+        resultHash
       });
+      if (!attempt) {
+        throw new RemoteBlockRuntimeError(
+          "remote_block_result_conflict",
+          `Remote review completion receipt for '${options.ref}' does not match the submitted report.`
+        );
+      }
+      return {
+        ref: options.ref,
+        reviewAttemptId: receipt.runId,
+        verdict: parsed.verdict,
+        status: blockState.status,
+        ...(blockState.completionReason === "passed" ||
+        blockState.completionReason === "max_cycles_reached"
+          ? { completionReason: blockState.completionReason }
+          : {}),
+        feedbackCreated: Boolean(blockState.activeFeedbackId)
+      };
     }
     assertActiveRemoteBlockOwnership({
       blockType: "review",
@@ -561,6 +593,7 @@ async function submitReviewResultLocked(
     if (!remoteCanSubmit) {
       throw new Error(`Review block '${options.ref}' must be in_progress before submit-review.`);
     }
+    await assertRemoteCompletionSource(context, options.ref, options.remote);
   } else {
     if (blockState?.remoteOwnership) {
       throw new Error(
@@ -614,6 +647,32 @@ async function submitReviewResultLocked(
   const shouldReusePersistedAttempt =
     persistedAttemptId !== null &&
     (isSameWorkRevision || isCurrentFeedbackRetry || isPendingResolvedFeedbackRetry);
+  const openFeedback = openFeedbackForReview(state, options.ref);
+  if (
+    (openFeedback || blockState.activeFeedbackId) &&
+    (!shouldReusePersistedAttempt ||
+      !openFeedback ||
+      feedbackClaimBlockedReason(graph, state, openFeedback[0], claimLimit(manifest)) ||
+      !persistedFeedbackIsActive ||
+      persistedAttemptId !== blockState.latestReviewAttemptId ||
+      openFeedback[0] !== persistedFeedback?.feedbackId ||
+      blockState.activeFeedbackId !== persistedFeedback?.feedbackId)
+  ) {
+    throw new Error(`Review block '${options.ref}' still has open feedback.`);
+  }
+  const previousFeedbackCount = Object.values(state.feedback).filter(
+    (feedback) => feedback.sourceReviewBlockRef === options.ref
+  ).length;
+  const feedbackLimitReached =
+    (shouldReusePersistedAttempt && persistedCompletionReason === "max_cycles_reached") ||
+    maxFeedbackCyclesReached(previousFeedbackCount, block.review.maxFeedbackCycles);
+  if (
+    parsed.verdict === "needs_changes" &&
+    ((shouldReusePersistedAttempt && persistedFeedback) || !feedbackLimitReached)
+  ) {
+    if (options.remote) await assertRemoteRecoverySlot(context, options.ref);
+    else assertRemoteClaimReferences(graph, state);
+  }
   return withRemoteConversation(async (persist) => {
     await stageRemoteResult();
     const sealRemoteCompletion = async (attemptId: string): Promise<void> => {
@@ -624,6 +683,9 @@ async function submitReviewResultLocked(
         ownership: options.remote,
         runId: attemptId
       });
+      if (blockState.status === "diverged" && blockState.remoteInterruption?.resumable) {
+        delete state.blocks[options.ref].divergenceReason;
+      }
       await persist(attemptId);
     };
     const attemptId =
@@ -670,14 +732,12 @@ async function submitReviewResultLocked(
             persistedFeedback.status === "resolved" ? persistedFeedback.feedbackId : null,
           completionReason: null
         };
-        state.currentReviewBlockRef = options.ref;
         if (persistedFeedbackIsActive) {
+          state.currentReviewBlockRef = options.ref;
           state.currentFeedbackId = persistedFeedback.feedbackId;
           state.currentRefs = withoutCurrentRef(state.currentRefs, options.ref);
         } else {
-          state.currentRefs = state.currentRefs.includes(options.ref)
-            ? state.currentRefs
-            : [...state.currentRefs, options.ref];
+          recordCurrentBlock(state, options.ref, "review");
         }
         await sealRemoteCompletion(attemptId);
         state = refreshDerivedState(manifest, state);
@@ -704,9 +764,7 @@ async function submitReviewResultLocked(
           blockedReason: null,
           completionReason: "max_cycles_reached"
         };
-        state.currentReviewBlockRef =
-          state.currentReviewBlockRef === options.ref ? null : state.currentReviewBlockRef;
-        state.currentRefs = state.currentRefs.filter((ref) => ref !== options.ref);
+        releaseCurrentBlockPointers({ graph, state }, options.ref);
         await sealRemoteCompletion(attemptId);
         state = refreshDerivedState(manifest, state);
         await writeState(workspace.stateFile, state);
@@ -722,9 +780,6 @@ async function submitReviewResultLocked(
       }
     }
     const task = getTask(graph, taskId);
-    const previousFeedbackCount = Object.values(state.feedback).filter(
-      (feedback) => feedback.sourceReviewBlockRef === options.ref
-    ).length;
 
     if (parsed.verdict === "passed") {
       state.blocks[options.ref] = {
@@ -742,9 +797,7 @@ async function submitReviewResultLocked(
         reviewBlockRef: options.ref,
         completionReason: "passed"
       });
-      state.currentReviewBlockRef =
-        state.currentReviewBlockRef === options.ref ? null : state.currentReviewBlockRef;
-      state.currentRefs = state.currentRefs.filter((ref) => ref !== options.ref);
+      releaseCurrentBlockPointers({ graph, state }, options.ref);
       await sealRemoteCompletion(attemptId);
       state = refreshDerivedState(manifest, state);
       await writeState(workspace.stateFile, state);
@@ -758,7 +811,7 @@ async function submitReviewResultLocked(
       };
     }
 
-    if (maxFeedbackCyclesReached(previousFeedbackCount, block.review.maxFeedbackCycles)) {
+    if (feedbackLimitReached) {
       const warning: ValidationIssue = {
         code: "review_max_cycles_reached",
         message: `Review block '${options.ref}' reached max feedback cycles without passing.`,
@@ -779,9 +832,7 @@ async function submitReviewResultLocked(
         completionReason: "max_cycles_reached",
         warning
       });
-      state.currentReviewBlockRef =
-        state.currentReviewBlockRef === options.ref ? null : state.currentReviewBlockRef;
-      state.currentRefs = state.currentRefs.filter((ref) => ref !== options.ref);
+      releaseCurrentBlockPointers({ graph, state }, options.ref);
       await sealRemoteCompletion(attemptId);
       state = refreshDerivedState(manifest, state);
       await writeState(workspace.stateFile, state);
@@ -816,7 +867,7 @@ async function submitReviewResultLocked(
         pendingFeedbackId: null,
         blockedReason: `Review hook failed: ${error instanceof Error ? error.message : String(error)}`
       };
-      state.currentRefs = state.currentRefs.filter((ref) => ref !== options.ref);
+      releaseCurrentBlockPointers({ graph, state }, options.ref);
       await sealRemoteCompletion(attemptId);
       state = refreshDerivedState(manifest, state);
       await writeState(workspace.stateFile, state);

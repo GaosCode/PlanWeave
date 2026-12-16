@@ -29,6 +29,7 @@ import {
   remoteOperationReceiptMatchesBlockType,
   RemoteOwnershipConflictError
 } from "./remoteOwnershipTransitions.js";
+import { remoteClaimReferenceIssues } from "./selectors.js";
 import { projectRemoteBlockExecution } from "./remoteExecutionReadModel.js";
 
 async function exists(path: string): Promise<boolean> {
@@ -207,6 +208,13 @@ export async function runDoctor(options: {
             repaired: false,
             message: `Remote ownership operation '${owner.operationId}' is diverged from its recorded source revision or graph fingerprint.`
           });
+        }
+      }
+    }
+    if (!issues.some((issue) => issue.code === "remote_ownership_orphaned_block")) {
+      for (const { code, path: ref, message } of remoteClaimReferenceIssues(graph, state)) {
+        if (!issues.some((issue) => issue.code === code && issue.ref === ref)) {
+          issues.push({ code, ref, message, repaired: false });
         }
       }
     }

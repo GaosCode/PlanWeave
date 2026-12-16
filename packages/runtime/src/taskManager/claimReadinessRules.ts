@@ -60,7 +60,12 @@ export function currentClaimBlockedReason(
   }
   const inProgressBlock = graph.blockRefsInManifestOrder.find((ref) => {
     const block = getBlock(graph, ref);
-    return block.type !== "review" && requireBlockState(state, ref).status === "in_progress";
+    const blockState = requireBlockState(state, ref);
+    return (
+      block.type !== "review" &&
+      blockState.status === "in_progress" &&
+      blockState.remoteOwnership === undefined
+    );
   });
   return inProgressBlock
     ? `Default claims are blocked by current block '${inProgressBlock}'.`

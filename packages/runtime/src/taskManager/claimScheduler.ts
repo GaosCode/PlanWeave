@@ -22,8 +22,8 @@ import {
 } from "./runtimeContext.js";
 import { missingImplementationClaimIdentityReason } from "./implementationClaimIdentity.js";
 import {
+  assertRemoteClaimReferences,
   markClaimed,
-  claimedBlockState,
   getBlock,
   effectiveBlockExecutor,
   inProgressBlockRefs,
@@ -93,6 +93,7 @@ async function claimNextUnlocked(options: {
       reason: projectGuard.invalidGraphReason
     };
   }
+  assertRemoteClaimReferences(graph, state);
   const readiness = buildClaimReadiness({ graph, manifest, state, scope, blockType, projectGuard });
 
   if (
@@ -107,13 +108,13 @@ async function claimNextUnlocked(options: {
       reason: missingImplementationClaimIdentityReason(readiness.claimOrder.ref)
     };
   }
+  if (readiness.claimOrder.kind === "blocked") {
+    return readiness.claimOrder.result;
+  }
   if (!dryRun) {
     await persistReconciledRuntimeState(context);
   }
 
-  if (readiness.claimOrder.kind === "blocked") {
-    return readiness.claimOrder.result;
-  }
   if (readiness.claimOrder.kind === "feedback") {
     const { feedbackId, feedback, taskId } = readiness.claimOrder;
     if (dryRun) {
@@ -158,20 +159,11 @@ async function claimNextUnlocked(options: {
     };
   }
 
-  const claimCandidate = async (
-    candidate: ClaimCandidate,
-    retainedRefs: readonly string[] = []
-  ): Promise<ClaimResult> => {
+  const claimCandidate = async (candidate: ClaimCandidate): Promise<ClaimResult> => {
     if (dryRun) {
       return candidate.result;
     }
     markClaimed(state, candidate.ref, graph);
-    if (retainedRefs.length > 0) {
-      state.currentRefs = [
-        ...retainedRefs,
-        ...state.currentRefs.filter((ref) => !retainedRefs.includes(ref))
-      ];
-    }
     state = refreshDerivedState(manifest, state);
     await writeState(workspace.stateFile, state);
     return {
@@ -182,11 +174,9 @@ async function claimNextUnlocked(options: {
     };
   };
 
-  const claimSequentialReviewBlock = async (
-    retainedRefs: readonly string[] = []
-  ): Promise<ClaimResult | null> => {
+  const claimSequentialReviewBlock = async (): Promise<ClaimResult | null> => {
     const candidate = readiness.sequentialReviewCandidates[0];
-    return candidate ? claimCandidate(candidate, retainedRefs) : null;
+    return candidate ? claimCandidate(candidate) : null;
   };
 
   if (options.parallel) {
@@ -209,7 +199,7 @@ async function claimNextUnlocked(options: {
     }
     const selected = readiness.parallelBatchRefs;
     if (selected.length === 0) {
-      const reviewClaim = await claimSequentialReviewBlock(retained);
+      const reviewClaim = await claimSequentialReviewBlock();
       if (reviewClaim) {
         if (dryRun && reviewClaim.kind === "block" && reviewClaim.blockType === "review") {
           return {
@@ -259,14 +249,7 @@ async function claimNextUnlocked(options: {
         )
       };
     }
-    for (const ref of selected) {
-      state.blocks[ref] = claimedBlockState(state.blocks[ref], getBlock(graph, ref).type);
-      if (graph.blocksByRef.get(ref)?.type === "review") {
-        state.currentReviewBlockRef = ref;
-      }
-    }
-    // Union retained in_progress with newly claimed; never drop a live ref.
-    state.currentRefs = [...retained, ...selected.filter((ref) => !retained.includes(ref))];
+    for (const ref of selected) markClaimed(state, ref, graph);
     await writeState(workspace.stateFile, refreshDerivedState(manifest, state));
     return {
       kind: "batch",
@@ -309,9 +292,6 @@ async function claimNextUnlocked(options: {
     return readiness.firstBlockedResult;
   }
 
-  if (!dryRun) {
-    await writeState(workspace.stateFile, refreshDerivedState(manifest, state));
-  }
   return { kind: "none", reason: "no_claimable_blocks" };
 }
 

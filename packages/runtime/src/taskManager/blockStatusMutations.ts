@@ -7,13 +7,26 @@ import type {
   PackageWorkspaceRef,
   RuntimeState
 } from "../types.js";
-import { loadRuntime, refreshDerivedState } from "./runtimeContext.js";
+import { loadRuntime, refreshDerivedState, type RuntimeContext } from "./runtimeContext.js";
+import { RemoteBlockRuntimeError } from "./remoteBlockRuntimeContracts.js";
+import {
+  remoteBlockSourceEvidence,
+  sameRemoteBlockAuthority,
+  type RemoteBlockSourceEvidence
+} from "./remoteBlockSource.js";
 import {
   clearRemoteBlockOperationState,
+  markRemoteBlockOwnershipSourceDrift,
   withoutRemoteBlockOwnership
 } from "./remoteOwnershipTransitions.js";
 import { clearReviewCompletionReason } from "./resultIndex.js";
-import { blockDependenciesCompleted, getBlock, openFeedbackForReview } from "./selectors.js";
+import {
+  blockDependenciesCompleted,
+  getBlock,
+  inProgressBlockRefs,
+  openFeedbackForReview,
+  recordCurrentBlock
+} from "./selectors.js";
 
 /**
  * Shared currentReview resume claim side effects for local claimNext and remote claim.
@@ -33,13 +46,51 @@ export function applyCurrentReviewResumeClaim(
     ...blockState,
     pendingFeedbackId: null
   };
-  state.currentRefs = state.currentRefs.includes(ref)
-    ? state.currentRefs
-    : [...state.currentRefs, ref];
+  recordCurrentBlock(state, ref, "review");
   if (options.clearCurrentFeedback) {
     state.currentFeedbackId = null;
   }
-  state.currentReviewBlockRef = ref;
+}
+
+export function releaseCurrentBlockPointers(
+  { state, graph }: Pick<RuntimeContext, "state" | "graph">,
+  ref: string
+): void {
+  state.currentRefs = state.currentRefs.filter((current) => current !== ref);
+  if (state.currentReviewBlockRef !== ref) return;
+  state.currentReviewBlockRef = null;
+  const reviews = inProgressBlockRefs(graph, state).filter(
+    (current) => getBlock(graph, current).type === "review"
+  );
+  if (reviews.length === 1) state.currentReviewBlockRef = reviews[0];
+}
+
+export async function assertRemoteCompletionSource(
+  context: RuntimeContext,
+  ref: string,
+  identity: RemoteBlockSourceEvidence
+): Promise<void> {
+  const source = await remoteBlockSourceEvidence(context, ref);
+  if (sameRemoteBlockAuthority(source, identity)) return;
+  const reason = `Remote source changed before completion of '${ref}'.`;
+  context.state.blocks[ref] = markRemoteBlockOwnershipSourceDrift({
+    blockType: getBlock(context.graph, ref).type,
+    blockState: context.state.blocks[ref],
+    ...source,
+    reason
+  });
+  releaseCurrentBlockPointers(context, ref);
+  await writeState(
+    context.workspace.stateFile,
+    refreshDerivedState(context.manifest, context.state)
+  );
+  throw new RemoteBlockRuntimeError("remote_block_source_changed", reason);
+}
+
+function assertReviewCanRelease(state: RuntimeState, ref: string): void {
+  if (state.blocks[ref].activeFeedbackId || openFeedbackForReview(state, ref)) {
+    throw new Error(`Cannot release review block '${ref}' while it has open feedback.`);
+  }
 }
 
 async function withLockedRuntime<T>(
@@ -76,7 +127,7 @@ export async function markBlockBlocked(options: {
     if (block.type === "review" && openFeedbackForReview(context.state, options.ref)) {
       throw new Error("Cannot mark a review block blocked while it has open feedback.");
     }
-    context.state.currentRefs = context.state.currentRefs.filter((ref) => ref !== options.ref);
+    releaseCurrentBlockPointers(context, options.ref);
     await writeState(workspace.stateFile, refreshDerivedState(manifest, context.state));
     return { ref: options.ref, status: "blocked" as BlockStatus, reason: options.reason.trim() };
   });
@@ -95,6 +146,7 @@ export async function markBlockDiverged(options: {
     if (!options.reason.trim()) {
       throw new Error("mark-diverged requires a non-empty reason.");
     }
+    if (block.type === "review") assertReviewCanRelease(context.state, options.ref);
     const taskId = graph.blockTaskByRef.get(options.ref);
     const current = context.state.blocks[options.ref];
     context.state.blocks[options.ref] = {
@@ -120,7 +172,7 @@ export async function markBlockDiverged(options: {
     if (block.type === "review" && taskId) {
       await clearReviewCompletionReason(workspace, taskId, options.ref);
     }
-    context.state.currentRefs = context.state.currentRefs.filter((ref) => ref !== options.ref);
+    releaseCurrentBlockPointers(context, options.ref);
     await writeState(workspace.stateFile, refreshDerivedState(manifest, context.state));
     return { ref: options.ref, status: "diverged" as BlockStatus, reason: options.reason.trim() };
   });
@@ -181,6 +233,8 @@ export async function releaseInProgressBlock(options: {
     if (current?.status !== "in_progress") {
       throw new Error(`Block '${options.ref}' is not in_progress.`);
     }
+    if (graph.blocksByRef.get(options.ref)?.type === "review")
+      assertReviewCanRelease(context.state, options.ref);
     if (current.remoteOwnership) {
       throw new Error(
         `Remote-owned block '${options.ref}' cannot be released without its operation identity.`
@@ -193,7 +247,7 @@ export async function releaseInProgressBlock(options: {
       ...withoutRemoteBlockOwnership(current, nextStatus),
       blockedReason: null
     };
-    context.state.currentRefs = context.state.currentRefs.filter((ref) => ref !== options.ref);
+    releaseCurrentBlockPointers(context, options.ref);
     await writeState(workspace.stateFile, refreshDerivedState(manifest, context.state));
     return { ref: options.ref, status: context.state.blocks[options.ref].status };
   });

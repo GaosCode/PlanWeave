@@ -38,15 +38,12 @@ export class RemoteOwnershipConflictError extends Error {
   }
 }
 
-function sameSource(
-  owner: RemoteBlockOwnership,
-  source: {
-    operationId: string;
-    sourceRevision: string;
-    graphFingerprint: string;
-    controlPlane?: "collaboration" | "owner";
-  }
-): boolean {
+type RemoteOperationSource = Pick<
+  RemoteBlockOwnership,
+  "operationId" | "sourceRevision" | "graphFingerprint" | "controlPlane"
+>;
+
+function sameSource(owner: RemoteOperationSource, source: RemoteOperationSource): boolean {
   return (
     owner.operationId === source.operationId &&
     owner.sourceRevision === source.sourceRevision &&
@@ -93,7 +90,7 @@ export function assertRemoteBlockOwnershipInvariant(options: {
 
 export function assertSameRemoteOwnershipGeneration(
   owner: RemoteBlockOwnership,
-  requested: { operationId: string; sourceRevision: string; graphFingerprint: string }
+  requested: RemoteOperationSource
 ): void {
   if (owner.operationId !== requested.operationId) {
     throw new RemoteOwnershipConflictError(
@@ -148,9 +145,7 @@ export function matchesRemoteOperationReceipt(
 ): boolean {
   return Boolean(
     receipt &&
-      receipt.operationId === identity.operationId &&
-      receipt.sourceRevision === identity.sourceRevision &&
-      receipt.graphFingerprint === identity.graphFingerprint &&
+      sameSource(receipt, identity) &&
       receipt.dispatchId === identity.dispatchId &&
       receipt.executionAttemptId === identity.executionAttemptId
   );

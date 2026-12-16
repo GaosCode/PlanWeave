@@ -60,6 +60,11 @@ export async function buildAuthorizedCanvasRuntimeStatusProjection(input: {
       compiledGraph: context.graph
     }
   });
+  const projectBlocked = new Set(
+    context.status.claimHints
+      .filter((hint) => hint.blockedByProject.length > 0)
+      .map((hint) => hint.ref)
+  );
   return canvasRuntimeStatusProjectionSchema.parse({
     schemaVersion: "canvas-runtime-status/v2",
     scope: input.scope,
@@ -80,12 +85,15 @@ export async function buildAuthorizedCanvasRuntimeStatusProjection(input: {
         completionReason: state.completionReason ?? null,
         blockedReason: state.blockedReason ?? null,
         divergenceReason: state.divergenceReason ?? null,
-        dispatchable: remoteBlockDispatchReadiness({
-          graph: context.graph,
-          manifest: context.manifest,
-          state: context.state,
-          ref: block.ref
-        }).dispatchable
+        dispatchable:
+          !projectBlocked.has(block.ref) &&
+          remoteBlockDispatchReadiness({
+            graph: context.graph,
+            manifest: context.manifest,
+            state: context.state,
+            ref: block.ref,
+            warnings: context.status.warnings
+          }).dispatchable
       };
     })
   });

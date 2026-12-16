@@ -10,7 +10,10 @@ import type { BoundRemoteRetryReceipt } from "../schema/remoteOwnership.js";
 import { writeState } from "../state.js";
 import type { BlockType, PackageWorkspaceRef } from "../types.js";
 import { submitRemoteBlockResult } from "./blockSubmission.js";
-import { applyCurrentReviewResumeClaim } from "./blockStatusMutations.js";
+import {
+  applyCurrentReviewResumeClaim,
+  releaseCurrentBlockPointers
+} from "./blockStatusMutations.js";
 import { reviewClaimForm } from "./claimReadiness.js";
 import { createProjectGraphClaimGuard } from "./projectGraphClaimGuard.js";
 import { materializeRemoteAcpFailure } from "./remoteAcpTranscript.js";
@@ -18,6 +21,7 @@ import { updateTaskIndex } from "./resultIndex.js";
 import {
   assertRemoteBlockDispatchable,
   assertRemoteBlockExecutable,
+  assertRemoteRecoverySlot,
   inspectRemoteBlockCandidate
 } from "./remoteBlockInspection.js";
 import {
@@ -69,21 +73,7 @@ import {
   refreshDerivedState,
   type RuntimeContext
 } from "./runtimeContext.js";
-
-function withCurrentRef(currentRefs: string[], ref: string): string[] {
-  return currentRefs.includes(ref) ? currentRefs : [...currentRefs, ref];
-}
-
-/** Drop dangling current pointers after remote fail / interrupt / source-drift. */
-function releaseCurrentBlockPointers(
-  state: Pick<RuntimeContext["state"], "currentRefs" | "currentReviewBlockRef">,
-  ref: string
-): void {
-  state.currentRefs = state.currentRefs.filter((current) => current !== ref);
-  if (state.currentReviewBlockRef === ref) {
-    state.currentReviewBlockRef = null;
-  }
-}
+import { assertRemoteClaimReferences, recordCurrentBlock } from "./selectors.js";
 
 function bindingView(context: RuntimeContext, ref: string): RemoteBlockBindingView {
   const state = context.state.blocks[ref];
@@ -124,6 +114,25 @@ async function writeLockedState(context: RuntimeContext): Promise<void> {
   );
 }
 
+async function replayActiveRecovery(
+  context: RuntimeContext,
+  ref: string,
+  blockType: BlockType
+): Promise<RemoteBlockBindingView> {
+  const { state } = context;
+  if (
+    blockType === "review" &&
+    (!state.currentRefs.includes(ref) || state.currentReviewBlockRef !== ref)
+  ) {
+    await assertRemoteRecoverySlot(context, ref);
+    recordCurrentBlock(state, ref, blockType);
+    await writeLockedState(context);
+  } else {
+    assertRemoteClaimReferences(context.graph, state);
+  }
+  return bindingView(context, ref);
+}
+
 async function requireCurrentRecoverySource(
   context: RuntimeContext,
   blockType: BlockType,
@@ -149,7 +158,7 @@ async function requireCurrentRecoverySource(
       reason,
       retryReceipt
     });
-    releaseCurrentBlockPointers(context.state, input.ref);
+    releaseCurrentBlockPointers(context, input.ref);
     await writeLockedState(context);
   }
   throw new RemoteBlockRuntimeError("remote_block_source_changed", reason);
@@ -221,6 +230,7 @@ export function createRemoteBlockRuntimePort(options: {
             projectGuard.invalidGraphReason
           );
         }
+        assertRemoteClaimReferences(context.graph, context.state);
         await persistReconciledRuntimeState(context);
         const blockType = remoteExecutableBlockType(context, input.ref);
         const existing = context.state.blocks[input.ref];
@@ -252,22 +262,22 @@ export function createRemoteBlockRuntimePort(options: {
               ...source,
               reason: `Remote source changed after operation '${input.operationId}' was prepared.`
             });
-            releaseCurrentBlockPointers(context.state, input.ref);
+            releaseCurrentBlockPointers(context, input.ref);
             await writeLockedState(context);
             throw new RemoteBlockRuntimeError(
               "remote_block_source_changed",
               `Remote source changed after operation '${input.operationId}' was prepared.`
             );
           }
-        } else {
-          await assertRemoteBlockDispatchable(context, input.ref, projectGuard);
-          const source = await remoteBlockSourceEvidence(context, input.ref);
-          if (!sameRemoteBlockAuthority(source, input)) {
-            throw new RemoteBlockRuntimeError(
-              "remote_block_source_changed",
-              `Inspected source for '${input.ref}' is no longer current.`
-            );
-          }
+          return bindingView(context, input.ref);
+        }
+        await assertRemoteBlockDispatchable(context, input.ref, projectGuard);
+        const source = await remoteBlockSourceEvidence(context, input.ref);
+        if (!sameRemoteBlockAuthority(source, input)) {
+          throw new RemoteBlockRuntimeError(
+            "remote_block_source_changed",
+            `Inspected source for '${input.ref}' is no longer current.`
+          );
         }
         context.state.blocks[input.ref] = prepared;
         if (reviewForm?.kind === "resume") {
@@ -277,10 +287,7 @@ export function createRemoteBlockRuntimePort(options: {
           );
           applyCurrentReviewResumeClaim(context.state, input.ref, { clearCurrentFeedback });
         } else {
-          context.state.currentRefs = withCurrentRef(context.state.currentRefs, input.ref);
-          if (blockType === "review") {
-            context.state.currentReviewBlockRef = input.ref;
-          }
+          recordCurrentBlock(context.state, input.ref, blockType);
         }
         await writeLockedState(context);
         return bindingView(context, input.ref);
@@ -296,6 +303,7 @@ export function createRemoteBlockRuntimePort(options: {
           blockState: context.state.blocks[input.ref],
           ownership: identityFromInput(input)
         });
+        assertRemoteClaimReferences(context.graph, context.state);
         const source = await remoteBlockSourceEvidence(context, input.ref);
         if (!sameRemoteBlockAuthority(source, input)) {
           context.state.blocks[input.ref] = markRemoteBlockOwnershipSourceDrift({
@@ -304,7 +312,7 @@ export function createRemoteBlockRuntimePort(options: {
             ...source,
             reason: `Remote source changed before activation of '${input.ref}'.`
           });
-          releaseCurrentBlockPointers(context.state, input.ref);
+          releaseCurrentBlockPointers(context, input.ref);
           await writeLockedState(context);
           throw new RemoteBlockRuntimeError(
             "remote_block_source_changed",
@@ -318,7 +326,7 @@ export function createRemoteBlockRuntimePort(options: {
         });
         await writeLockedState(context);
         return bindingView(context, input.ref);
-      });
+      }, loadRuntimeReadonly);
     },
 
     query: async (rawInput) => {
@@ -347,7 +355,7 @@ export function createRemoteBlockRuntimePort(options: {
             ...source,
             reason: `Remote source changed while operation '${operationId}' was active.`
           });
-          releaseCurrentBlockPointers(context.state, ref);
+          releaseCurrentBlockPointers(context, ref);
           await writeLockedState(context);
           view = bindingView(context, ref);
         }
@@ -373,7 +381,7 @@ export function createRemoteBlockRuntimePort(options: {
             ...source,
             reason: `Remote source changed before interruption of '${input.ref}'.`
           });
-          releaseCurrentBlockPointers(context.state, input.ref);
+          releaseCurrentBlockPointers(context, input.ref);
           await writeLockedState(context);
           throw new RemoteBlockRuntimeError(
             "remote_block_source_changed",
@@ -415,7 +423,7 @@ export function createRemoteBlockRuntimePort(options: {
         context.state.blocks[input.ref] = runId
           ? { ...interrupted, lastRunId: runId }
           : interrupted;
-        releaseCurrentBlockPointers(context.state, input.ref);
+        releaseCurrentBlockPointers(context, input.ref);
         await writeLockedState(context);
         return remoteBlockMutationResultSchema.parse({
           binding: bindingView(context, input.ref),
@@ -436,13 +444,18 @@ export function createRemoteBlockRuntimePort(options: {
           ownership: requested
         });
         await requireCurrentRecoverySource(context, blockType, input, "resume");
-        if (current.status === "in_progress") return bindingView(context, input.ref);
+        if (current.status === "in_progress") {
+          return replayActiveRecovery(context, input.ref, blockType);
+        }
 
-        context.state.blocks[input.ref] = resumeRemoteBlockOwnership({
+        const resumed = resumeRemoteBlockOwnership({
           blockType,
           blockState: current,
           ownership: requested
         });
+        await assertRemoteRecoverySlot(context, input.ref);
+        recordCurrentBlock(context.state, input.ref, blockType);
+        context.state.blocks[input.ref] = resumed;
         await writeLockedState(context);
         return bindingView(context, input.ref);
       }, loadRuntimeReadonly);
@@ -514,6 +527,7 @@ export function createRemoteBlockRuntimePort(options: {
           );
         }
         if (replay && current.status === "in_progress") {
+          if (!receipt) assertRemoteClaimReferences(context.graph, context.state);
           await requireCurrentRecoverySource(
             context,
             blockType,
@@ -521,7 +535,9 @@ export function createRemoteBlockRuntimePort(options: {
             "retry",
             receipt?.outcome === "committed" ? receipt : undefined
           );
-          return bindingView(context, input.ref);
+          return receipt?.outcome === "committed"
+            ? replayActiveRecovery(context, input.ref, blockType)
+            : bindingView(context, input.ref);
         }
 
         const retried = retryRemoteBlockOwnership({
@@ -532,6 +548,8 @@ export function createRemoteBlockRuntimePort(options: {
           newExecutionAttemptId: input.newExecutionAttemptId
         });
         await requireCurrentRecoverySource(context, blockType, input, "retry", committedReceipt);
+        await assertRemoteRecoverySlot(context, input.ref);
+        recordCurrentBlock(context.state, input.ref, blockType);
         context.state.blocks[input.ref] = { ...retried, remoteRetryReceipt: committedReceipt };
         await writeLockedState(context);
         return bindingView(context, input.ref);
@@ -577,7 +595,7 @@ export function createRemoteBlockRuntimePort(options: {
             ...source,
             reason: `Remote source changed before failure of '${input.ref}'.`
           });
-          releaseCurrentBlockPointers(context.state, input.ref);
+          releaseCurrentBlockPointers(context, input.ref);
           await writeLockedState(context);
           throw new RemoteBlockRuntimeError(
             "remote_block_source_changed",
@@ -599,7 +617,7 @@ export function createRemoteBlockRuntimePort(options: {
           blockedReason: `[${input.failure.code}] ${input.failure.message}`,
           runId
         });
-        releaseCurrentBlockPointers(context.state, input.ref);
+        releaseCurrentBlockPointers(context, input.ref);
         await writeLockedState(context);
         return remoteBlockMutationResultSchema.parse({
           binding: bindingView(context, input.ref),

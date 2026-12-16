@@ -13,7 +13,7 @@ import type {
   ProjectWorkspace,
   SubmitFeedbackResult
 } from "../types.js";
-import { patchFeedbackArtifact } from "./feedbackArtifacts.js";
+import { patchFeedbackArtifact, readFeedbackArtifact } from "./feedbackArtifacts.js";
 import { readFeedbackSubmissionMetadataFile } from "./feedbackSubmissionMetadata.js";
 import { loadRuntimeReadonly, refreshDerivedState } from "./runtimeContext.js";
 import {
@@ -22,10 +22,12 @@ import {
   taskIndexPath,
   updateTaskIndex
 } from "./resultIndex.js";
-
-function withCurrentRef(currentRefs: string[], ref: string): string[] {
-  return currentRefs.includes(ref) ? currentRefs : [...currentRefs, ref];
-}
+import {
+  assertRemoteClaimReferences,
+  claimLimit,
+  feedbackClaimBlockedReason,
+  recordCurrentBlock
+} from "./selectors.js";
 
 function isNonMissingNodeFileError(error: unknown): boolean {
   return Boolean(
@@ -160,10 +162,21 @@ export async function submitFeedbackFromBytes(
     if (!taskId) {
       throw new Error(`Feedback '${feedbackId}' points to an unknown review block.`);
     }
-    await Promise.all([
-      taskIndexPath(workspace, taskId),
-      resolveResultsPath(workspace.resultsDir, taskId, "feedback", feedbackId, "feedback.json")
+    assertRemoteClaimReferences(graph, state);
+    const blocker = feedbackClaimBlockedReason(graph, state, feedbackId, claimLimit(manifest));
+    if (blocker) throw new Error(blocker);
+    const [artifact] = await Promise.all([
+      readFeedbackArtifact(workspace, taskId, feedbackId),
+      taskIndexPath(workspace, taskId)
     ]);
+    if (
+      artifact.feedbackId !== feedbackId ||
+      artifact.sourceReviewBlockRef !== feedback.sourceReviewBlockRef ||
+      artifact.sourceReviewAttemptId !==
+        state.blocks[feedback.sourceReviewBlockRef].latestReviewAttemptId
+    ) {
+      throw new Error(`Feedback '${feedbackId}' does not match the current review attempt.`);
+    }
     const submissionRoot = await resolveResultsPath(
       workspace.resultsDir,
       taskId,
@@ -177,6 +190,16 @@ export async function submitFeedbackFromBytes(
       sourceReviewBlockRef: feedback.sourceReviewBlockRef,
       reportHash
     });
+    if (
+      artifact.status !== feedback.status &&
+      !(
+        artifact.status === "resolved" &&
+        persistedSubmissionId &&
+        artifact.latestSubmissionId === persistedSubmissionId
+      )
+    ) {
+      throw new Error(`Feedback '${feedbackId}' has a conflicting persisted status.`);
+    }
     const submissionId = persistedSubmissionId ?? (await allocatePrefixedId(submissionRoot, "FS"));
     if (!persistedSubmissionId) {
       const submissionDir = join(submissionRoot, submissionId);
@@ -213,8 +236,7 @@ export async function submitFeedbackFromBytes(
       pendingFeedbackId: feedbackId
     };
     state.currentFeedbackId = null;
-    state.currentReviewBlockRef = feedback.sourceReviewBlockRef;
-    state.currentRefs = withCurrentRef(state.currentRefs, feedback.sourceReviewBlockRef);
+    recordCurrentBlock(state, feedback.sourceReviewBlockRef, "review");
     state = refreshDerivedState(manifest, state);
     await writeState(workspace.stateFile, state);
     return {

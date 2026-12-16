@@ -36,7 +36,6 @@ import {
   assertActiveRemoteBlockOwnership,
   completeRemoteBlockOwnership,
   matchesRemoteOperationReceipt,
-  markRemoteBlockOwnershipSourceDrift,
   type ActiveRemoteOperationIdentity
 } from "./remoteOwnershipTransitions.js";
 import {
@@ -44,7 +43,7 @@ import {
   RemoteBlockRuntimeError,
   type RemoteBlockCompletionInput
 } from "./remoteBlockRuntimeContracts.js";
-import { remoteBlockSourceEvidence, sameRemoteBlockAuthority } from "./remoteBlockSource.js";
+import { assertRemoteCompletionSource } from "./blockStatusMutations.js";
 import {
   assertRemoteAcpTranscriptPaths,
   materializeRemoteAcpTranscript,
@@ -425,21 +424,7 @@ async function submitBlockResultArtifact(
       if (!remoteCanSubmit) {
         throw new Error(`Block '${options.ref}' must be in_progress before submit-result.`);
       }
-      const currentSource = await remoteBlockSourceEvidence(context, options.ref);
-      if (!sameRemoteBlockAuthority(currentSource, authority.identity)) {
-        state.blocks[options.ref] = markRemoteBlockOwnershipSourceDrift({
-          blockType: block.type,
-          blockState,
-          ...currentSource,
-          reason: `Remote source changed before completion of '${options.ref}'.`
-        });
-        state = refreshDerivedState(manifest, state);
-        await writeState(workspace.stateFile, state);
-        throw new RemoteBlockRuntimeError(
-          "remote_block_source_changed",
-          `Remote source changed before completion of '${options.ref}'.`
-        );
-      }
+      await assertRemoteCompletionSource(context, options.ref, authority.identity);
     }
     if (
       authority.kind === "local" &&

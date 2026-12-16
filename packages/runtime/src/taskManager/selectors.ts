@@ -10,9 +10,11 @@ import type {
   FeedbackStatus,
   ManifestBlock,
   ManifestTaskNode,
+  PlanPackageManifest,
   RuntimeState,
   TaskState
 } from "../types.js";
+import { RemoteOwnershipConflictError } from "./remoteOwnershipTransitions.js";
 
 /**
  * Trusted task-manager access after `loadRuntime` / `loadRuntimeReadonly`
@@ -284,21 +286,160 @@ export function refsConflict(
   return false;
 }
 
+function feedbackReviewRef(
+  graph: CompiledExecutionGraph,
+  state: RuntimeState,
+  open = activeOpenFeedback(state)
+): string | null {
+  if (open.length !== 1) return null;
+  const [[feedbackId, feedback]] = open;
+  const ref = feedback.sourceReviewBlockRef;
+  const review = state.blocks[ref];
+  if (
+    (state.currentFeedbackId !== feedbackId &&
+      !(state.currentFeedbackId === null && feedback.status === "open")) ||
+    graph.blocksByRef.get(ref)?.type !== "review" ||
+    review?.status !== "in_progress" ||
+    review.remoteOwnership ||
+    review.activeFeedbackId !== feedbackId ||
+    review.pendingFeedbackId ||
+    !review.latestReviewAttemptId
+  ) {
+    return null;
+  }
+  return ref;
+}
+
+export function remoteClaimReferenceIssues(graph: CompiledExecutionGraph, state: RuntimeState) {
+  const open = activeOpenFeedback(state);
+  const sources = new Set(open.map(([, feedback]) => feedback.sourceReviewBlockRef));
+  const owner = feedbackReviewRef(graph, state, open);
+  let runningReview: string | undefined;
+  const active = new Set(state.currentRefs);
+  const issues: { code: "remote_ownership_status_conflict"; path: string; message: string }[] = [];
+  for (const [ref, block] of Object.entries(state.blocks)) {
+    if (!graph.blocksByRef.has(ref)) continue;
+    const running = block.status === "in_progress";
+    const review = getBlock(graph, ref).type === "review";
+    if (running && review) {
+      if (runningReview) {
+        issues.push({
+          code: "remote_ownership_status_conflict",
+          path: ref,
+          message: `Review blocks '${runningReview}' and '${ref}' are both in progress.`
+        });
+      }
+      runningReview = ref;
+    }
+    const missingReview =
+      review && !block.remoteOwnership && !active.has(ref) && state.currentReviewBlockRef !== ref;
+    if (
+      running &&
+      ((review && block.activeFeedbackId) || sources.has(ref) || missingReview) &&
+      (owner !== ref ||
+        (state.currentReviewBlockRef !== null && state.currentReviewBlockRef !== ref))
+    ) {
+      issues.push({
+        code: "remote_ownership_status_conflict",
+        path: ref,
+        message: `Review block '${ref}' has inconsistent current work or feedback references.`
+      });
+    }
+    if (!block.remoteOwnership) continue;
+    if (
+      active.has(ref) !== running ||
+      (state.currentReviewBlockRef === ref) !== (running && review) ||
+      (review && sources.has(ref))
+    ) {
+      issues.push({
+        code: "remote_ownership_status_conflict",
+        path: ref,
+        message: `Remote-owned block '${ref}' has inconsistent current work references.`
+      });
+    }
+  }
+  return issues;
+}
+
+export function assertRemoteClaimReferences(
+  graph: CompiledExecutionGraph,
+  state: RuntimeState
+): void {
+  const [issue] = remoteClaimReferenceIssues(graph, state);
+  if (issue) throw new RemoteOwnershipConflictError(issue.code, issue.message);
+}
+
+export function claimLimit(manifest: PlanPackageManifest): number {
+  const { enabled, maxConcurrent } = manifest.execution.parallel;
+  return enabled ? maxConcurrent : 1;
+}
+
 export function inProgressBlockRefs(graph: CompiledExecutionGraph, state: RuntimeState): string[] {
-  // currentRefs are reconciled to package block refs after load.
-  return state.currentRefs.filter(
+  const refs = new Set(state.currentRefs);
+  if (state.currentReviewBlockRef) refs.add(state.currentReviewBlockRef);
+  const feedbackReview = feedbackReviewRef(graph, state);
+  if (feedbackReview) refs.add(feedbackReview);
+  return [...refs].filter(
     (ref) => requireBlockState(state, ref).status === "in_progress" && graph.blocksByRef.has(ref)
   );
+}
+
+type ClaimSlotOptions = {
+  maxConcurrent: number;
+  selectedRefs?: readonly string[];
+  reusingReviewSlot?: boolean;
+};
+
+export function claimSlotBlockedReason(
+  graph: CompiledExecutionGraph,
+  state: RuntimeState,
+  ref: string,
+  options: ClaimSlotOptions
+): string | null {
+  const retained = inProgressBlockRefs(graph, state);
+  const active = options.reusingReviewSlot ? retained.filter((other) => other !== ref) : retained;
+  const selected = options.selectedRefs ?? [];
+  if (active.length + selected.length >= options.maxConcurrent) {
+    return "All execution slots are occupied.";
+  }
+  const review = getBlock(graph, ref).type === "review";
+  for (const other of [...active, ...selected]) {
+    if (review && getBlock(graph, other).type === "review") {
+      return `Review block '${other}' is already in progress.`;
+    }
+    if (other === ref || refsConflict(graph, ref, other)) {
+      return `Block '${ref}' conflicts with '${other}'.`;
+    }
+  }
+  return null;
+}
+
+export function feedbackClaimBlockedReason(
+  graph: CompiledExecutionGraph,
+  state: RuntimeState,
+  feedbackId: string,
+  maxConcurrent: number
+): string | null {
+  const ref = state.feedback[feedbackId].sourceReviewBlockRef;
+  if (
+    feedbackReviewRef(graph, state) !== ref ||
+    state.blocks[ref].activeFeedbackId !== feedbackId ||
+    (state.currentReviewBlockRef !== null && state.currentReviewBlockRef !== ref)
+  ) {
+    return `Feedback '${feedbackId}' no longer matches its active review.`;
+  }
+  const reason = claimSlotBlockedReason(graph, state, ref, {
+    maxConcurrent,
+    reusingReviewSlot: true
+  });
+  return reason ? `Feedback '${feedbackId}' cannot resume its review. ${reason}` : null;
 }
 
 export function canDispatchImplementationBlock(
   graph: CompiledExecutionGraph,
   state: RuntimeState,
   ref: string,
-  options: {
-    maxConcurrent: number;
-    selectedRefs?: readonly string[];
-  }
+  options: ClaimSlotOptions
 ): boolean {
   // Public probe: free-form / external candidates may not exist in the graph.
   const taskId = graph.blockTaskByRef.get(ref);
@@ -315,26 +456,10 @@ export function canDispatchImplementationBlock(
   ) {
     return false;
   }
-  const selectedRefs = options.selectedRefs ?? [];
-  const runningRefs = inProgressBlockRefs(graph, state);
-  if (runningRefs.length + selectedRefs.length >= options.maxConcurrent) {
-    return false;
-  }
-  const conflictsWithCurrent = state.currentRefs.some(
-    (currentRef) =>
-      requireBlockState(state, currentRef).status === "in_progress" &&
-      refsConflict(graph, ref, currentRef)
-  );
-  const conflictsWithSelected = selectedRefs.some((selectedRef) =>
-    refsConflict(graph, ref, selectedRef)
-  );
-  return !conflictsWithCurrent && !conflictsWithSelected;
+  return claimSlotBlockedReason(graph, state, ref, options) === null;
 }
 
-export function claimedBlockState(
-  blockState: BlockState,
-  blockType: ManifestBlock["type"]
-): BlockState {
+function claimedBlockState(blockState: BlockState, blockType: ManifestBlock["type"]): BlockState {
   return {
     ...blockState,
     status: "in_progress",
@@ -344,14 +469,23 @@ export function claimedBlockState(
   };
 }
 
+export function recordCurrentBlock(
+  state: RuntimeState,
+  ref: string,
+  blockType: ManifestBlock["type"]
+): void {
+  const active = state.currentRefs.filter(
+    (current) => requireBlockState(state, current).status === "in_progress"
+  );
+  state.currentRefs = [...new Set([...active, ref])];
+  if (blockType === "review") state.currentReviewBlockRef = ref;
+}
+
 export function markClaimed(state: RuntimeState, ref: string, graph: CompiledExecutionGraph): void {
-  const blockState = requireBlockState(state, ref);
-  state.blocks[ref] = claimedBlockState(blockState, getBlock(graph, ref).type);
-  state.currentRefs = [ref];
   const block = getBlock(graph, ref);
-  if (block.type === "review") {
-    state.currentReviewBlockRef = ref;
-  }
+  const claimed = claimedBlockState(requireBlockState(state, ref), block.type);
+  recordCurrentBlock(state, ref, block.type);
+  state.blocks[ref] = claimed;
 }
 
 export function openFeedbackForReview(

@@ -10,15 +10,13 @@ import {
   refreshDerivedState
 } from "./runtimeContext.js";
 import {
+  assertRemoteClaimReferences,
   canDispatchImplementationBlock,
-  claimedBlockState,
+  claimLimit,
+  markClaimed,
   claimResultForBlock,
   validateClaimScope
 } from "./selectors.js";
-
-function withCurrentRef(currentRefs: string[], ref: string): string[] {
-  return currentRefs.includes(ref) ? currentRefs : [...currentRefs, ref];
-}
 
 export async function claimDispatchedBlock(options: {
   projectRoot: PackageWorkspaceRef;
@@ -33,6 +31,7 @@ export async function claimDispatchedBlock(options: {
     if (projectGuard.invalidGraphReason !== null) {
       return { kind: "blocked", ref: options.ref, reason: projectGuard.invalidGraphReason };
     }
+    assertRemoteClaimReferences(context.graph, context.state);
     await persistReconciledRuntimeState(context);
     const { workspace: lockedWorkspace, manifest, graph, state } = context;
     const invalidScope = validateClaimScope({ kind: "block", blockRef: options.ref }, graph);
@@ -54,7 +53,7 @@ export async function claimDispatchedBlock(options: {
     }
     if (
       !canDispatchImplementationBlock(graph, state, options.ref, {
-        maxConcurrent: manifest.execution.parallel.maxConcurrent
+        maxConcurrent: claimLimit(manifest)
       })
     ) {
       return {
@@ -63,8 +62,7 @@ export async function claimDispatchedBlock(options: {
         reason: `Block '${options.ref}' is not dispatchable right now.`
       };
     }
-    state.blocks[options.ref] = claimedBlockState(state.blocks[options.ref], block.type);
-    state.currentRefs = withCurrentRef(state.currentRefs, options.ref);
+    markClaimed(state, options.ref, graph);
     await writeState(lockedWorkspace.stateFile, refreshDerivedState(manifest, state));
     const result = claimResultForBlock(
       options.ref,

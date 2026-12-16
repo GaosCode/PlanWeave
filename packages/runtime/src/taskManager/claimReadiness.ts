@@ -21,18 +21,20 @@ import {
   reviewMaxCycleWarnings
 } from "./claimReadinessRules.js";
 import {
+  feedbackClaimBlockedReason,
+  remoteClaimReferenceIssues,
   blockInScope,
   canClaimReviewBlock,
   canDispatchImplementationBlock,
+  claimLimit,
+  claimSlotBlockedReason,
   claimResultForBlock,
   activeOpenFeedback,
   effectiveFeedbackExecutor,
   feedbackInScope,
   getBlock,
-  inProgressBlockRefs,
   normalizeClaimScope,
   openFeedbackForReview,
-  refsConflict,
   requireBlockState,
   validateClaimScope
 } from "./selectors.js";
@@ -162,58 +164,22 @@ function claimCandidate(
  */
 function selectedParallelBatchRefs(
   graph: CompiledExecutionGraph,
-  manifest: PlanPackageManifest,
   state: RuntimeState,
-  scope: ClaimScope,
-  blockType: BlockType | undefined,
-  projectGuard: ProjectGraphClaimGuard
+  scopedReadyRefs: string[],
+  maxConcurrent: number
 ): string[] {
-  const retained = inProgressBlockRefs(graph, state);
   const selected: string[] = [];
-  for (const ref of graph.blockRefsInManifestOrder) {
-    const taskId = requireMapValue(graph.blockTaskByRef, ref, "blockTaskByRef");
-    const block = getBlock(graph, ref);
-    if (!blockMatchesClaimFilter(ref, graph, scope, blockType) || block.type === "review") {
-      continue;
-    }
-    if (retained.includes(ref) || requireBlockState(state, ref).status !== "ready") {
-      continue;
-    }
-    if (
-      projectBlockerReason(projectGuard, taskId) ||
-      !canDispatchImplementationBlock(graph, state, ref, {
-        maxConcurrent: manifest.execution.parallel.maxConcurrent,
-        selectedRefs: selected
-      })
-    ) {
-      continue;
-    }
-    selected.push(ref);
+  const options = { maxConcurrent, selectedRefs: selected };
+  for (const ref of scopedReadyRefs) {
+    if (canDispatchImplementationBlock(graph, state, ref, options)) selected.push(ref);
   }
-
-  if (
-    selected.length === 0 ||
-    retained.length + selected.length >= manifest.execution.parallel.maxConcurrent ||
-    retained.some((ref) => getBlock(graph, ref).type === "review")
-  ) {
-    return selected;
-  }
-
-  const reviewRef = graph.blockRefsInManifestOrder.find((ref) => {
-    const taskId = requireMapValue(graph.blockTaskByRef, ref, "blockTaskByRef");
-    const block = getBlock(graph, ref);
-    return (
-      block.type === "review" &&
-      blockMatchesClaimFilter(ref, graph, scope, blockType) &&
-      blockReadyWithoutProjectBlockers(graph, state, ref) &&
-      !projectBlockerReason(projectGuard, taskId) &&
-      retained.every((activeRef) => !refsConflict(graph, ref, activeRef)) &&
-      selected.every((selectedRef) => !refsConflict(graph, ref, selectedRef))
-    );
-  });
-  if (reviewRef) {
-    selected.push(reviewRef);
-  }
+  if (selected.length === 0) return selected;
+  const reviewRef = scopedReadyRefs.find(
+    (ref) =>
+      getBlock(graph, ref).type === "review" &&
+      claimSlotBlockedReason(graph, state, ref, options) === null
+  );
+  if (reviewRef) selected.push(reviewRef);
   return selected;
 }
 
@@ -304,6 +270,13 @@ function buildClaimOrder(input: {
         result: { kind: "blocked", ref: feedback.sourceReviewBlockRef, reason: projectBlocker }
       };
     }
+    const feedbackBlocker = feedbackClaimBlockedReason(
+      input.graph,
+      input.state,
+      feedbackId,
+      claimLimit(input.manifest)
+    );
+    if (feedbackBlocker) return blockedByClaimType(feedback.sourceReviewBlockRef, feedbackBlocker);
     return {
       kind: "feedback",
       feedbackId,
@@ -431,23 +404,31 @@ export function buildClaimReadiness(input: BuildClaimReadinessInput): ClaimReadi
   const scope = normalizeClaimScope(input.scope);
   const projectGuard = input.projectGuard ?? noProjectGraphBlockers;
   const invalidScope = validateClaimScope(scope, input.graph);
-  const defaultClaimBlockedReason = currentClaimBlockedReason(input.graph, input.state);
+  const referenceIssues = remoteClaimReferenceIssues(input.graph, input.state);
+  const [conflict] = referenceIssues;
+  const maxConcurrent = claimLimit(input.manifest);
+  const defaultClaimBlockedReason =
+    conflict?.message ?? currentClaimBlockedReason(input.graph, input.state);
   const claimHints = buildClaimHints(
     input.graph,
     input.state,
     projectGuard,
     defaultClaimBlockedReason,
-    input.manifest.execution.parallel.maxConcurrent,
-    input.manifest.execution.defaultExecutor
+    maxConcurrent,
+    input.manifest.execution.defaultExecutor,
+    conflict
   );
-  const scopedReadyRefs = input.graph.blockRefsInManifestOrder.filter((ref) => {
-    const taskId = requireMapValue(input.graph.blockTaskByRef, ref, "blockTaskByRef");
-    return (
-      blockMatchesClaimFilter(ref, input.graph, scope, input.blockType) &&
-      blockReadyWithoutProjectBlockers(input.graph, input.state, ref) &&
-      !projectBlockerReason(projectGuard, taskId)
-    );
-  });
+  const scopedReadyRefs = conflict
+    ? []
+    : input.graph.blockRefsInManifestOrder.filter((ref) => {
+        const taskId = requireMapValue(input.graph.blockTaskByRef, ref, "blockTaskByRef");
+        return (
+          blockMatchesClaimFilter(ref, input.graph, scope, input.blockType) &&
+          blockReadyWithoutProjectBlockers(input.graph, input.state, ref) &&
+          !projectBlockerReason(projectGuard, taskId) &&
+          claimSlotBlockedReason(input.graph, input.state, ref, { maxConcurrent }) === null
+        );
+      });
   const sequentialImplementationCandidates = scopedReadyRefs
     .filter((ref) => getBlock(input.graph, ref).type !== "review")
     .map((ref) =>
@@ -480,14 +461,16 @@ export function buildClaimReadiness(input: BuildClaimReadinessInput): ClaimReadi
   return {
     scope,
     invalidScope,
-    claimOrder: buildClaimOrder({
-      graph: input.graph,
-      manifest: input.manifest,
-      state: input.state,
-      scope,
-      blockType: input.blockType,
-      projectGuard
-    }),
+    claimOrder: conflict
+      ? blockedByClaimType(conflict.path, conflict.message)
+      : buildClaimOrder({
+          graph: input.graph,
+          manifest: input.manifest,
+          state: input.state,
+          scope,
+          blockType: input.blockType,
+          projectGuard
+        }),
     defaultClaimBlockedReason,
     claimHints,
     nextClaimable,
@@ -497,14 +480,9 @@ export function buildClaimReadiness(input: BuildClaimReadinessInput): ClaimReadi
     scopedNextSequentialClaimable,
     sequentialImplementationCandidates,
     sequentialReviewCandidates,
-    parallelBatchRefs: selectedParallelBatchRefs(
-      input.graph,
-      input.manifest,
-      input.state,
-      scope,
-      input.blockType,
-      projectGuard
-    ),
+    parallelBatchRefs: input.manifest.execution.parallel.enabled
+      ? selectedParallelBatchRefs(input.graph, input.state, scopedReadyRefs, maxConcurrent)
+      : [],
     firstProjectBlockedResult: firstProjectBlockedResult(
       input.graph,
       input.state,
@@ -513,6 +491,6 @@ export function buildClaimReadiness(input: BuildClaimReadinessInput): ClaimReadi
       projectGuard
     ),
     firstBlockedResult: firstBlockedResult(input.graph, input.state, scope),
-    warnings: reviewMaxCycleWarnings(input.graph, input.state)
+    warnings: [...referenceIssues, ...reviewMaxCycleWarnings(input.graph, input.state)]
   };
 }

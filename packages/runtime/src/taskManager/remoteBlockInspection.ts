@@ -1,4 +1,5 @@
 import type { PackageWorkspaceRef } from "../types.js";
+import { releaseCurrentBlockPointers } from "./blockStatusMutations.js";
 import { commandCanvasIdForWorkspace } from "./canvasCommandScope.js";
 import { projectBlockerReason } from "./claimReadinessRules.js";
 import {
@@ -18,7 +19,13 @@ import {
 import { loadRuntimeReadonly, type RuntimeContext } from "./runtimeContext.js";
 import { remoteBlockDispatchReadiness } from "./remoteBlockDispatchReadiness.js";
 import type { BlockType } from "../types.js";
-import { effectiveBlockExecutor, validateClaimScope } from "./selectors.js";
+import {
+  assertRemoteClaimReferences,
+  claimLimit,
+  claimSlotBlockedReason,
+  effectiveBlockExecutor,
+  validateClaimScope
+} from "./selectors.js";
 
 /**
  * Remote Host ACP can execute every auto-run block type in the package model
@@ -51,7 +58,7 @@ export function assertRemoteBlockImplementation(context: RuntimeContext, ref: st
   assertRemoteBlockExecutable(context, ref);
 }
 
-export async function assertRemoteBlockDispatchable(
+async function assertRemoteClaimContext(
   context: RuntimeContext,
   ref: string,
   projectGuard?: ProjectGraphClaimGuard
@@ -65,6 +72,37 @@ export async function assertRemoteBlockDispatchable(
   if (blocker) {
     throw new RemoteBlockRuntimeError("remote_block_not_dispatchable", blocker);
   }
+  assertRemoteClaimReferences(context.graph, context.state);
+}
+
+export async function assertRemoteRecoverySlot(
+  context: RuntimeContext,
+  ref: string
+): Promise<void> {
+  const review = context.graph.blocksByRef.get(ref)?.type === "review";
+  const state = { ...context.state };
+  if (review) {
+    if (state.blocks[ref].status === "diverged") {
+      releaseCurrentBlockPointers({ graph: context.graph, state }, ref);
+    } else {
+      if (!state.currentRefs.includes(ref)) state.currentRefs = [...state.currentRefs, ref];
+      state.currentReviewBlockRef ??= ref;
+    }
+  }
+  await assertRemoteClaimContext({ ...context, state }, ref);
+  const reason = claimSlotBlockedReason(context.graph, state, ref, {
+    maxConcurrent: claimLimit(context.manifest),
+    reusingReviewSlot: review
+  });
+  if (reason) throw new RemoteBlockRuntimeError("remote_block_not_dispatchable", reason);
+}
+
+export async function assertRemoteBlockDispatchable(
+  context: RuntimeContext,
+  ref: string,
+  projectGuard?: ProjectGraphClaimGuard
+): Promise<void> {
+  await assertRemoteClaimContext(context, ref, projectGuard);
   const readiness = remoteBlockDispatchReadiness({
     graph: context.graph,
     manifest: context.manifest,

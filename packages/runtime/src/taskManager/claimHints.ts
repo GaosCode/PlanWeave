@@ -14,7 +14,7 @@ import {
   projectBlockers
 } from "./claimReadinessRules.js";
 import {
-  canDispatchImplementationBlock,
+  claimSlotBlockedReason,
   effectiveBlockExecutor,
   requireBlockState,
   requireTaskState,
@@ -80,7 +80,8 @@ export function buildClaimHints(
   projectGuard: ProjectGraphClaimGuard,
   defaultClaimBlockedReason: string | null,
   maxConcurrent: number,
-  defaultExecutor?: string
+  defaultExecutor?: string,
+  conflict?: { path: string; message: string }
 ): ClaimHint[] {
   return graph.blockRefsInManifestOrder.map((ref) => {
     const taskId = requireMapValue(graph.blockTaskByRef, ref, "blockTaskByRef");
@@ -91,10 +92,12 @@ export function buildClaimHints(
     const baseReady = blockReadyWithoutProjectBlockers(graph, state, ref);
     const projectBlocker = projectBlockerReason(projectGuard, taskId);
     const blockedByProject = projectBlockers(projectGuard, taskId);
-    const ready = baseReady && defaultClaimBlockedReason === null && projectBlocker === null;
-    const dispatchable =
-      projectBlocker === null &&
-      canDispatchImplementationBlock(graph, state, ref, { maxConcurrent });
+    const slotBlocker = baseReady
+      ? (conflict?.message ?? claimSlotBlockedReason(graph, state, ref, { maxConcurrent }))
+      : null;
+    const eligible = baseReady && projectBlocker === null && slotBlocker === null;
+    const ready = eligible && defaultClaimBlockedReason === null;
+    const dispatchable = eligible && block.type === "implementation";
     const downstreamTasks =
       block.type === "review"
         ? requireMapValue(graph.taskDependentsByTask, taskId, "taskDependentsByTask")
@@ -120,9 +123,11 @@ export function buildClaimHints(
       : null;
     const explicitStatusReason = statusReasonForBlock(blockState);
     const statusReason =
+      (conflict?.path === ref ? conflict.message : null) ??
       explicitStatusReason ??
       (baseReady && projectBlocker ? projectBlocker : null) ??
       (baseReady && defaultClaimBlockedReason ? defaultClaimBlockedReason : null) ??
+      slotBlocker ??
       (block.type === "review" && !block.review.required
         ? "Optional review gate is not required and is not claimable; task can complete without it."
         : null);
