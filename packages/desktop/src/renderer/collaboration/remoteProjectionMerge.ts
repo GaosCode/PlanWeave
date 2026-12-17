@@ -72,6 +72,22 @@ export function selectRemoteRunProjection(input: {
   current: CollaborationRemoteRunProjection | null;
   incoming: CollaborationRemoteRunProjection;
 }): CollaborationRemoteRunProjection {
+  const { current, incoming } = input;
+  if (
+    current &&
+    current.projectId === incoming.projectId &&
+    current.dispatchId === incoming.dispatchId &&
+    incoming.observerCursor === undefined
+  ) {
+    if (current.observerCursor !== undefined) return current;
+    if (
+      current.updatedAt === incoming.updatedAt &&
+      current.status !== "started" &&
+      current.status !== "progress" &&
+      (incoming.status === "started" || incoming.status === "progress")
+    )
+      return current;
+  }
   return (
     selectMonotonicRemoteProjection({
       ...input,

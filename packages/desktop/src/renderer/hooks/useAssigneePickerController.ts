@@ -176,7 +176,6 @@ export function useAssigneePickerController(
   const [eligibleLoading, setEligibleLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
-  const [localStaleConflict, setLocalStaleConflict] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [lastAttemptedTarget, setLastAttemptedTarget] = useState<AssignmentTarget | null>(null);
 
@@ -228,7 +227,6 @@ export function useAssigneePickerController(
     setQuery("");
     setPending(false);
     pendingRef.current = false;
-    setLocalStaleConflict(false);
     setActionError(null);
     setLastAttemptedTarget(null);
     return () => {
@@ -316,26 +314,18 @@ export function useAssigneePickerController(
         }
       }
       if (!isCurrentScope()) return false;
+      if (controller && controller.getSnapshot().syncPhase !== "ready") return false;
+      setActionError(null);
       if (detailsOpen) {
         await loadEligible();
         if (!isCurrentScope()) return false;
       }
-      setLocalStaleConflict(false);
-      if (snapshot.syncPhase !== "stale_conflict") setActionError(null);
       return true;
     } catch (error) {
       if (isCurrentScope()) setActionError(collaborationErrorMessage(error));
       return false;
     }
-  }, [
-    args.workItem,
-    contextBound,
-    controller,
-    detailsOpen,
-    isCurrentScope,
-    loadEligible,
-    snapshot.syncPhase
-  ]);
+  }, [args.workItem, contextBound, controller, detailsOpen, isCurrentScope, loadEligible]);
 
   const refresh = useCallback(async (): Promise<void> => {
     await refreshForSelection();
@@ -375,7 +365,10 @@ export function useAssigneePickerController(
         const latestSnapshot = controller.getSnapshot();
         if (
           latestSnapshot.profileId !== operationScope?.profileId ||
-          latestSnapshot.projectId !== operationScope?.projectId
+          latestSnapshot.projectId !== operationScope?.projectId ||
+          latestSnapshot.syncPhase === "auth_expired" ||
+          latestSnapshot.syncPhase === "forbidden" ||
+          (refreshBeforeSelection && latestSnapshot.syncPhase !== "ready")
         )
           return false;
         const current = assignmentProjectionFromAuthority({
@@ -410,16 +403,9 @@ export function useAssigneePickerController(
         mutationSucceeded = result !== null;
         if (!isCurrentRequest()) return mutationSucceeded;
         if (!result) {
-          const conflict =
-            controller.getSnapshot().syncPhase === "stale_conflict" ||
-            controller.getSnapshot().lastError?.kind === "conflict";
-          if (conflict) {
-            setLocalStaleConflict(true);
-          }
-          const errorMessage =
-            collaborationErrorMessage(controller.getSnapshot().lastError) ??
-            "assignment_update_failed";
-          setActionError(errorMessage);
+          const { lastError } = controller.getSnapshot();
+          const errorMessage = collaborationErrorMessage(lastError);
+          if (lastError?.kind !== "conflict") setActionError(errorMessage);
           await controller.ensureWorkAuthority(workItem);
           if (!isCurrentRequest()) return false;
           onOutcomeRef.current?.({
@@ -430,7 +416,6 @@ export function useAssigneePickerController(
           });
           return false;
         }
-        setLocalStaleConflict(false);
         if (detailsOpen) {
           await loadEligible();
           if (!isCurrentRequest()) return true;
@@ -499,8 +484,7 @@ export function useAssigneePickerController(
       syncPhase: contextBound ? snapshot.syncPhase : "idle",
       loading: contextBound && loading,
       pending: contextBound && pending,
-      staleConflict:
-        contextBound && (localStaleConflict || snapshot.syncPhase === "stale_conflict"),
+      staleConflict: contextBound && snapshot.syncPhase === "stale_conflict",
       lastError: contextBound ? (actionError ?? snapshot.lastError) : null,
       query,
       labels,
@@ -516,7 +500,6 @@ export function useAssigneePickerController(
     eligible,
     eligibleLoading,
     labels,
-    localStaleConflict,
     pending,
     projectView.members,
     query,

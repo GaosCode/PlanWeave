@@ -56,15 +56,18 @@ export function ingestActivityRemoteRun(
   if (!status) return;
   const dispatchId = record.summary.dispatchId ?? record.source.sourceId;
   if (!dispatchId) return;
+  const existing = remoteRuns.get(dispatchId);
   const incoming: CollaborationRemoteRunProjection = {
     dispatchId,
     projectId: record.projectId,
-    workItem: record.workItem ?? record.summary.workItem,
+    workItem:
+      record.workItem ??
+      record.summary.workItem ??
+      (existing?.projectId === record.projectId ? existing.workItem : undefined),
     hostId: record.summary.hostId,
     status,
     lastActivityId: record.activityId,
     updatedAt: record.occurredAt
   };
-  const existing = remoteRuns.get(dispatchId);
   remoteRuns.set(dispatchId, selectRemoteRunProjection({ current: existing ?? null, incoming }));
 }

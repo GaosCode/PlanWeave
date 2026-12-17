@@ -231,6 +231,7 @@ export type WorkspaceTabsReviewProps = {
 };
 
 export type WorkspaceTabsNotificationsProps = {
+  activityRecovery?: import("../collaboration/collaborationRefreshState").ActivityRecovery | null;
   notificationItems: NotificationItem[];
   onApplyLocalPromptConflicts: () => Promise<void>;
   onKeepLocalPromptConflicts: () => void;

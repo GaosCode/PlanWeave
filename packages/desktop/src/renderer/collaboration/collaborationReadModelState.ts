@@ -22,6 +22,7 @@ export type InternalState = {
   projectId: string | null;
   canvasId: string | null;
   syncPhase: CollaborationSyncPhase;
+  sessionAccessDenied: boolean;
   observerCursor: number;
   members: CollaborationMemberSummary[];
   hosts: Map<string, CollaborationHostProjection>;
@@ -48,6 +49,7 @@ export function emptyState(now: string): InternalState {
     projectId: null,
     canvasId: null,
     syncPhase: "idle",
+    sessionAccessDenied: false,
     observerCursor: 0,
     members: [],
     hosts: new Map(),

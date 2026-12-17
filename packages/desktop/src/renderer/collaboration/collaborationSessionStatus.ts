@@ -19,7 +19,10 @@ export function applyCollaborationSessionStatus(input: {
     return;
   }
   const nextPhase = mapSessionPhaseToSync(status, state.syncPhase);
-  if (nextPhase === state.syncPhase) return;
+  const sessionAccessDenied =
+    status.session.phase === "error" && (nextPhase === "forbidden" || nextPhase === "auth_expired");
+  if (nextPhase === state.syncPhase && (!sessionAccessDenied || state.sessionAccessDenied)) return;
+  state.sessionAccessDenied = sessionAccessDenied;
   state.syncPhase = nextPhase;
   state.updatedAt = input.now();
   if (status.session.lastErrorCode) {

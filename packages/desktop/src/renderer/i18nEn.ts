@@ -456,6 +456,10 @@ export const enCatalog = {
   importRecoveryRollbackSucceeded: "Import rollback completed",
   graphExceptions: "Graph exceptions",
   noNotificationsFiltered: "No notifications match the active rules",
+  notificationActivityTimeout:
+    "Collaboration activity timed out. Some notifications may be missing.",
+  notificationActivityFailed:
+    "Could not update collaboration activity. Some notifications may be missing.",
   notificationRulesHint:
     "Notifications come from Auto Run failures, blocked/diverged/needs_changes graph states, dirty prompts, file sync conflicts, and unfinished imports.",
   openRecord: "Open record",

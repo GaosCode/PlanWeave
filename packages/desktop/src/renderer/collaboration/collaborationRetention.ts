@@ -1,4 +1,7 @@
 import type { CollaborationMutationRecord } from "../../shared/collaborationReadModels.js";
+import type { AuthoritativeRefreshResource } from "./refreshArbitration.js";
+
+type ProjectionCoverage = { resource: AuthoritativeRefreshResource; token: number };
 
 /**
  * Private, connection-local disorder/retry windows. They bound renderer memory only and do not
@@ -11,7 +14,7 @@ const TERMINAL_MUTATION_WINDOW = 256;
 export class CollaborationEventCursorWindow {
   private readonly applied = new Set<number>();
   private readonly inFlight = new Map<number, number>();
-  private readonly failed = new Set<number>();
+  private readonly failed = new Map<number, ProjectionCoverage | undefined>();
   private refreshRequired = false;
   private invalidationVersion = 0;
 
@@ -59,14 +62,25 @@ export class CollaborationEventCursorWindow {
     }
   }
 
-  markFailed(cursor: number): void {
+  markFailed(cursor: number, coverage?: ProjectionCoverage): void {
     this.invalidationVersion += 1;
-    if (this.failed.size < FAILED_EVENT_CURSOR_WINDOW) {
-      this.failed.add(cursor);
+    if (this.failed.size < FAILED_EVENT_CURSOR_WINDOW || this.failed.has(cursor)) {
+      this.failed.set(cursor, coverage);
     }
     if (this.failed.size >= FAILED_EVENT_CURSOR_WINDOW) {
       this.requireRefresh();
     }
+  }
+
+  coverProjection(resource: AuthoritativeRefreshResource, token: number): number {
+    let covered = 0;
+    for (const [cursor, coverage] of this.failed) {
+      if (coverage?.resource !== resource || coverage.token >= token || this.isInFlight(cursor))
+        continue;
+      this.markApplied(cursor);
+      covered = Math.max(covered, cursor);
+    }
+    return covered;
   }
 
   resetForCatchup(): void {

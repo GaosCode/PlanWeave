@@ -43,6 +43,7 @@ export type UseCollaborationSurfaceResult = {
   sessionConnected: boolean;
   localOwnerDirectWriteAvailable: boolean;
   collaborationNotificationDrafts: ReturnType<typeof buildCollaborationNotificationDrafts>;
+  activityRecovery: ReturnType<CollaborationReadModelController["captureActivityRecovery"]>;
 };
 
 export function canUseLocalOwnerDirectWrites(
@@ -223,7 +224,18 @@ export function useCollaborationSurface(
     ]
   );
 
+  const scope = status?.session.operationScope;
+  const activityRecovery =
+    controller &&
+    scope &&
+    authorizedReadBinding.profileId === snapshot.profileId &&
+    authorizedReadBinding.projectId === snapshot.projectId &&
+    authorizedReadBinding.canvasId === snapshot.canvasId
+      ? controller.captureActivityRecovery(scope)
+      : null;
+
   return {
+    activityRecovery,
     status,
     snapshot,
     viewModel,

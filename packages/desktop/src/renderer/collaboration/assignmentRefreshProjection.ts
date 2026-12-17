@@ -8,6 +8,9 @@ import {
   workItemKey,
   type CollaborationHostProjection
 } from "../../shared/collaborationReadModels.js";
+import { readBoundedNumberCursorPages } from "./boundedPagination.js";
+import type { InternalState } from "./collaborationReadModelState.js";
+import type { bindCollaborationReadOperations } from "./scopedReadOperations.js";
 
 export type AssignmentRefreshProjection = {
   assignments: Map<string, AssignmentDisplayProjection>;
@@ -92,4 +95,40 @@ export async function buildAssignmentRefreshProjection(input: {
     }
   }
   return { assignments, eligibleHosts };
+}
+
+export async function prepareAssignmentRefresh(input: {
+  state: Pick<InternalState, "assignments" | "hosts" | "canvasId">;
+  operations: Pick<
+    ReturnType<typeof bindCollaborationReadOperations>,
+    "listAssignments" | "listEligibleHostsBatch"
+  >;
+  changeVersions: ReadonlyMap<string, number>;
+  limit: number;
+  isCurrent(): boolean;
+}) {
+  const { state, operations, changeVersions, limit, isCurrent } = input;
+  const versionsAtStart = new Map(changeVersions);
+  const { canvasId } = state;
+  const items = await readBoundedNumberCursorPages({
+    resource: "assignments",
+    readPage: (cursor) =>
+      operations.listAssignments({ cursor, limit, ...(canvasId ? { canvasId } : {}) })
+  });
+  if (!isCurrent()) return null;
+  const projection = await buildAssignmentRefreshProjection({
+    items,
+    readEligibleHosts: (workItems) => operations.listEligibleHostsBatch({ workItems }),
+    isCurrent
+  });
+  if (!projection) return null;
+  return () => {
+    for (const [key, current] of state.assignments) {
+      if ((changeVersions.get(key) ?? 0) > (versionsAtStart.get(key) ?? 0))
+        projection.assignments.set(key, current);
+    }
+    const mergedHosts = mergeAssignmentHosts(projection.assignments, projection.eligibleHosts);
+    state.assignments = projection.assignments;
+    state.hosts = mergedHosts;
+  };
 }

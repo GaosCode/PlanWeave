@@ -138,6 +138,8 @@
         "collaborationWorkAuthorityOrdering.test.ts",
         "commentInvalidationReadModels.test.ts",
         "collaborationRefreshArbitration.test.ts",
+        "collaborationActivityOrdering.test.ts",
+        "collaborationRefreshRecovery.test.ts",
         "collaborationRegistryClient.test.ts",
         "collaborationRegistryReadModelsHook.test.tsx",
         "collaborationRemoteOperationsClient.test.ts",

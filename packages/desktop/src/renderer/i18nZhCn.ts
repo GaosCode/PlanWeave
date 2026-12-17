@@ -436,6 +436,8 @@ export const zhCnCatalog = {
   importRecoveryRollbackSucceeded: "导入回滚已完成",
   graphExceptions: "图谱异常",
   noNotificationsFiltered: "当前没有符合规则的通知",
+  notificationActivityTimeout: "协作动态更新超时，通知可能不完整。",
+  notificationActivityFailed: "协作动态更新失败，通知可能不完整。",
   notificationRulesHint:
     "通知来自 Auto Run 失败、blocked/diverged/needs_changes 图谱状态、Dirty prompt、文件同步冲突和未完成导入。",
   openRecord: "打开记录",

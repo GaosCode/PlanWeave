@@ -12,10 +12,7 @@ import type { WorkItemRef } from "@planweave-ai/collaboration-protocol/core/prim
 import type { CollaborationStatus, PlanWeaveCollaborationApi } from "../../shared/collaboration.js";
 import {
   workItemKey,
-  type CollaborationActivityListQueryInput,
-  type CollaborationAssignmentListQueryInput,
   type CollaborationAssignmentUpdateInput,
-  type CollaborationBoundaryErrorView,
   type CollaborationCommentCreateInput,
   type CollaborationCommentEditInput,
   type CollaborationCommentTombstoneInput,
@@ -23,25 +20,19 @@ import {
   type CollaborationReadModelSnapshot,
   type CollaborationResponsibilityUpdateInput,
   type CollaborationReviewerUpdateInput,
-  type CollaborationSyncPhase,
   type CollaborationMemberSummary
 } from "../../shared/collaborationReadModels.js";
 import { emptyState, type InternalState } from "./collaborationReadModelState.js";
 import { AuthoritativeRefreshQueue } from "./authoritativeRefreshQueue.js";
 import { readBoundedNumberCursorPages } from "./boundedPagination.js";
-import {
-  buildAssignmentRefreshProjection,
-  mergeAssignmentHosts
-} from "./assignmentRefreshProjection.js";
+import { prepareAssignmentRefresh } from "./assignmentRefreshProjection.js";
 import {
   publishCollaborationMutation,
   type CollaborationMutationInput
 } from "./collaborationMutationPublication.js";
 import { beginLoading } from "./loadingLease.js";
-import {
-  collaborationBoundaryErrorFromUnknown,
-  syncPhaseAfterCollaborationBoundaryError
-} from "./collaborationBoundaryError.js";
+import { collaborationBoundaryErrorFromUnknown } from "./collaborationBoundaryError.js";
+import { CollaborationRefreshState, type MutationSubject } from "./collaborationRefreshState.js";
 import { CollaborationObserverQueue } from "./collaborationObserverQueue.js";
 import { CollaborationObserverRecovery } from "./collaborationObserverRecovery.js";
 import { ingestAssignmentHost, upsertCommentProjection } from "./collaborationProjectionUpdates.js";
@@ -52,7 +43,8 @@ import {
 } from "./collaborationRetention.js";
 import {
   AuthoritativeRefreshArbitrator,
-  type AggregateRefreshApplication
+  type AggregateRefreshApplication,
+  type AuthoritativeRefreshResource
 } from "./refreshArbitration.js";
 import { WorkAuthorityReadArbitrator } from "./workAuthorityReadArbitration.js";
 import { applyObserverRemoteRun, ingestActivityRemoteRun } from "./remoteRunProjection.js";
@@ -129,10 +121,14 @@ export class CollaborationReadModelController {
   private mutationScopeGeneration = 0;
   private observerAttemptSeq = 0;
   private refreshRequestSeq = 0;
+  private activeRefreshRequest = 0;
   private lastSuccessfulRefreshRequest = 0;
   private readonly observerCursorRecovery = new CollaborationObserverRecovery();
   private observerEventQueue = this.createObserverEventQueue();
-  private refreshArbitration = new AuthoritativeRefreshArbitrator();
+  private readonly refreshArbitration = new AuthoritativeRefreshArbitrator(
+    () => this.authorityReads.allApplied
+  );
+  private readonly refreshState = new CollaborationRefreshState(this.refreshArbitration);
   private assignmentReloadSeqByKey = new Map<string, number>();
   private readonly authorityReads: WorkAuthorityReadArbitrator;
   private assignmentChangeVersionByKey = new Map<string, number>();
@@ -151,13 +147,10 @@ export class CollaborationReadModelController {
         this.state.workAuthorities.set(key, projection);
         this.state.trackedAuthorityWorkItems.set(key, workItem);
       },
-      applyError: (error) => this.applyBoundaryError(error),
-      recoverError: (error) => {
-        if (this.state.lastError === error) {
-          this.markReadyUnlessTerminal();
-          if (this.state.loadingKinds.has("snapshot") && this.state.syncPhase === "ready")
-            this.state.syncPhase = "loading";
-        }
+      applyError: (key, error) => this.refreshState.fail(this.state, `authority:${key}`, error),
+      onApplied: (key) => {
+        this.refreshState.recover(this.state, `authority:${key}`);
+        if (this.refreshArbitration.consumeReady(this.state.generation)) this.markAggregateReady();
       }
     });
     this.pageLimit = options.pageLimit ?? DEFAULT_PAGE_LIMIT;
@@ -179,6 +172,12 @@ export class CollaborationReadModelController {
       this.operationSessionId === scope.sessionId &&
       this.state.profileId === scope.profileId &&
       this.state.projectId === scope.projectId;
+  }
+
+  captureActivityRecovery(scope: CollaborationOperationScope) {
+    return this.refreshState.activityRecovery(this.state, this.captureReadScope(scope), () =>
+      this.refreshAuthoritative({ reason: "notification_retry" })
+    );
   }
 
   subscribe(listener: (snapshot: CollaborationReadModelSnapshot) => void): () => void {
@@ -226,7 +225,7 @@ export class CollaborationReadModelController {
       this.state.visibleCommentCounts = new Map();
       this.state.trackedCommentWorkItems = new Map();
       this.state.commentInvalidationVersions = new Map();
-      this.state.syncPhase = "loading";
+      this.refreshState.changeGeneration(this.state);
       this.emit();
     }
 
@@ -303,11 +302,9 @@ export class CollaborationReadModelController {
         }
       }
       this.refreshArbitration.beginAggregate();
-      const errorAtStart = this.state.lastError;
+      this.activeRefreshRequest = refreshRequest;
+      this.refreshState.begin(this.state, meta.deferTrackedCommentKey);
       const snapshotLoading = beginLoading(this.state, "snapshot");
-      if (this.state.syncPhase !== "reconnecting" && this.state.syncPhase !== "auth_expired") {
-        this.state.syncPhase = "loading";
-      }
       this.emit();
 
       const trackedComments = [...this.state.trackedCommentWorkItems].flatMap(([key, workItem]) =>
@@ -322,7 +319,9 @@ export class CollaborationReadModelController {
         this.reloadAssignments(generation),
         this.reloadActivity(generation),
         ...trackedComments.map(async (workItem) => {
-          await this.reloadComments(workItem, generation);
+          const result = await this.reloadComments(workItem, generation);
+          if (result && generation === this.state.generation)
+            this.refreshState.coverComments(result.page.items);
         })
       ]);
       let authorities = await authorityRefresh.wait();
@@ -337,36 +336,26 @@ export class CollaborationReadModelController {
       snapshotLoading.release();
       if (this.disposed || generation !== this.state.generation) return { status: "retired" };
 
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [{ reason: result.reason }] : []
-      );
-      const authorityFailures = authorities.flatMap(({ outcome }) =>
-        outcome.status === "failed" ? [outcome] : []
-      );
+      const { applications, failures } = this.refreshArbitration.inspectAggregate(results);
+      const authorityFailure = authorities
+        .map(({ outcome }) => outcome)
+        .find((result) => result.status === "failed");
+      const failed = failures[0] ?? authorityFailure;
+      const applied = this.refreshArbitration.settleAggregate(generation, applications);
       let outcome: AuthoritativeRefreshResult;
-      if (failures.length === 0 && authorityFailures.length === 0) {
-        const replacements = results.flatMap((result) =>
-          result.status === "fulfilled" && result.value && typeof result.value === "object"
-            ? [result.value as AggregateRefreshApplication]
-            : []
-        );
-        if (this.refreshArbitration.settleAggregate(generation, replacements)) {
-          this.lastSuccessfulRefreshRequest = refreshRequest;
-          if (!this.state.lastError || this.state.lastError === errorAtStart)
-            this.markReadyUnlessTerminal();
-          outcome = { status: "applied" };
-        } else outcome = { status: "incomplete" };
-      } else {
-        this.refreshArbitration.cancelAggregate();
-        // Authority failures were published by their request owner, never remap them here.
-        if (failures.length)
-          this.applyBoundaryError(collaborationBoundaryErrorFromUnknown(failures[0]!.reason));
-        this.markIncompleteAuthoritativeRefresh();
-        if (failures.length) outcome = { status: "failed", error: failures[0]!.reason };
-        else {
-          outcome = { status: "failed", error: authorityFailures[0]!.error };
-        }
-      }
+      if (failed) {
+        for (const failure of failures.reverse())
+          this.refreshState.fail(
+            this.state,
+            failure.resource ?? "comments",
+            collaborationBoundaryErrorFromUnknown(failure.error)
+          );
+        this.refreshState.incomplete(this.state);
+        outcome = { status: "failed", error: failed.error };
+      } else if (applied) {
+        this.markAggregateReady();
+        outcome = { status: "applied" };
+      } else outcome = { status: "incomplete" };
       this.emit();
       return outcome;
     });
@@ -465,6 +454,7 @@ export class CollaborationReadModelController {
     const mutationStartedAt = this.commentReads.sequence;
     return this.runMutation({
       kind: "comment_edit",
+      commentId: command.commentId,
       expectedRevision: command.expectedRevision,
       execute: () => operationApi.editComment(command),
       onConfirmed: (projection) => {
@@ -480,6 +470,7 @@ export class CollaborationReadModelController {
     const mutationStartedAt = this.commentReads.sequence;
     return this.runMutation({
       kind: "comment_tombstone",
+      commentId: command.commentId,
       expectedRevision: command.expectedRevision,
       execute: () => operationApi.tombstoneComment(command),
       onConfirmed: (projection) => {
@@ -529,7 +520,8 @@ export class CollaborationReadModelController {
   private handleObserverSignalFailure(
     error: unknown,
     signal: CollaborationObserverSignal,
-    generation: number
+    generation: number,
+    resource?: AuthoritativeRefreshResource
   ): void {
     if (
       signal.type === "workspace.members.invalidated" ||
@@ -541,14 +533,18 @@ export class CollaborationReadModelController {
     ) {
       return;
     }
-    this.applyBoundaryError(collaborationBoundaryErrorFromUnknown(error));
+    this.refreshState.fail(
+      this.state,
+      resource ?? "observer",
+      collaborationBoundaryErrorFromUnknown(error)
+    );
     if (
       signal.type === "human.observer.event" &&
       (signal.event.kind === "membership" ||
         signal.event.kind === "project" ||
         (signal.event.kind === "assignment" && !signal.event.workItem))
     ) {
-      this.markIncompleteAuthoritativeRefresh();
+      this.refreshState.incomplete(this.state);
     }
     this.emit();
   }
@@ -609,7 +605,7 @@ export class CollaborationReadModelController {
       this.state.remoteRuns.clear();
       this.state.hosts.clear();
       this.state.members = [];
-      this.state.syncPhase = "loading";
+      this.refreshState.changeGeneration(this.state);
       this.emit();
       await this.refreshAuthoritative({ reason: "catchup_required" }, this.state.generation);
       return;
@@ -655,10 +651,18 @@ export class CollaborationReadModelController {
     const attemptToken = this.observerAttemptSeq;
     entry.eventCursors.begin(event.cursor, attemptToken);
     try {
-      const application = await this.invalidateFromEvent(event.kind, event, entry.generation);
+      const result = await this.invalidateFromEvent(event.kind, event, entry.generation);
       if (!this.matchesObserverContext(entry)) return;
-      if (application === "superseded") {
-        entry.eventCursors.markFailed(event.cursor);
+      const { applied, coverage, failure } = this.refreshArbitration.inspectObserver(result);
+      if (!applied) {
+        entry.eventCursors.markFailed(event.cursor, coverage);
+        if (failure)
+          this.handleObserverSignalFailure(
+            failure.error,
+            entry.signal,
+            entry.generation,
+            failure.resource
+          );
         this.scheduleObserverCursorRefresh(entry.generation, entry.eventCursors);
         return;
       }
@@ -699,6 +703,7 @@ export class CollaborationReadModelController {
     this.refreshQueue.retire();
     this.refreshQueue = new AuthoritativeRefreshQueue();
     this.refreshArbitration.cancelAggregate();
+    this.refreshState.reset();
     this.commentReads.clear();
     this.state.loadingKinds = new Map();
     this.authorityReads.reset();
@@ -721,7 +726,7 @@ export class CollaborationReadModelController {
     kind: HumanObserverEvent["kind"],
     event: HumanObserverEvent,
     generation: number
-  ): Promise<RefreshApplication> {
+  ): Promise<RefreshApplication | AggregateRefreshApplication> {
     if (generation !== this.state.generation) return "superseded";
 
     switch (kind) {
@@ -731,10 +736,9 @@ export class CollaborationReadModelController {
           this.authorityReads.readForObserver(workItem, generation)
         );
         const members = await this.reloadMembers(generation);
+        if (members.application === "failed") return members;
         const results = await Promise.all(authorities);
-        return members.application === "applied" && results.every((result) => result === "applied")
-          ? "applied"
-          : "superseded";
+        return results.every((result) => result === "applied") ? members : "superseded";
       }
       case "invitation":
         // Invitations are owned by the on-demand People details projection.
@@ -744,7 +748,7 @@ export class CollaborationReadModelController {
         if (event.workItem) {
           return this.reloadAssignmentForWorkItem(event.workItem, generation);
         } else {
-          return (await this.reloadAssignments(generation)).application;
+          return this.reloadAssignments(generation);
         }
       case "comment":
       case "attachment":
@@ -760,8 +764,7 @@ export class CollaborationReadModelController {
         }
         return "applied";
       case "activity":
-        await this.reloadActivity(generation);
-        return "applied";
+        return this.reloadActivity(generation);
       case "remote_run":
         if (
           applyObserverRemoteRun({
@@ -771,10 +774,9 @@ export class CollaborationReadModelController {
           })
         ) {
           this.emit();
-        } else {
-          await this.reloadActivity(generation);
+          return "applied";
         }
-        return "applied";
+        return this.reloadActivity(generation);
       case "canvas":
         // Durable canvas reconciliation is owned by useWorkspaceCanvasCommands.
         return "applied";
@@ -783,122 +785,69 @@ export class CollaborationReadModelController {
     }
   }
 
-  private async reloadMembers(generation: number): Promise<AggregateRefreshApplication> {
-    const reloadToken = this.refreshArbitration.next("members");
-    const isCurrentReload = () =>
-      generation === this.state.generation &&
-      this.refreshArbitration.isLatest("members", reloadToken);
-    const loading = beginLoading(this.state, "members");
-    this.emit();
+  private async reloadProjection(
+    resource: AuthoritativeRefreshResource,
+    generation: number,
+    read: (isCurrent: () => boolean) => Promise<(() => void) | null>
+  ): Promise<AggregateRefreshApplication> {
+    const state = this.state;
+    const inScope = () => !this.disposed && this.state === state && generation === state.generation;
+    if (!inScope())
+      return {
+        resource,
+        token: this.refreshArbitration.latestToken(resource),
+        application: "superseded"
+      };
+    const token = this.refreshArbitration.next(resource);
+    const isCurrent = () => inScope() && this.refreshArbitration.isLatest(resource, token);
+    const loading = beginLoading(state, resource);
     try {
-      const members = await readBoundedNumberCursorPages({
-        resource: "members",
-        readPage: (cursor) =>
-          this.api.listCollaborationMembers({
-            cursor,
-            limit: this.pageLimit
-          })
-      });
-      if (!isCurrentReload()) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "members", token: reloadToken };
-      }
-      const uniqueMembers = new Map<string, CollaborationMemberSummary>();
-      for (const member of members) uniqueMembers.set(member.membershipId, member);
-      this.state.members = [...uniqueMembers.values()];
-      loading.release();
-      if (this.refreshArbitration.markApplied("members", reloadToken, generation)) {
-        this.markReadyUnlessTerminal();
-      }
-      this.emit();
-      return { application: "applied", resource: "members", token: reloadToken };
+      const pending = read(isCurrent);
+      if (isCurrent()) this.emit();
+      const publish = await pending;
+      if (!publish || !isCurrent()) return { resource, token, application: "superseded" };
+      publish();
+      const ready = this.refreshArbitration.markApplied(resource, token, generation);
+      state.observerCursor = Math.max(
+        state.observerCursor,
+        state.eventCursors.coverProjection(resource, token)
+      );
+      this.refreshState.recover(state, resource);
+      if (ready) this.markAggregateReady();
+      return { resource, token, application: "applied" };
     } catch (error) {
-      if (!isCurrentReload()) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "members", token: reloadToken };
-      }
+      if (!isCurrent()) return { resource, token, application: "superseded" };
+      return { resource, token, application: "failed", error };
+    } finally {
       loading.release();
-      throw error;
+      if (isCurrent() || (inScope() && !state.loadingKinds.has(resource))) this.emit();
     }
   }
 
-  private async reloadAssignments(generation: number): Promise<AggregateRefreshApplication> {
-    const operationApi = this.captureOperationApi();
-    const reloadToken = this.refreshArbitration.next("assignments");
-    const changeVersionsAtStart = new Map(this.assignmentChangeVersionByKey);
-    const loading = beginLoading(this.state, "assignments");
-    this.emit();
-    const profileId = this.state.profileId;
-    const projectId = this.state.projectId;
-    const isCurrentProject = () =>
-      generation === this.state.generation &&
-      this.refreshArbitration.isLatest("assignments", reloadToken) &&
-      profileId === this.state.profileId &&
-      projectId === this.state.projectId;
-    try {
-      const canvasId = this.state.canvasId;
-      const items = await readBoundedNumberCursorPages({
-        resource: "assignments",
-        readPage: (cursor) => {
-          const query: Omit<CollaborationAssignmentListQueryInput, "operationScope"> = {
-            cursor,
-            limit: this.pageLimit,
-            ...(canvasId ? { canvasId } : {})
-          };
-          return operationApi.listAssignments(query);
-        }
+  private reloadMembers(generation: number): Promise<AggregateRefreshApplication> {
+    return this.reloadProjection("members", generation, async () => {
+      const members = await readBoundedNumberCursorPages({
+        resource: "members",
+        readPage: (cursor) => this.api.listCollaborationMembers({ cursor, limit: this.pageLimit })
       });
-      if (!isCurrentProject()) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "assignments", token: reloadToken };
-      }
+      return () => {
+        const uniqueMembers = new Map<string, CollaborationMemberSummary>();
+        for (const member of members) uniqueMembers.set(member.membershipId, member);
+        this.state.members = [...uniqueMembers.values()];
+      };
+    });
+  }
 
-      const projection = await buildAssignmentRefreshProjection({
-        items,
-        readEligibleHosts: (workItems) => operationApi.listEligibleHostsBatch({ workItems }),
-        isCurrent: isCurrentProject
-      });
-      if (!projection) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "assignments", token: reloadToken };
-      }
-      if (!isCurrentProject()) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "assignments", token: reloadToken };
-      }
-      for (const [key, current] of this.state.assignments) {
-        if (
-          (this.assignmentChangeVersionByKey.get(key) ?? 0) > (changeVersionsAtStart.get(key) ?? 0)
-        ) {
-          projection.assignments.set(key, current);
-        }
-      }
-      const mergedHosts = mergeAssignmentHosts(projection.assignments, projection.eligibleHosts);
-      const replacementReady = this.refreshArbitration.markApplied(
-        "assignments",
-        reloadToken,
-        generation
-      );
-      this.state.assignments = projection.assignments;
-      this.state.hosts = mergedHosts;
-      loading.release();
-      if (replacementReady) this.markReadyUnlessTerminal();
-      this.emit();
-      return { application: "applied", resource: "assignments", token: reloadToken };
-    } catch (error) {
-      if (!isCurrentProject()) {
-        loading.release();
-        if (generation === this.state.generation) this.emit();
-        return { application: "superseded", resource: "assignments", token: reloadToken };
-      }
-      loading.release();
-      throw error;
-    }
+  private reloadAssignments(generation: number): Promise<AggregateRefreshApplication> {
+    return this.reloadProjection("assignments", generation, (isCurrent) =>
+      prepareAssignmentRefresh({
+        state: this.state,
+        operations: this.captureOperationApi(),
+        changeVersions: this.assignmentChangeVersionByKey,
+        limit: this.pageLimit,
+        isCurrent
+      })
+    );
   }
 
   private async reloadAssignmentForWorkItem(
@@ -964,26 +913,14 @@ export class CollaborationReadModelController {
     });
   }
 
-  private async reloadActivity(generation: number): Promise<void> {
-    const operationApi = this.captureOperationApi();
-    const loading = beginLoading(this.state, "activity");
-    this.emit();
-    try {
-      const query: Omit<CollaborationActivityListQueryInput, "operationScope"> = {
-        limit: this.pageLimit
+  private reloadActivity(generation: number): Promise<AggregateRefreshApplication> {
+    return this.reloadProjection("activity", generation, async () => {
+      const page = await this.captureOperationApi().listActivity({ limit: this.pageLimit });
+      return () => {
+        this.state.activity = page.items;
+        for (const record of page.items) ingestActivityRemoteRun(this.state.remoteRuns, record);
       };
-      const page = await operationApi.listActivity(query);
-      loading.release();
-      if (generation !== this.state.generation) return;
-      this.state.activity = page.items;
-      for (const record of page.items) {
-        ingestActivityRemoteRun(this.state.remoteRuns, record);
-      }
-      this.emit();
-    } catch (error) {
-      loading.release();
-      throw error;
-    }
+    });
   }
 
   private captureMutationScope(): () => boolean {
@@ -994,7 +931,7 @@ export class CollaborationReadModelController {
   }
 
   private runMutation<T extends { revision?: number; workItem?: WorkItemRef }>(
-    input: CollaborationMutationInput<T>
+    input: CollaborationMutationInput<T> & MutationSubject
   ): Promise<T | null> {
     this.assertOpen();
     return publishCollaborationMutation(input, {
@@ -1003,11 +940,7 @@ export class CollaborationReadModelController {
       now: () => this.clock.now().toISOString(),
       isCurrent: this.captureMutationScope(),
       emit: () => this.emit(),
-      onConfirmed: () => {
-        if (this.state.syncPhase === "stale_conflict") this.state.syncPhase = "ready";
-        this.state.lastError = null;
-      },
-      onError: (error) => this.applyBoundaryError(error)
+      ...this.refreshState.captureMutation(this.state, input)
     });
   }
 
@@ -1036,29 +969,22 @@ export class CollaborationReadModelController {
       }),
       wasSuccessful: (requestId) => this.lastSuccessfulRefreshRequest === requestId,
       onError: (error) => {
-        this.applyBoundaryError(collaborationBoundaryErrorFromUnknown(error));
+        this.refreshState.fail(
+          this.state,
+          "observer",
+          collaborationBoundaryErrorFromUnknown(error)
+        );
         this.emit();
       },
       onRetired: () => this.emit()
     });
   }
 
-  private markReadyUnlessTerminal(): void {
-    const terminal: CollaborationSyncPhase[] = ["auth_expired", "forbidden", "stale_conflict"];
-    if (!terminal.includes(this.state.syncPhase)) {
-      this.state.syncPhase = "ready";
-      this.state.lastError = null;
-    }
-  }
-
-  private markIncompleteAuthoritativeRefresh(): void {
-    const specific: CollaborationSyncPhase[] = ["auth_expired", "forbidden", "stale_conflict"];
-    if (!specific.includes(this.state.syncPhase)) this.state.syncPhase = "error";
-  }
-
-  private applyBoundaryError(error: CollaborationBoundaryErrorView): void {
-    this.state.lastError = error;
-    this.state.syncPhase = syncPhaseAfterCollaborationBoundaryError(this.state.syncPhase, error);
+  private markAggregateReady(): void {
+    this.refreshState.complete(this.state);
+    if (this.state.syncPhase !== "ready") return;
+    this.lastSuccessfulRefreshRequest = this.activeRefreshRequest;
+    this.scheduleObserverCursorRefresh(this.state.generation, this.state.eventCursors);
   }
 
   private upsertComment(

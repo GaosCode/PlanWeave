@@ -1226,7 +1226,10 @@ export function ProjectWorkspaceProvider({
       autoRun,
       fileSync,
       graphWorkspace: graphWorkspaceController,
-      notifications: notificationController,
+      notifications: {
+        ...notificationController,
+        activityRecovery: collaborationSurface.activityRecovery
+      },
       palette: {
         addPaletteComponent,
         handlePaletteDragStart
@@ -1245,6 +1248,7 @@ export function ProjectWorkspaceProvider({
       fileSync,
       graphWorkspaceController,
       handlePaletteDragStart,
+      collaborationSurface.activityRecovery,
       notificationController,
       planning,
       projectSidebar,

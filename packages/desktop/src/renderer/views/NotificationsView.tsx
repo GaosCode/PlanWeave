@@ -4,8 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { createTranslator } from "../i18n";
 import type { NotificationItem } from "../types";
+import type { ActivityRecovery } from "../collaboration/collaborationRefreshState";
 
 type NotificationsViewProps = {
+  activityRecovery?: ActivityRecovery | null;
   notificationItems: NotificationItem[];
   onApplyLocalPromptConflicts: () => Promise<void>;
   onKeepLocalPromptConflicts: () => void;
@@ -21,6 +23,7 @@ type NotificationsViewProps = {
 };
 
 export function NotificationsView({
+  activityRecovery,
   notificationItems,
   onApplyLocalPromptConflicts,
   onKeepLocalPromptConflicts,
@@ -77,6 +80,32 @@ export function NotificationsView({
         </div>
         <div className="text-sm text-text-muted">{t("notificationRulesHint")}</div>
       </div>
+      {activityRecovery ? (
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm"
+          data-testid="notification-activity-error"
+          role="alert"
+        >
+          <span className="min-w-0 flex-1 basis-48 text-text">
+            {activityRecovery.error.kind === "timeout"
+              ? t("notificationActivityTimeout")
+              : t("notificationActivityFailed")}
+          </span>
+          {activityRecovery.error.retryable ? (
+            <Button
+              aria-busy={activityRecovery.pending}
+              data-testid="notification-activity-retry"
+              disabled={activityRecovery.pending}
+              onClick={() => void activityRecovery.retry()}
+              size="sm"
+              variant="outline"
+            >
+              <RotateCcwIcon data-icon="inline-start" />
+              {activityRecovery.pending ? t("activityLoading") : t("activityRetry")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
         {notificationItems.length === 0 ? (
           <div className="rounded-md border border-border/80 bg-surface-muted/70 p-4 text-sm text-text-muted">
