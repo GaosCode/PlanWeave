@@ -2,7 +2,8 @@ import type { Dispatch, SetStateAction } from "react";
 import type {
   DesktopProjectSummary,
   DesktopSearchResult,
-  DesktopSearchResultKind
+  DesktopSearchResultKind,
+  ValidationIssue
 } from "@planweave-ai/runtime";
 import { FolderOpenIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import type { createTranslator } from "../i18n";
 
 type SearchViewProps = {
   assigneeIndex?: AssigneeSurfaceIndex | null;
+  diagnostics: ValidationIssue[];
   handleOpenProject: () => Promise<void>;
   handleSearchResultOpen: (result: DesktopSearchResult) => Promise<void>;
   searchCanvasScope: DesktopSearchCanvasScope;
@@ -79,6 +81,7 @@ function searchStatusLabel(
 
 export function SearchView({
   assigneeIndex = null,
+  diagnostics,
   handleOpenProject,
   handleSearchResultOpen,
   searchCanvasScope,
@@ -104,7 +107,16 @@ export function SearchView({
       : searchStatus.phase === "complete" && searchStatus.truncated
         ? searchStatus.resultCount
         : null;
-  const showNoResults = searchStatus.phase === "complete" && searchStatus.resultCount === 0;
+  const promptDiagnostics =
+    searchStatus.phase === "complete" &&
+    searchStatus.expandedBodySearch &&
+    selectedKinds.has("prompt")
+      ? diagnostics.filter(({ code }) => code === "prompt_missing" || code === "prompt_read_failed")
+      : [];
+  const showNoResults =
+    searchStatus.phase === "complete" &&
+    searchStatus.resultCount === 0 &&
+    promptDiagnostics.length === 0;
   const kindLabels: Record<DesktopSearchResultKind, string> = {
     task: searchKindLabel("task", t),
     block: searchKindLabel("block", t),
@@ -199,6 +211,21 @@ export function SearchView({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {promptDiagnostics.length > 0 ? (
+              <div
+                aria-label={t("searchDiagnostics")}
+                className="rounded-md border border-state-warning/60 bg-state-warning-surface p-3 text-sm text-text-strong"
+                data-testid="search-prompt-diagnostics"
+                role="status"
+              >
+                {t("searchPromptIncomplete")}
+                {promptDiagnostics.map(({ code, path, message }) => (
+                  <div className="mt-1 break-all text-xs" key={`${code}-${path ?? ""}-${message}`}>
+                    {code} · {path ?? message}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {statusLabel ? (
               <div
                 className={`rounded-md border p-3 text-sm ${

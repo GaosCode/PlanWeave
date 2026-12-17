@@ -137,7 +137,10 @@ describe("large project search indexes", () => {
       .mockImplementation(async ({ canvasId }) => indexFor(canvasId, "summary"));
     const body = vi
       .spyOn(searchIndexes, "buildSearchBodyIndexForCanvas")
-      .mockImplementation(async ({ canvasId }) => indexFor(canvasId, "body"));
+      .mockImplementation(async ({ canvasId }) => ({
+        index: indexFor(canvasId, "body"),
+        promptsComplete: true
+      }));
     try {
       const summaryResults = await searchProjectWithDiagnostics(root, "summary marker", {
         includeBodies: false,

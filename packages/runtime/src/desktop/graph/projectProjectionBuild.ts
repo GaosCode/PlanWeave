@@ -38,6 +38,7 @@ import {
   buildResultsFileIndexFromFingerprintSnapshot,
   sameResultsFileFingerprintSnapshot,
   snapshotResultsFileFingerprints,
+  type ResultsCacheWriter,
   type ResultsFileFingerprintSnapshot,
   type ResultsFileIndex
 } from "./resultsFileIndex.js";
@@ -387,9 +388,11 @@ async function loadCanvasRuntimeSnapshot(
   if (
     currentInput &&
     cachedEntry?.version === desktopProjectProjectionCacheVersion &&
+    !cachedEntry.retired &&
     cachedEntry.fingerprint &&
     sameCanvasRuntimeInputFingerprint(cachedEntry.fingerprint, currentInput.fingerprint)
   ) {
+    if (cachedEntry.snapshot.runtime) runtimesByCanvas.set(canvasId, cachedEntry.snapshot.runtime);
     return cachedEntry.runtimeSnapshot;
   }
 
@@ -429,6 +432,7 @@ function cachedCanvasEntryIsReusable(
     !projectInputsChanged &&
     currentFingerprint !== null &&
     cachedEntry?.version === desktopProjectProjectionCacheVersion &&
+    !cachedEntry.retired &&
     cachedEntry.fingerprint !== null &&
     sameCanvasProjectionFingerprint(cachedEntry.fingerprint, currentFingerprint)
   );
@@ -482,7 +486,7 @@ async function buildCanvasCacheEntry(input: {
   canvasId: string;
   fingerprint: CanvasProjectionFingerprint | null;
   resultsFingerprint: ResultsFileFingerprintSnapshot;
-  cachedEntry: CanvasProjectionCacheEntry | undefined;
+  writeResultsCache: ResultsCacheWriter;
   runtime: RuntimeContext | undefined;
   diagnostics: ValidationIssue[];
 }): Promise<CanvasProjectionCacheEntry> {
@@ -494,7 +498,12 @@ async function buildCanvasCacheEntry(input: {
     input.diagnostics,
     "per-canvas results index",
     input.canvasId,
-    () => buildResultsFileIndexFromFingerprintSnapshot(canvas.workspace, input.resultsFingerprint)
+    () =>
+      buildResultsFileIndexFromFingerprintSnapshot(
+        canvas.workspace,
+        input.resultsFingerprint,
+        input.writeResultsCache
+      )
   );
   let snapshot: CanvasExecutionSnapshot;
   try {
@@ -502,12 +511,7 @@ async function buildCanvasCacheEntry(input: {
       input.diagnostics,
       "per-canvas snapshot",
       input.canvasId,
-      () =>
-        buildCanvasExecutionSnapshot(
-          input.aggregation,
-          input.canvasId,
-          input.runtime ?? input.cachedEntry?.snapshot.runtime ?? undefined
-        )
+      () => buildCanvasExecutionSnapshot(input.aggregation, input.canvasId, input.runtime)
     );
   } catch (caught) {
     appendDesktopDiagnostic(
@@ -548,7 +552,8 @@ async function buildCanvasCacheEntry(input: {
 
 export async function buildDesktopProjectProjection(
   source: PackageWorkspaceRef,
-  cached: CachedProjectProjection | undefined
+  cached: CachedProjectProjection | undefined,
+  writeResultsCache: ResultsCacheWriter
 ): Promise<CachedProjectProjection> {
   const diagnostics: ValidationIssue[] = [];
   const projectRoot = typeof source === "string" ? source : source.rootPath;
@@ -596,7 +601,7 @@ export async function buildDesktopProjectProjection(
       diagnostics,
       "per-canvas results fingerprint",
       canvasId,
-      () => snapshotResultsFileFingerprints(canvas.workspace)
+      () => snapshotResultsFileFingerprints(canvas.workspace, writeResultsCache)
     );
     const currentFingerprint: CanvasProjectionFingerprint | null = runtimeInputFingerprint
       ? {
@@ -613,7 +618,7 @@ export async function buildDesktopProjectProjection(
           canvasId,
           fingerprint: currentFingerprint,
           resultsFingerprint,
-          cachedEntry,
+          writeResultsCache,
           runtime: runtimesByCanvas.get(canvasId),
           diagnostics
         });

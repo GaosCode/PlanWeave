@@ -565,8 +565,13 @@ async function fingerprintResultFiles(resultsDir: string): Promise<ResultsFileFi
   };
 }
 
+export type ResultsCacheWriter = (write: () => void) => void;
+
+const writeResultsCacheImmediately: ResultsCacheWriter = (write) => write();
+
 export async function snapshotResultsFileFingerprints(
-  workspace: ProjectWorkspace
+  workspace: ProjectWorkspace,
+  writeCache: ResultsCacheWriter = writeResultsCacheImmediately
 ): Promise<ResultsFileFingerprintSnapshot> {
   const resultsDir = workspace.resultsDir;
   const signature = await resultsDirSignature(resultsDir);
@@ -579,7 +584,7 @@ export async function snapshotResultsFileFingerprints(
 
   const snapshot = await fingerprintResultFiles(resultsDir);
   if (signature !== null) {
-    resultsFingerprintSnapshotCache.set(resultsDir, { signature, snapshot });
+    writeCache(() => resultsFingerprintSnapshotCache.set(resultsDir, { signature, snapshot }));
   }
   return snapshot;
 }
@@ -671,7 +676,8 @@ async function reuseOrReadResultIndexEntry(
 
 export async function buildResultsFileIndexFromFingerprintSnapshot(
   workspace: ProjectWorkspace,
-  snapshot: ResultsFileFingerprintSnapshot
+  snapshot: ResultsFileFingerprintSnapshot,
+  writeCache: ResultsCacheWriter = writeResultsCacheImmediately
 ): Promise<ResultsFileIndex> {
   const cachedIndex = resultsFileIndexCacheByResultsDir.get(workspace.resultsDir);
   const diagnostics: ValidationIssue[] = [...snapshot.diagnostics];
@@ -692,9 +698,13 @@ export async function buildResultsFileIndexFromFingerprintSnapshot(
     }
   }
 
-  resultsFileIndexCacheByResultsDir.set(workspace.resultsDir, {
-    entriesByRelativePath: nextEntriesByRelativePath,
-    bodiesByRelativePath: cachedIndex?.bodiesByRelativePath ?? new Map()
+  writeCache(() => {
+    const current = resultsFileIndexCacheByResultsDir.get(workspace.resultsDir);
+    if (current?.entriesByRelativePath !== cachedIndex?.entriesByRelativePath) return;
+    resultsFileIndexCacheByResultsDir.set(workspace.resultsDir, {
+      entriesByRelativePath: nextEntriesByRelativePath,
+      bodiesByRelativePath: current?.bodiesByRelativePath ?? new Map()
+    });
   });
 
   return { workspace, entries, diagnostics };

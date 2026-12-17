@@ -8,7 +8,7 @@ import type {
   DesktopSearchResult,
   DesktopSearchResultKind
 } from "../types.js";
-import { appendDesktopDiagnostics } from "./desktopDiagnostics.js";
+import { appendDesktopDiagnostic, appendDesktopDiagnostics } from "./desktopDiagnostics.js";
 import { blockRef, getTask, promptPreview, readOptionalFile } from "./graphHelpers.js";
 import type { CanvasExecutionSnapshot, ProjectTodoContext } from "./todoModel.js";
 import type { ResultsFileIndex } from "./resultsFileIndex.js";
@@ -429,60 +429,51 @@ export async function buildSearchIndexForCanvas(
 
 export async function buildSearchBodyIndexForCanvas(
   input: CanvasSearchDocumentsInput
-): Promise<DesktopSearchIndex> {
+): Promise<{ index: DesktopSearchIndex; promptsComplete: boolean }> {
   const diagnostics: ValidationIssue[] = [];
   const documents: DesktopSearchDocument[] = [];
+  const build = { index: { documents, diagnostics }, promptsComplete: true };
   const canvas = input.aggregation.canvasesById.get(input.canvasId);
   const snapshot = input.snapshot;
   if (!canvas) {
-    return { documents, diagnostics };
+    return build;
   }
   if (hasSearchBlockingPackageDiagnostics(canvas.canvas.diagnostics)) {
     appendDesktopDiagnostics(diagnostics, canvas.canvas.diagnostics);
-    return { documents, diagnostics };
+    return build;
   }
   if (!snapshot || snapshot.error || !snapshot.runtime) {
-    return { documents, diagnostics };
+    return build;
   }
   const canvasMeta = { canvasId: input.canvasId, canvasName: canvas.canvasName };
-  for (const taskId of snapshot.runtime.graph.taskNodesInManifestOrder) {
-    const task = getTask(snapshot.runtime.graph, taskId);
-    const taskPrompt = (
-      await readOptionalFile(
-        await resolvePackagePath(snapshot.runtime.workspace.packageDir, task.prompt),
-        task.prompt
-      )
-    ).markdown;
+  const { graph, workspace } = snapshot.runtime;
+  const collectPrompt = async (ref: string, source: { prompt: string; title: string }) => {
+    const { markdown, diagnostic } = await readOptionalFile(
+      await resolvePackagePath(workspace.packageDir, source.prompt),
+      source.prompt
+    );
+    if (diagnostic) {
+      build.promptsComplete = false;
+      appendDesktopDiagnostic(diagnostics, diagnostic);
+      return;
+    }
     documents.push(
       createDesktopSearchDocument({
         kind: "prompt",
         tier: "body",
         ...canvasMeta,
-        ref: taskId,
-        targetRef: taskId,
-        title: task.title,
-        body: taskPrompt
+        ref,
+        targetRef: ref,
+        title: source.title,
+        body: markdown
       })
     );
+  };
+  for (const taskId of graph.taskNodesInManifestOrder) {
+    const task = getTask(graph, taskId);
+    await collectPrompt(taskId, task);
     for (const block of task.blocks) {
-      const ref = blockRef(taskId, block.id);
-      const blockPrompt = (
-        await readOptionalFile(
-          await resolvePackagePath(snapshot.runtime.workspace.packageDir, block.prompt),
-          block.prompt
-        )
-      ).markdown;
-      documents.push(
-        createDesktopSearchDocument({
-          kind: "prompt",
-          tier: "body",
-          ...canvasMeta,
-          ref,
-          targetRef: ref,
-          title: block.title,
-          body: blockPrompt
-        })
-      );
+      await collectPrompt(blockRef(taskId, block.id), block);
     }
   }
   if (input.resultIndex) {
@@ -493,7 +484,7 @@ export async function buildSearchBodyIndexForCanvas(
       }
     }
   }
-  return { documents, diagnostics };
+  return build;
 }
 
 function searchDocumentKey(document: DesktopSearchDocument): string {

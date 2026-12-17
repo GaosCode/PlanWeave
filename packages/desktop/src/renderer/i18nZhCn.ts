@@ -361,6 +361,7 @@ export const zhCnCatalog = {
   searchTruncatedHint: "仅显示前 {count} 项，请缩小搜索范围。",
   searchStatusError: "搜索失败",
   searchNoResults: "没有找到结果",
+  searchPromptIncomplete: "部分 Prompt 无法读取，结果可能不完整。文件恢复后请重新搜索。",
   systemLanguage: "跟随系统",
   runtimePath: "Runtime 路径",
   runtimePathHint: "默认打开或初始化的项目路径，保存在 Desktop 设置中。",

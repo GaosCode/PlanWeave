@@ -224,6 +224,7 @@ function createDesktopProjectProjectionCache(
 let projectProjectionCache = createDesktopProjectProjectionCache(
   maxCachedDesktopProjectProjections
 );
+const pendingProjectionBuilds = new Map<string, symbol>();
 export const projectionContextCache = new WeakMap<
   DesktopProjectProjectionContext,
   CachedProjectProjection
@@ -241,20 +242,66 @@ export function peekCachedDesktopProjectProjection(
   return projectProjectionCache.peek(key);
 }
 
-export function setCachedDesktopProjectProjection(
-  key: string,
-  value: CachedProjectProjection
-): void {
-  projectProjectionCache.set(key, value);
+export function captureProjectionSnapshot(
+  cached: CachedProjectProjection
+): CachedProjectProjection {
+  return { ...cached, canvases: new Map(cached.canvases) };
+}
+
+export function sameProjectionCanvases(
+  owner: CachedProjectProjection,
+  snapshot: CachedProjectProjection
+): boolean {
+  return (
+    owner.canvases.size === snapshot.canvases.size &&
+    [...snapshot.canvases].every(
+      ([canvasId, entry]) => !entry.retired && owner.canvases.get(canvasId) === entry
+    )
+  );
+}
+
+export function beginDesktopProjectProjectionBuild(key: string) {
+  const owner = projectProjectionCache.get(key);
+  const cached = owner && captureProjectionSnapshot(owner);
+  const resultsCacheWrites: Array<() => void> = [];
+  const token = Symbol();
+  pendingProjectionBuilds.set(key, token);
+  return {
+    cached,
+    stageResultsCacheWrite(write: () => void) {
+      resultsCacheWrites.push(write);
+    },
+    publish(next: CachedProjectProjection) {
+      if (
+        pendingProjectionBuilds.get(key) === token &&
+        projectProjectionCache.peek(key) === owner &&
+        (!owner || (cached && sameProjectionCanvases(owner, cached))) &&
+        [...next.canvases.values()].every((entry) => !entry.retired)
+      ) {
+        projectProjectionCache.set(key, next);
+        for (const write of resultsCacheWrites) write();
+        return;
+      }
+      const current = projectProjectionCache.peek(key);
+      for (const [canvasId, entry] of next.canvases) {
+        if (current?.canvases.get(canvasId) !== entry) retireCanvasProjection(entry);
+      }
+    },
+    finish() {
+      if (pendingProjectionBuilds.get(key) === token) pendingProjectionBuilds.delete(key);
+    }
+  };
 }
 
 export function useDesktopProjectProjectionCacheCapacityForTests(maxEntries: number): () => void {
   const previous = projectProjectionCache;
+  pendingProjectionBuilds.clear();
   previous.clear();
   const testCache = createDesktopProjectProjectionCache(maxEntries);
   projectProjectionCache = testCache;
   return () => {
     if (projectProjectionCache === testCache) {
+      pendingProjectionBuilds.clear();
       testCache.clear();
       projectProjectionCache = previous;
     }
@@ -276,11 +323,13 @@ export function projectProjectionKey(projectRoot: PackageWorkspaceRef): string {
 
 export function invalidateDesktopProjectProjection(projectRoot?: PackageWorkspaceRef): void {
   if (!projectRoot) {
+    pendingProjectionBuilds.clear();
     projectProjectionCache.clear();
     clearResultsFileIndexCache();
     return;
   }
   const key = projectProjectionKey(projectRoot);
+  pendingProjectionBuilds.delete(key);
   projectProjectionCache.delete(key);
 }
 
@@ -293,6 +342,7 @@ export function invalidateDesktopCanvasProjection(
   canvasId: string
 ): void {
   const key = projectProjectionKey(projectRoot);
+  pendingProjectionBuilds.delete(key);
   const cached = projectProjectionCache.get(key);
   if (!cached || !cached.canvases.has(canvasId)) {
     return;
@@ -312,6 +362,7 @@ export function invalidateDesktopCanvasProjection(
  */
 export function invalidateDesktopProjectProjectionDerived(projectRoot: PackageWorkspaceRef): void {
   const key = projectProjectionKey(projectRoot);
+  pendingProjectionBuilds.delete(key);
   const cached = projectProjectionCache.get(key);
   if (!cached) {
     return;

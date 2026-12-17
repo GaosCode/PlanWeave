@@ -375,6 +375,8 @@ export const enCatalog = {
   searchTruncatedHint: "Only the first {count} results are shown. Narrow your search.",
   searchStatusError: "Search failed",
   searchNoResults: "No results found",
+  searchPromptIncomplete:
+    "Some prompts could not be read. Search again when the files are available.",
   systemLanguage: "System language",
   runtimePath: "Runtime path",
   runtimePathHint:

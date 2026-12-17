@@ -233,3 +233,80 @@ it("does not publish a late old-project error after switching projects", async (
   expect(h.result.current.searchResults[0]?.title).toBe("alpha project B");
   expect(h.args.setError).not.toHaveBeenCalled();
 });
+
+it.each([
+  "resolve",
+  "reject"
+])("keeps the same-query recovery when an old project's body replies late (%s)", async (outcome) => {
+  const h = await setup();
+  const oldBody = deferred<DesktopSearchProjection>();
+  const currentBody = deferred<DesktopSearchProjection>();
+  const partial: DesktopSearchProjection = {
+    results: [{ kind: "prompt", ref: "T-1", title: "Healthy", excerpt: "alpha healthy" }],
+    diagnostics: [
+      {
+        code: "prompt_read_failed",
+        path: "nodes/T-1/blocks/B-1.prompt.md",
+        message: "Prompt could not be read."
+      }
+    ],
+    truncated: false
+  };
+  const recovered: DesktopSearchProjection = {
+    ...partial,
+    results: [
+      ...partial.results,
+      { kind: "prompt", ref: "T-1#B-1", title: "Restored", excerpt: "alpha restored" }
+    ],
+    diagnostics: []
+  };
+  const summary = projection("alpha summary");
+  h.search.mockClear();
+  h.search.mockResolvedValueOnce(summary).mockReturnValueOnce(oldBody.promise);
+  act(() => h.result.current.setSearchCanvasScope("current"));
+  await advance();
+  expect(h.result.current.searchStatus.phase).toBe("body_loading");
+  const next = { ...project, projectId: "B", rootPath: "/tmp/other", workspaceRoot: "/tmp/other" };
+  h.search.mockResolvedValueOnce(summary).mockReturnValueOnce(currentBody.promise);
+  h.rerender({ ...h.args, selectedProject: next });
+  await advance();
+  expect(h.result.current.searchStatus.phase).toBe("body_loading");
+  expect(h.result.current.searchResults).toEqual(summary.results);
+  expect(h.result.current.diagnostics).toEqual([]);
+  await act(async () => currentBody.resolve(partial));
+  expect(h.result.current.searchResults).toEqual(partial.results);
+  expect(h.result.current.diagnostics).toEqual(partial.diagnostics);
+  expect(h.result.current.searchStatus).toMatchObject({ phase: "complete", resultCount: 1 });
+  act(() => h.result.current.setSearchQuery(""));
+  expect(h.result.current.diagnostics).toEqual([]);
+  expect(h.result.current.searchStatus.phase).toBe("idle");
+  await advance();
+  h.search.mockResolvedValueOnce(summary).mockResolvedValueOnce(recovered);
+  act(() => h.result.current.setSearchQuery("alpha"));
+  await advance();
+  expect(h.search).toHaveBeenCalledTimes(6);
+  for (const [index, root] of [project.rootPath, next.rootPath, next.rootPath].entries()) {
+    for (const includeBodies of [false, true]) {
+      expect(h.search).toHaveBeenNthCalledWith(
+        index * 2 + (includeBodies ? 2 : 1),
+        root,
+        "alpha",
+        expect.objectContaining({ canvasId: "main", includeBodies })
+      );
+    }
+  }
+  expect(h.result.current.searchResults).toEqual(recovered.results);
+  await act(async () => {
+    if (outcome === "resolve") oldBody.resolve(partial);
+    else oldBody.reject(new Error("old project unavailable"));
+  });
+  expect(h.result.current.searchResults).toEqual(recovered.results);
+  expect(h.result.current.diagnostics).toEqual([]);
+  expect(h.result.current.searchStatus).toEqual({
+    phase: "complete",
+    expandedBodySearch: true,
+    resultCount: 2,
+    truncated: false
+  });
+  expect(h.args.setError).not.toHaveBeenCalled();
+});

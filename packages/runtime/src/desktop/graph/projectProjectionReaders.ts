@@ -5,6 +5,7 @@ import {
 import { sameFileIdentity } from "../../projectInstance.js";
 import { resolveProjectWorkspace } from "../../project.js";
 import type { PackageWorkspaceRef, ValidationIssue } from "../../types.js";
+import { appendDesktopDiagnostics } from "./desktopDiagnostics.js";
 import type { ProjectCanvasAggregationContext } from "./projectCanvasAggregation.js";
 import {
   appendProjectProjectionDiagnostic,
@@ -12,15 +13,17 @@ import {
   captureProjectionPart
 } from "./projectProjectionBuild.js";
 import {
+  beginDesktopProjectProjectionBuild,
   type CachedProjectProjection,
   type CanvasProjectionCacheEntry,
+  captureProjectionSnapshot,
   type DesktopProjectProjection,
   type DesktopProjectProjectionContext,
   getCachedDesktopProjectProjection,
   peekCachedDesktopProjectProjection,
   projectProjectionKey,
   projectionContextCache,
-  setCachedDesktopProjectProjection
+  sameProjectionCanvases
 } from "./projectProjectionCache.js";
 import { hydrateResultsFileIndexBodies } from "./resultsFileIndex.js";
 import {
@@ -34,31 +37,46 @@ import {
   type DesktopStatisticsProjection
 } from "./statisticsIndexModel.js";
 
-async function readDesktopProjectProjectionCapture(projectRoot: PackageWorkspaceRef): Promise<{
+type ProjectionCapture = {
   context: DesktopProjectProjectionContext;
   sourceCache: CachedProjectProjection;
   snapshot: CachedProjectProjection;
-}> {
-  const key = projectProjectionKey(projectRoot);
-  const cached = getCachedDesktopProjectProjection(key);
-  const workspace =
-    typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
-  const identity = await captureProjectRootIdentity(workspace.workspaceRoot);
-  const next = await buildDesktopProjectProjection(
-    workspace,
-    identity && sameFileIdentity(cached?.directoryIdentity, identity) ? cached : undefined
+};
+
+function isCurrentCapture({ context, sourceCache, snapshot }: ProjectionCapture): boolean {
+  return (
+    peekCachedDesktopProjectProjection(context.key) === sourceCache &&
+    sameProjectionCanvases(sourceCache, snapshot)
   );
-  await assertProjectRootIdentity(workspace.workspaceRoot, identity);
-  next.directoryIdentity = identity;
-  setCachedDesktopProjectProjection(key, next);
-  const context = {
-    key,
-    projection: next.projection
-  };
-  // Capture before publishing the context: cache retirement may run before the caller resumes.
-  const snapshot = { ...next, canvases: new Map(next.canvases) };
-  projectionContextCache.set(context, next);
-  return { context, sourceCache: next, snapshot };
+}
+
+async function readDesktopProjectProjectionCapture(
+  projectRoot: PackageWorkspaceRef
+): Promise<ProjectionCapture> {
+  const key = projectProjectionKey(projectRoot);
+  const build = beginDesktopProjectProjectionBuild(key);
+  try {
+    const workspace =
+      typeof projectRoot === "string" ? await resolveProjectWorkspace(projectRoot) : projectRoot;
+    const identity = await captureProjectRootIdentity(workspace.workspaceRoot);
+    const next = await buildDesktopProjectProjection(
+      workspace,
+      identity && sameFileIdentity(build.cached?.directoryIdentity, identity)
+        ? build.cached
+        : undefined,
+      build.stageResultsCacheWrite
+    );
+    await assertProjectRootIdentity(workspace.workspaceRoot, identity);
+    next.directoryIdentity = identity;
+    build.publish(next);
+    const context = { key, projection: next.projection };
+    // Capture before publishing the context: cache retirement may run before the caller resumes.
+    const snapshot = captureProjectionSnapshot(next);
+    projectionContextCache.set(context, next);
+    return { context, sourceCache: next, snapshot };
+  } finally {
+    build.finish();
+  }
 }
 
 export async function readDesktopProjectProjectionContext(
@@ -93,7 +111,7 @@ async function buildCanvasBodySearchIndex(input: {
         input.canvasId,
         () => hydrateResultsFileIndexBodies(entry.resultsIndex, { cacheWrites: !entry.retired })
       );
-      const index = await captureProjectionPart(
+      const { index, promptsComplete } = await captureProjectionPart(
         diagnostics,
         "body search index construction",
         input.canvasId,
@@ -111,6 +129,7 @@ async function buildCanvasBodySearchIndex(input: {
       // Partial reads remain useful to these waiters but must be retried by the next request.
       if (
         !entry.retired &&
+        promptsComplete &&
         hydratedResultsIndex.entries.every((result) => result.bodyLoaded || result.bodyTruncated)
       ) {
         entry.bodySearchIndex = index;
@@ -168,7 +187,8 @@ async function buildProjectBodySearchIndex(input: {
     return input.cached.bodySearchIndex;
   }
   const bodyIndexes: DesktopSearchIndex[] = [];
-  for (const canvasId of input.projection.todoContext.aggregation.orderedCanvasIds) {
+  const { orderedCanvasIds } = input.projection.todoContext.aggregation;
+  for (const canvasId of orderedCanvasIds) {
     const entry = input.cached.canvases.get(canvasId);
     if (!entry) {
       continue;
@@ -191,59 +211,66 @@ async function buildProjectBodySearchIndex(input: {
   for (const diagnostic of input.diagnostics) {
     appendProjectProjectionDiagnostic(bodySearchIndex.diagnostics, diagnostic);
   }
-  if ([...input.cached.canvases.values()].every((entry) => entry.bodySearchIndex !== null)) {
+  if (
+    bodyIndexes.length === orderedCanvasIds.length &&
+    orderedCanvasIds.every((canvasId, index) => {
+      const entry = input.cached.canvases.get(canvasId);
+      return entry && !entry.retired && entry.bodySearchIndex === bodyIndexes[index];
+    })
+  ) {
     input.cached.bodySearchIndex = bodySearchIndex;
   }
   return bodySearchIndex;
 }
 
+type SearchIndexOptions = { includeBodies?: boolean; canvasId?: string | null };
+
 export async function readDesktopProjectSearchIndex(
   projectRoot: string,
-  options: { includeBodies?: boolean; canvasId?: string | null } = {}
+  options: SearchIndexOptions = {}
 ): Promise<DesktopSearchIndex> {
-  return readDesktopProjectSearchIndexFromContext(
-    await readDesktopProjectProjectionContext(projectRoot),
-    options
-  );
+  const capture = await readDesktopProjectProjectionCapture(projectRoot);
+  const index = await readSearchIndexFromCapture(capture, options);
+  const diagnostics = [...capture.context.projection.diagnostics];
+  appendDesktopDiagnostics(diagnostics, index.diagnostics);
+  return { ...index, diagnostics };
 }
 
 export async function readDesktopProjectSearchIndexFromContext(
   context: DesktopProjectProjectionContext,
-  options: { includeBodies?: boolean; canvasId?: string | null } = {}
+  options: SearchIndexOptions = {}
 ): Promise<DesktopSearchIndex> {
   const cached = getCachedDesktopProjectProjection(context.key);
-  let sourceCache: CachedProjectProjection;
-  let snapshot: CachedProjectProjection;
   if (
-    projectionContextCache.get(context) !== cached ||
     !cached ||
+    projectionContextCache.get(context) !== cached ||
     context.projection.todoContext.aggregation.orderedCanvasIds.some(
-      (canvasId) => !cached?.canvases.has(canvasId)
+      (canvasId) => !cached.canvases.has(canvasId)
     )
   ) {
     const refreshed = await readDesktopProjectProjectionCapture(context.projection.projectRoot);
-    context = refreshed.context;
-    sourceCache = refreshed.sourceCache;
-    snapshot = refreshed.snapshot;
-  } else {
-    sourceCache = cached;
-    snapshot = { ...cached, canvases: new Map(cached.canvases) };
+    return readSearchIndexFromCapture(refreshed, options);
   }
+  return readSearchIndexFromCapture(
+    { context, sourceCache: cached, snapshot: captureProjectionSnapshot(cached) },
+    options
+  );
+}
+
+async function readSearchIndexFromCapture(
+  capture: ProjectionCapture,
+  options: SearchIndexOptions
+): Promise<DesktopSearchIndex> {
+  const { context, sourceCache, snapshot } = capture;
   const aggregation = context.projection.todoContext.aggregation;
   if (typeof options.canvasId === "string" && !aggregation.canvasesById.has(options.canvasId)) {
     throw new Error(`Task canvas '${options.canvasId}' does not exist.`);
   }
   // Invalidation may retire entries during I/O; this read keeps its captured projection.
   const finish = (index: DesktopSearchIndex): DesktopSearchIndex => {
-    if (
-      peekCachedDesktopProjectProjection(context.key) === sourceCache &&
-      sourceCache.canvases.size === snapshot.canvases.size &&
-      [...snapshot.canvases].every(
-        ([canvasId, entry]) => sourceCache.canvases.get(canvasId) === entry
-      )
-    ) {
-      sourceCache.searchIndex = snapshot.searchIndex;
-      sourceCache.bodySearchIndex = snapshot.bodySearchIndex;
+    if (isCurrentCapture(capture)) {
+      sourceCache.searchIndex ??= snapshot.searchIndex;
+      sourceCache.bodySearchIndex ??= snapshot.bodySearchIndex;
     }
     return index;
   };
@@ -304,18 +331,16 @@ export async function buildDesktopProjectStatisticsProjectionFromProjection(
 export async function readDesktopProjectStatisticsProjection(
   projectRoot: string
 ): Promise<DesktopStatisticsProjection> {
-  const key = projectProjectionKey(projectRoot);
-  const projection = await readDesktopProjectProjection(projectRoot);
-  const cached = getCachedDesktopProjectProjection(key);
-  if (cached?.statisticsProjection) {
-    return cached.statisticsProjection;
+  const capture = await readDesktopProjectProjectionCapture(projectRoot);
+  if (capture.sourceCache.statisticsProjection) {
+    return capture.sourceCache.statisticsProjection;
   }
   const statisticsProjection = await buildDesktopProjectStatisticsProjectionFromProjection(
-    projection,
+    capture.context.projection,
     projectRoot
   );
-  if (cached) {
-    cached.statisticsProjection = statisticsProjection;
+  if (isCurrentCapture(capture)) {
+    capture.sourceCache.statisticsProjection ??= statisticsProjection;
   }
   return statisticsProjection;
 }

@@ -54,6 +54,7 @@ describe("SearchView", () => {
 
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={handleOpenProject}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"
@@ -88,6 +89,7 @@ describe("SearchView", () => {
       const [scope, setScope] = useState<DesktopSearchCanvasScope>("all");
       return (
         <SearchView
+          diagnostics={[]}
           handleOpenProject={vi.fn().mockResolvedValue(undefined)}
           handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
           searchCanvasScope={scope}
@@ -133,6 +135,7 @@ describe("SearchView", () => {
     stubResizeObserver();
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={vi.fn().mockResolvedValue(undefined)}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"
@@ -164,6 +167,7 @@ describe("SearchView", () => {
 
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={vi.fn().mockResolvedValue(undefined)}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"
@@ -196,6 +200,7 @@ describe("SearchView", () => {
     stubResizeObserver();
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={vi.fn().mockResolvedValue(undefined)}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"
@@ -222,6 +227,60 @@ describe("SearchView", () => {
     expect(screen.queryByTestId("search-truncated")).not.toBeInTheDocument();
   });
 
+  it.each([
+    { language: "zh-CN", code: "prompt_read_failed", partial: false },
+    { language: "en", code: "prompt_missing", partial: true }
+  ] as const)("shows prompt failures alongside available results in $language", ({
+    language,
+    code,
+    partial
+  }) => {
+    stubResizeObserver();
+    const t = createTranslator(language);
+    const path = "nodes/T-001/prompt.md";
+    const results: DesktopSearchResult[] = partial
+      ? [{ kind: "task", ref: "T-001", title: "Healthy match", excerpt: "alpha" }]
+      : [];
+    const view = (failed: boolean) => (
+      <SearchView
+        diagnostics={[
+          { code: "other_issue", message: "Unrelated" },
+          ...(failed ? [{ code, path, message: "Cannot read prompt" }] : [])
+        ]}
+        handleOpenProject={vi.fn()}
+        handleSearchResultOpen={vi.fn()}
+        searchCanvasScope="all"
+        searchQuery="alpha"
+        searchResultKinds={searchResultKinds}
+        searchResults={results}
+        searchStatus={{
+          phase: "complete",
+          resultCount: results.length,
+          expandedBodySearch: true,
+          truncated: false
+        }}
+        selectedCanvasId="canvas-main"
+        selectedProject={project}
+        selectedSearchResultKinds={searchResultKinds}
+        setSearchCanvasScope={vi.fn()}
+        setSearchQuery={vi.fn()}
+        setSearchResultKindEnabled={vi.fn()}
+        t={t}
+      />
+    );
+    const { rerender } = render(view(true));
+    const panel = screen.getByRole("status", { name: t("searchDiagnostics") });
+    expect(panel).toHaveTextContent(language === "en" ? "Search again" : "请重新搜索");
+    expect(panel).toHaveTextContent(code);
+    expect(panel).toHaveTextContent(path);
+    expect(panel).not.toHaveTextContent("other_issue");
+    expect(screen.queryByText(t("searchNoResults"))).not.toBeInTheDocument();
+    if (partial) expect(screen.getByText("Healthy match")).toBeInTheDocument();
+    rerender(view(false));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(Boolean(screen.queryByText(t("searchNoResults")))).toBe(!partial);
+  });
+
   it.each(["en", "zh-CN"] as const)("shows truncated result count and hint in %s", (language) => {
     stubResizeObserver();
     const results: DesktopSearchResult[] = [
@@ -230,6 +289,7 @@ describe("SearchView", () => {
 
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={vi.fn().mockResolvedValue(undefined)}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"
@@ -302,6 +362,7 @@ describe("SearchView", () => {
 
     render(
       <SearchView
+        diagnostics={[]}
         handleOpenProject={vi.fn().mockResolvedValue(undefined)}
         handleSearchResultOpen={vi.fn().mockResolvedValue(undefined)}
         searchCanvasScope="all"

@@ -41,7 +41,7 @@ import { buildAppSettingsRouteProps } from "./AppSettingsRouteProps";
 import { useAutoRunController, useFileSyncController } from "./controllers/AutoRunController";
 import { useGraphWorkspaceController } from "./controllers/GraphWorkspaceController";
 import { useNotificationController } from "./controllers/NotificationController";
-import { useSearchController } from "./controllers/SearchController";
+import { type SearchController, useSearchController } from "./controllers/SearchController";
 import { writeAgentScopePromptToClipboard } from "./agentPrompt";
 import { uniqueDesktopDiagnostics } from "./diagnostics";
 import type {
@@ -51,7 +51,6 @@ import type {
   WorkspaceTabsNotificationsProps,
   WorkspaceTabsPlanningProps,
   WorkspaceTabsReviewProps,
-  WorkspaceTabsSearchProps,
   WorkspaceTabsShellProps
 } from "./views/WorkspaceTabs";
 import type { ComponentProps } from "react";
@@ -102,7 +101,7 @@ export type ProjectWorkspaceValue = {
     "collapsed" | "onResizeStart" | "onToggleSidebar" | "width"
   >;
   review: WorkspaceTabsReviewProps;
-  search: WorkspaceTabsSearchProps;
+  search: SearchController;
   settingsRouteProps: AppSettingsRouteProps;
   shell: WorkspaceTabsShellProps;
   taskWorkspace: TaskWorkspaceController;
@@ -1129,13 +1128,13 @@ export function ProjectWorkspaceProvider({
     } = fileSyncController;
     return props;
   }, [fileSyncController]);
-  const search = useMemo(() => {
-    const { diagnostics: _searchDiagnostics, ...props } = searchController;
-    return {
-      ...props,
+  const search = useMemo(
+    () => ({
+      ...searchController,
       assigneeIndex: collaborationSurface.assigneeIndex
-    };
-  }, [collaborationSurface.assigneeIndex, searchController]);
+    }),
+    [collaborationSurface.assigneeIndex, searchController]
+  );
 
   const projectSidebar = useMemo(
     () => ({
