@@ -23,6 +23,7 @@ const requiredPlatformTests = [
 ];
 const requiredPerformanceTests = [
   "packages/runtime/src/__tests__/blockRunIndexPerformance.test.ts",
+  "packages/runtime/src/__tests__/stateDerivationPerformance.test.ts",
   "packages/server/src/__tests__/humanObserverRetentionPerformance.test.ts",
   "packages/server/src/__tests__/serverDataArchiveResources.test.ts"
 ];

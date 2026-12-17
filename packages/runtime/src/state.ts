@@ -12,13 +12,19 @@ import {
   assertRemoteBlockOwnershipInvariant,
   remoteOperationReceiptMatchesBlockType
 } from "./taskManager/remoteOwnershipTransitions.js";
+import {
+  blockDependenciesCompleted,
+  isActiveFeedbackStatus,
+  requiredImplementationRefs,
+  requiredReviewRefs
+} from "./taskManager/selectors.js";
 import type {
   BlockState,
   BlockStatus,
   CompiledExecutionGraph,
   PlanPackageManifest,
   RuntimeState,
-  TaskState
+  TaskStatus
 } from "./types.js";
 
 export function createEmptyState(): RuntimeState {
@@ -62,13 +68,13 @@ export async function writeState(stateFile: string, state: RuntimeState): Promis
   });
 }
 
-function defaultBlockStatus(
+function initialBlockStatus(
   ref: string,
   graph: CompiledExecutionGraph,
   state: RuntimeState
 ): BlockStatus {
   const taskId = requireMapValue(graph.blockTaskByRef, ref, "blockTaskByRef");
-  if (!taskDependenciesSatisfied(taskId, graph, state)) {
+  if (requireMapValue(graph.taskDependenciesByTask, taskId, "taskDependenciesByTask").length > 0) {
     return "planned";
   }
   const dependencies = requireMapValue(graph.blockDependenciesByRef, ref, "blockDependenciesByRef");
@@ -77,76 +83,79 @@ function defaultBlockStatus(
     : "planned";
 }
 
-function taskDependenciesSatisfied(
-  taskId: string,
-  graph: CompiledExecutionGraph,
-  state: RuntimeState
-): boolean {
-  return requireMapValue(graph.taskDependenciesByTask, taskId, "taskDependenciesByTask").every(
-    (dependency) => state.tasks[dependency]?.status === "implemented"
-  );
-}
-
-function hasOpenFeedbackForTask(
-  taskId: string,
-  graph: CompiledExecutionGraph,
-  state: RuntimeState
-): boolean {
-  return Object.values(state.feedback).some((feedback) => {
-    if (feedback.status !== "open" && feedback.status !== "in_progress") {
-      return false;
-    }
-    const sourceTask = graph.blockTaskByRef.get(feedback.sourceReviewBlockRef);
-    return sourceTask === taskId;
-  });
-}
-
-function hasStartedBlock(block: BlockState | undefined): boolean {
-  return Boolean(block && block.status !== "planned" && block.status !== "ready");
+function hasStartedBlock(block: BlockState): boolean {
+  return block.status !== "planned" && block.status !== "ready";
 }
 
 function aggregateTaskStatus(
   taskId: string,
   graph: CompiledExecutionGraph,
   state: RuntimeState
-): TaskState {
+): TaskStatus {
   const refs = requireMapValue(graph.blocksByTask, taskId, "blocksByTask");
-  const blocks = refs.map((ref) => state.blocks[ref]).filter(Boolean);
-  const openFeedbackCount = Object.values(state.feedback).filter((feedback) => {
-    const sourceTask = graph.blockTaskByRef.get(feedback.sourceReviewBlockRef);
-    return (
-      sourceTask === taskId && (feedback.status === "open" || feedback.status === "in_progress")
+  if (
+    state.tasks[taskId].openFeedbackCount > 0 ||
+    refs.some((ref) => state.blocks[ref].status === "in_progress")
+  ) {
+    return "in_progress";
+  }
+  const complete =
+    requiredImplementationRefs(graph, taskId).every(
+      (ref) => state.blocks[ref].status === "completed"
+    ) &&
+    requiredReviewRefs(graph, taskId).every(
+      (ref) => state.blocks[ref].completionReason === "passed"
     );
-  }).length;
+  if (complete) {
+    return "implemented";
+  }
+  return refs.some((ref) => hasStartedBlock(state.blocks[ref])) ? "in_progress" : "ready";
+}
 
-  if (!taskDependenciesSatisfied(taskId, graph, state)) {
-    return { status: "planned", openFeedbackCount };
+function propagateTaskStatuses(graph: CompiledExecutionGraph, state: RuntimeState): void {
+  const remaining = new Map<string, number>();
+  const queue: string[] = [];
+  for (const [taskId, dependencies] of graph.taskDependenciesByTask) {
+    remaining.set(taskId, dependencies.length);
+    if (dependencies.length === 0) {
+      queue.push(taskId);
+    }
   }
-  if (blocks.some((block) => block.status === "in_progress") || openFeedbackCount > 0) {
-    return { status: "in_progress", openFeedbackCount };
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const taskId = queue[head];
+    const task = state.tasks[taskId];
+    for (const ref of requireMapValue(graph.blocksByTask, taskId, "blocksByTask")) {
+      const blockState = state.blocks[ref];
+      if (blockState.status !== "planned") {
+        continue;
+      }
+      if (
+        task.openFeedbackCount > 0 &&
+        requireMapValue(graph.blocksByRef, ref, "blocksByRef").type === "review"
+      ) {
+        continue;
+      }
+      if (blockDependenciesCompleted(graph, state, ref)) {
+        state.blocks[ref] = { ...blockState, status: "ready" };
+      }
+    }
+    task.status = aggregateTaskStatus(taskId, graph, state);
+    if (task.status !== "implemented") {
+      continue;
+    }
+    for (const dependent of requireMapValue(
+      graph.taskDependentsByTask,
+      taskId,
+      "taskDependentsByTask"
+    )) {
+      const count = requireMapValue(remaining, dependent, "remaining") - 1;
+      remaining.set(dependent, count);
+      if (count === 0) {
+        queue.push(dependent);
+      }
+    }
   }
-  const requiredNonReviewComplete = refs
-    .filter(
-      (ref) => requireMapValue(graph.blocksByRef, ref, "blocksByRef").type === "implementation"
-    )
-    .every((ref) => state.blocks[ref]?.status === "completed");
-  const requiredReviewsPassed = refs
-    .filter((ref) => requireMapValue(graph.blocksByRef, ref, "blocksByRef").type === "review")
-    .every((ref) => {
-      const block = requireMapValue(graph.blocksByRef, ref, "blocksByRef");
-      return (
-        block.type !== "review" ||
-        !block.review.required ||
-        state.blocks[ref]?.completionReason === "passed"
-      );
-    });
-  if (requiredNonReviewComplete && requiredReviewsPassed) {
-    return { status: "implemented", openFeedbackCount };
-  }
-  return {
-    status: refs.some((ref) => hasStartedBlock(state.blocks[ref])) ? "in_progress" : "ready",
-    openFeedbackCount
-  };
 }
 
 /**
@@ -189,23 +198,31 @@ export function ensureStateForManifest(
     (ref) => validBlockRefs.has(ref) && !terminalReceiptTypeDriftRefs.has(ref)
   );
 
+  const tasks: RuntimeState["tasks"] = {};
+  for (const taskId of graph.taskNodesInManifestOrder) {
+    tasks[taskId] = { status: "planned", openFeedbackCount: 0 };
+  }
+
   // Manifest-drift: keep only feedback whose source review block still exists.
   const feedback: RuntimeState["feedback"] = {};
   for (const [feedbackId, feedbackState] of Object.entries(state.feedback)) {
-    if (validBlockRefs.has(feedbackState.sourceReviewBlockRef)) {
-      feedback[feedbackId] = feedbackState;
+    const sourceRef = feedbackState.sourceReviewBlockRef;
+    if (!validBlockRefs.has(sourceRef)) {
+      continue;
+    }
+    feedback[feedbackId] = feedbackState;
+    if (isActiveFeedbackStatus(feedbackState.status)) {
+      const taskId = requireMapValue(graph.blockTaskByRef, sourceRef, "blockTaskByRef");
+      tasks[taskId].openFeedbackCount += 1;
     }
   }
 
   const currentFeedback =
     state.currentFeedbackId !== null ? feedback[state.currentFeedbackId] : undefined;
   // Drop pointer when the feedback envelope was pruned or is no longer active work.
-  const currentFeedbackId =
-    state.currentFeedbackId !== null &&
-    currentFeedback !== undefined &&
-    (currentFeedback.status === "open" || currentFeedback.status === "in_progress")
-      ? state.currentFeedbackId
-      : null;
+  const currentFeedbackId = isActiveFeedbackStatus(currentFeedback?.status)
+    ? state.currentFeedbackId
+    : null;
 
   // Manifest-drift: drop review pointer when the review block left the package.
   const currentReviewBlockRef =
@@ -217,7 +234,7 @@ export function ensureStateForManifest(
     currentRefs,
     currentFeedbackId,
     currentReviewBlockRef,
-    tasks: {},
+    tasks,
     blocks: {},
     feedback,
     ...(state.lastResetReceipt ? { lastResetReceipt: state.lastResetReceipt } : {})
@@ -226,61 +243,13 @@ export function ensureStateForManifest(
   for (const ref of graph.blockRefsInManifestOrder) {
     // Missing key = block newly added to the manifest (seed defaults).
     const existing = terminalReceiptTypeDriftRefs.has(ref) ? undefined : state.blocks[ref];
-    next.blocks[ref] = existing ?? {
-      status: defaultBlockStatus(ref, graph, next),
-      lastRunId: null
-    };
-    if (next.blocks[ref].status === "planned" || next.blocks[ref].status === "ready") {
-      next.blocks[ref] = {
-        ...next.blocks[ref],
-        status: defaultBlockStatus(ref, graph, next)
-      };
-    }
+    const block = existing ?? { status: "planned", lastRunId: null };
+    next.blocks[ref] = hasStartedBlock(block)
+      ? block
+      : { ...block, status: initialBlockStatus(ref, graph, next) };
   }
 
-  for (const taskId of graph.taskNodesInManifestOrder) {
-    next.tasks[taskId] = aggregateTaskStatus(taskId, graph, next);
-  }
-
-  // Promote planned→ready to a fixed point. A single pass is wrong when a task appears
-  // earlier in manifest order than its depends_on targets: those targets are still
-  // "planned" mid-pass, so the dependent is skipped and never revisited.
-  const maxPromotePasses = graph.taskNodesInManifestOrder.length + 1;
-  for (let pass = 0; pass < maxPromotePasses; pass += 1) {
-    let changed = false;
-    for (const taskId of graph.taskNodesInManifestOrder) {
-      if (!taskDependenciesSatisfied(taskId, graph, next)) {
-        continue;
-      }
-      for (const ref of requireMapValue(graph.blocksByTask, taskId, "blocksByTask")) {
-        const block = requireMapValue(graph.blocksByRef, ref, "blocksByRef");
-        const blockState = next.blocks[ref];
-        if (blockState.status !== "planned") {
-          continue;
-        }
-        if (
-          requireMapValue(graph.blockDependenciesByRef, ref, "blockDependenciesByRef").every(
-            (dependency) => next.blocks[dependency]?.status === "completed"
-          )
-        ) {
-          if (block.type === "review" && hasOpenFeedbackForTask(taskId, graph, next)) {
-            continue;
-          }
-          next.blocks[ref] = { ...blockState, status: "ready" };
-          changed = true;
-        }
-      }
-      const previousTaskStatus = next.tasks[taskId]?.status;
-      next.tasks[taskId] = aggregateTaskStatus(taskId, graph, next);
-      if (previousTaskStatus !== next.tasks[taskId].status) {
-        changed = true;
-      }
-    }
-    if (!changed) {
-      break;
-    }
-  }
-
+  propagateTaskStatuses(graph, next);
   return next;
 }
 

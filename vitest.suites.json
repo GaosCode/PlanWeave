@@ -643,6 +643,7 @@
         "runnerRecordReadModelContract.test.ts",
         "runtimePackageEntry.test.ts",
         "schemaDocumentContract.test.ts",
+        "stateDerivation.test.ts",
         "taskManagerTrustedAccess.test.ts",
         "taskStatus.test.ts",
         "validationSummary.test.ts",
@@ -900,6 +901,7 @@
         "runnerRecordReadModel.test.ts",
         "sharedResources.test.ts",
         "state.test.ts",
+        "stateDerivationPersistence.test.ts",
         "step1BlockRuntime.test.ts",
         "submitResult.test.ts",
         "submitReview.test.ts",
@@ -931,7 +933,7 @@
         "managedProcessTree.test.ts",
         "stateConcurrency.test.ts"
       ],
-      "performance": ["blockRunIndexPerformance.test.ts"]
+      "performance": ["blockRunIndexPerformance.test.ts", "stateDerivationPerformance.test.ts"]
     },
     {
       "root": "packages/agent-host-protocol/src/__tests__",
