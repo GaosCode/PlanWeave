@@ -661,7 +661,11 @@ export type DesktopBridgeApi = {
     ref: DesktopCanvasWriteReference,
     options?: DesktopRuntimeResetOptions
   ): Promise<DesktopRuntimeResetResult>;
-  unblockBlock(ref: DesktopCanvasWriteReference, blockRef: string, reason: string): Promise<void>;
+  unblockBlock(
+    ref: DesktopCanvasWriteReference,
+    blockRef: string,
+    reason: string
+  ): Promise<undefined | { kind: "already_ready"; message: string }>;
   /**
    * Mark an in-progress block blocked and remove it from currentRefs with a non-empty reason.
    */

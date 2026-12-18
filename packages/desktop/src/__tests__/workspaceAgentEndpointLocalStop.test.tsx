@@ -131,6 +131,7 @@ async function prepare(
   const publish = vi.fn();
   bridge.unblockBlock.mockImplementation(async () => {
     if (stage === "unblock") await gate.promise;
+    return undefined;
   });
   bridge.startAutoRun.mockImplementation(async () => {
     if (stage === "start") await gate.promise;

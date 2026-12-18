@@ -561,7 +561,7 @@ describe("Desktop runtime mutation continuations", () => {
     )
   )("discards retry unblock %s after %s", async (mode, kind) => {
     const h = await mutationHarness();
-    const old = deferred<void>();
+    const old = deferred<undefined>();
     vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(old.promise);
     let pending!: Promise<void>;
     await act(async () => {
@@ -577,7 +577,7 @@ describe("Desktop runtime mutation continuations", () => {
     h.setAutoRunState.mockClear();
     h.setError.mockClear();
     await act(async () => {
-      if (mode === "resolve") old.resolve();
+      if (mode === "resolve") old.resolve(undefined);
       else old.reject(new Error("OLD-RETRY"));
       await pending;
     });
@@ -588,7 +588,7 @@ describe("Desktop runtime mutation continuations", () => {
 
   it("starts a current-scope retry after its unblock acknowledgement", async () => {
     const h = await mutationHarness();
-    const unblock = deferred<void>();
+    const unblock = deferred<undefined>();
     vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(unblock.promise);
     let pending!: Promise<void>;
     await act(async () => {
@@ -596,7 +596,7 @@ describe("Desktop runtime mutation continuations", () => {
     });
     expect(h.bridge.startAutoRun).not.toHaveBeenCalled();
     await act(async () => {
-      unblock.resolve();
+      unblock.resolve(undefined);
       await pending;
     });
     expect(h.bridge.startAutoRun).toHaveBeenCalledWith(
@@ -744,7 +744,7 @@ describe("Desktop retry/reset completed operation ownership", () => {
     "reset"
   ] as const)("invalidates an old %s when the other mutation starts", async (oldKind) => {
     const h = await mutationHarness();
-    const old = deferred<void>();
+    const old = deferred<undefined>();
     if (oldKind === "retry") vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(old.promise);
     else
       vi.mocked(h.bridge.resetRuntimeState).mockImplementationOnce(async () => {
@@ -766,7 +766,7 @@ describe("Desktop retry/reset completed operation ownership", () => {
     h.setAutoRunState.mockClear();
     h.refresh.mockClear();
     await act(async () => {
-      old.resolve();
+      old.resolve(undefined);
       await pending;
     });
     expect(h.bridge.startAutoRun).not.toHaveBeenCalled();

@@ -183,6 +183,7 @@ export async function unblockBlock(options: {
   ref: string;
   reason: string;
   allowAlreadyCompleted?: boolean;
+  reportAlreadyReady?: boolean;
   session?: ExecutionGraphSession;
   executionSnapshot?: import("../package/packageExecutionSnapshot.js").PackageExecutionSnapshot;
 }) {
@@ -201,7 +202,16 @@ export async function unblockBlock(options: {
           reason: options.reason.trim()
         };
       }
-      throw new Error(`Block '${options.ref}' is not blocked.`);
+      const message = `Block '${options.ref}' is not blocked.`;
+      if (options.reportAlreadyReady && current?.status === "ready") {
+        return {
+          ref: options.ref,
+          status: current.status,
+          reason: options.reason.trim(),
+          alreadyReady: { kind: "already_ready" as const, message }
+        };
+      }
+      throw new Error(message);
     }
     const nextStatus = blockDependenciesCompleted(graph, context.state, options.ref)
       ? "ready"

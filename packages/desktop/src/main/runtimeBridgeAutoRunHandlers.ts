@@ -57,12 +57,14 @@ export const runtimeBridgeAutoRunHandlers = {
     );
   },
   unblockBlock: async (_event, ref, blockRef, reason) => {
-    await unblockBlock({
+    const result = await unblockBlock({
       projectRoot: await resolveDesktopCanvasReference(ref),
       ref: blockRef,
       reason,
-      allowAlreadyCompleted: true
+      allowAlreadyCompleted: true,
+      reportAlreadyReady: true
     });
+    return result.alreadyReady;
   },
   markBlockedBlock: async (_event, ref, blockRef, reason) => {
     await markBlockBlocked({

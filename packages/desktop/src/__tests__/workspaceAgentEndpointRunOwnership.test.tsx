@@ -448,7 +448,7 @@ it.each([
 ])("drops a late local %s preflight after a remote start", async (kind) => {
   const initial = autoRunState({ phase: "paused" });
   const h = await renderControls({ initial });
-  const gate = deferred<void>();
+  const gate = deferred<undefined>();
   if (kind === "retry") bridge.unblockBlock.mockReturnValueOnce(gate.promise);
   else
     bridge.getAutoRunState.mockImplementationOnce(async () => {
@@ -463,7 +463,7 @@ it.each([
   });
   const { pending } = await h.startRemote();
   await act(async () => {
-    gate.resolve();
+    gate.resolve(undefined);
     await prior;
   });
   expect(bridge.resumeAutoRun).not.toHaveBeenCalled();

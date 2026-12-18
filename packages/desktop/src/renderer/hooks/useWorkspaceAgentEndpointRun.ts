@@ -213,7 +213,7 @@ export type WorkspaceAgentEndpointScopeStarter = {
     lifecycle?: ScopeLifecycle
   ): Promise<void>;
   readonly scopeIdentity?: string;
-  readonly blockedTaskId?: (ref: string) => string | undefined;
+  readonly blockTaskId?: (ref: string) => string | undefined;
 };
 
 export type WorkspaceAgentEndpointScopeController = WorkspaceAgentEndpointScopeStarter & {
@@ -254,6 +254,8 @@ export function useWorkspaceAgentEndpointRun(
       ]);
   const previousExecutionScopeIdentity = useRef(executionScopeIdentity);
   const activeExecutionScopeIdentity = useRef(executionScopeIdentity);
+  const currentGraph = useRef(input.graph);
+  currentGraph.current = input.graph;
   const executionRequestEpoch = useRef(0);
   activeExecutionScopeIdentity.current = executionScopeIdentity;
 
@@ -982,11 +984,10 @@ export function useWorkspaceAgentEndpointRun(
         stop,
         cancellation,
         scopeIdentity: executionScopeIdentity,
-        blockedTaskId: (ref: string) =>
-          input.graph?.tasks.find((task) =>
-            task.blocks.some((block) => block.ref === ref && block.status === "blocked")
-          )?.taskId
+        blockTaskId: (ref: string) =>
+          currentGraph.current?.tasks.find((task) => task.blocks.some((block) => block.ref === ref))
+            ?.taskId
       }),
-    [startScope, stop, cancellation, executionScopeIdentity, input.graph]
+    [startScope, stop, cancellation, executionScopeIdentity]
   );
 }

@@ -72,7 +72,14 @@ const canvasId = "default";
 
 async function renderRetry(
   endpoint: "local" | "online" | "offline" | "unknown" | "incompatible",
-  history: "review" | "sibling" | "target" | "other-task" | "other-project" | "other-canvas",
+  history:
+    | "single"
+    | "review"
+    | "sibling"
+    | "target"
+    | "other-task"
+    | "other-project"
+    | "other-canvas",
   stale = false,
   origin?: "canvas" | "project" | "instance"
 ) {
@@ -89,6 +96,8 @@ async function renderRetry(
       id: "R-002",
       prompt: "nodes/T-001/blocks/R-002.prompt.md"
     });
+  } else if (history === "single") {
+    first.blocks = [first.blocks[0]];
   } else {
     first.blocks = [
       first.blocks[0],
@@ -117,13 +126,14 @@ async function renderRetry(
       : history === "other-task"
         ? "T-002#B-001"
         : target.blockRef;
+  const earlyGraph = history === "single" ? await getGraphViewModel(root) : null;
   if (history !== "other-project" && history !== "other-canvas") {
     await markBlockBlocked({ projectRoot: root, ref: currentRef, reason });
     if (stale)
       await unblockBlock({ projectRoot: root, ref: currentRef, reason: "Resolved elsewhere" });
   }
   const selectedProject = await getProjectOverview(root);
-  const graph = await getGraphViewModel(root);
+  let graph = earlyGraph ?? (await getGraphViewModel(root));
   const previous = autoRunState({
     projectRoot: history === "other-project" ? `${root}-other` : root,
     canvasId: history === "other-canvas" ? "other" : canvasId,
@@ -174,11 +184,14 @@ async function renderRetry(
     remoteAcpConversation: vi.fn()
   };
   bridge.unblockBlock.mockImplementation(async (ref, blockRef, message) => {
-    await unblockBlock({
+    const result = await unblockBlock({
       projectRoot: await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
       ref: blockRef,
-      reason: message
+      reason: message,
+      allowAlreadyCompleted: true,
+      reportAlreadyReady: true
     });
+    return result.alreadyReady;
   });
   bridge.startAutoRun.mockImplementation(async (ref, scope) =>
     autoRunState({
@@ -310,6 +323,16 @@ async function renderRetry(
   };
   return {
     read,
+    removeCurrentFromGraph: () => {
+      graph = {
+        ...graph,
+        tasks: graph.tasks.map((node) => ({
+          ...node,
+          blocks: node.blocks.filter((block) => block.ref !== currentRef)
+        }))
+      };
+      hook.rerender({ activeCanvas: canvasId, selectedProject });
+    },
     disk: () => readFile(init.workspace.stateFile, "utf8"),
     run,
     retry: () => {
@@ -510,7 +533,7 @@ it.each([
   "reject"
 ])("ignores a late unblock %s after a canvas round trip", async (reply) => {
   const h = await renderRetry("online", "target");
-  const gate = deferred<void>();
+  const gate = deferred<undefined>();
   bridge.unblockBlock.mockReturnValueOnce(gate.promise);
   let pending!: Promise<void>;
   await act(async () => {
@@ -521,7 +544,7 @@ it.each([
   h.rerender({ activeCanvas: "other" });
   h.rerender({ activeCanvas: canvasId });
   await act(async () => {
-    if (reply === "resolve") gate.resolve();
+    if (reply === "resolve") gate.resolve(undefined);
     else gate.reject(new Error("Old unblock failed"));
     await pending;
   });
@@ -667,7 +690,7 @@ it.each([
   "repeat"
 ] as const)("owns a pending mini-panel retry through %s", async (mode) => {
   const h = await renderRetry("local", "sibling");
-  const gate = deferred<void>();
+  const gate = deferred<undefined>();
   bridge.unblockBlock.mockReturnValueOnce(gate.promise);
   let pending!: Promise<void>;
   await act(async () => {
@@ -681,7 +704,7 @@ it.each([
   }
   if (mode === "repeat") await act(h.retry);
   await act(async () => {
-    gate.resolve();
+    gate.resolve(undefined);
     await pending;
   });
   expect(bridge.unblockBlock).toHaveBeenCalledOnce();
@@ -709,7 +732,7 @@ it.each([
   "switch"
 ] as const)("does not dispatch a remote retry after %s during unblock", async (mode) => {
   const h = await renderRetry("online", "sibling");
-  const gate = deferred<void>();
+  const gate = deferred<undefined>();
   bridge.unblockBlock.mockReturnValueOnce(gate.promise);
   let pending!: Promise<void>;
   await act(async () => {
@@ -723,7 +746,7 @@ it.each([
     h.rerender({ activeCanvas: canvasId });
   }
   await act(async () => {
-    gate.resolve();
+    gate.resolve(undefined);
     await pending;
   });
   expect(h.previewClaimNext).not.toHaveBeenCalled();
@@ -774,4 +797,121 @@ it.each([
   expect(bridge.unblockBlock).not.toHaveBeenCalled();
   expect(await h.disk()).toBe(raw);
   h.expectStarted(scope);
+});
+
+it.each([
+  target,
+  task,
+  project
+])("retries $kind after disk blocks ahead of graph refresh", async (scope) => {
+  const h = await renderRetry("local", "single");
+  const before = await h.disk();
+  expect(await h.read()).toMatchObject({ status: "blocked", exceptionReason: reason });
+  await expect(previewRuntime(h.ref.projectRoot, canvasId, scope)).resolves.toMatchObject({
+    kind: "blocked"
+  });
+  await act(() => h.run(scope));
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  expect(bridge.unblockBlock).toHaveBeenCalledBefore(bridge.startAutoRun);
+  expect(await h.disk()).not.toBe(before);
+  expect(await h.read()).toMatchObject({ status: "ready", exceptionReason: null });
+  await expect(previewRuntime(h.ref.projectRoot, canvasId, scope)).resolves.toMatchObject({
+    kind: "block",
+    ref: target.blockRef
+  });
+  h.expectStarted(scope);
+});
+
+async function resolveOnDisk(projectRoot: string, complete: boolean) {
+  const options = { projectRoot, ref: target.blockRef };
+  await unblockBlock({ ...options, reason: "Resolved elsewhere" });
+  if (complete) {
+    await claimBlock(options);
+    await submitBlockResult({ ...options, reportPath: await writeReport(projectRoot, "done.md") });
+  }
+}
+
+for (const scope of [task, project]) {
+  it.each([
+    "ready",
+    "completed"
+  ])(`skips a %s block despite an old blocked graph for ${scope.kind}`, async (status) => {
+    const h = await renderRetry("local", "target");
+    await resolveOnDisk(h.ref.projectRoot, status === "completed");
+    const raw = await h.disk();
+    await act(() => h.run(scope));
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(await h.disk()).toBe(raw);
+    expect(await h.read()).toMatchObject({ status, exceptionReason: null });
+    h.expectStarted(scope);
+  });
+}
+
+it.each([
+  "stop",
+  "switch",
+  "remove",
+  "ready",
+  "completed"
+])("rechecks implicit retry after %s during the live read", async (mode) => {
+  const h = await renderRetry("local", "target");
+  const detail = await h.read();
+  const gate = deferred<typeof detail>();
+  bridge.getBlockDetail.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.run(task);
+    await Promise.resolve();
+  });
+  expect(bridge.getBlockDetail).toHaveBeenCalledOnce();
+  if (mode === "stop") await act(h.stop);
+  else if (mode === "switch") {
+    h.rerender({ activeCanvas: "other" });
+    h.rerender({ activeCanvas: canvasId });
+  } else if (mode === "remove") h.removeCurrentFromGraph();
+  else await resolveOnDisk(h.ref.projectRoot, mode === "completed");
+  const raw = await h.disk();
+  await act(async () => {
+    gate.resolve(detail);
+    await pending;
+  });
+  expect(await h.disk()).toBe(raw);
+  if (mode === "ready" || mode === "completed") {
+    expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+    expect(await h.read()).toMatchObject({ status: mode, exceptionReason: null });
+    h.expectStarted(task);
+  } else {
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+    expect(await h.read()).toEqual(detail);
+  }
+});
+
+it.each([
+  "ready",
+  "completed"
+])("preserves precise block retry semantics when disk is %s", async (status) => {
+  const h = await renderRetry("local", "target");
+  await resolveOnDisk(h.ref.projectRoot, status === "completed");
+  const raw = await h.disk();
+  await act(() => h.run(target));
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  expect(await h.disk()).toBe(raw);
+  if (status === "completed") h.expectStarted(target);
+  else {
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(h.setError).toHaveBeenCalledExactlyOnceWith("Block 'T-001#B-001' is not blocked.");
+  }
+});
+
+it("surfaces unrelated errors during implicit unblock", async () => {
+  const h = await renderRetry("local", "target");
+  const raw = await h.disk();
+  bridge.unblockBlock.mockRejectedValueOnce(new Error("disk write failed"));
+  await act(() => h.run(project));
+  expect(await h.disk()).toBe(raw);
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("disk write failed");
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
 });

@@ -589,13 +589,14 @@ export function useAutoRunControl({
   const autoRunNextAction = availableAction && { ...availableAction, [actionOwner]: source };
 
   const unblockRetry = useCallback(
-    async (ref: string) => {
+    async (ref: string, allowAlreadyReady = false) => {
       if (!bridge || !selectedProject) throw new Error(t("bridgeUnavailable"));
-      await bridge.unblockBlock(
+      const result = await bridge.unblockBlock(
         desktopCanvasReference(selectedProject, selectedCanvasId),
         ref,
         "Retry requested from Auto Run."
       );
+      if (result?.kind === "already_ready" && !allowAlreadyReady) throw new Error(result.message);
     },
     [selectedCanvasId, selectedProject, t]
   );
@@ -604,7 +605,7 @@ export function useAutoRunControl({
     (scope: DesktopAutoRunScope, ref: string) => {
       if (scope.kind === "block") return scope.blockRef === ref;
       if (!startAutoRunScope) return scope.kind === "project";
-      const taskId = startAutoRunScope.blockedTaskId?.(ref);
+      const taskId = startAutoRunScope.blockTaskId?.(ref);
       return taskId !== undefined && (scope.kind === "project" || scope.taskId === taskId);
     },
     [startAutoRunScope]
@@ -644,7 +645,20 @@ export function useAutoRunControl({
           request.matchesRun(autoRunState) &&
           canRetryBlockedRef(scope, autoRunState.currentRef)
         ) {
-          await unblockRetry(autoRunState.currentRef);
+          const ref = autoRunState.currentRef;
+          if (scope.kind === "block" || !startAutoRunScope) {
+            await unblockRetry(ref, scope.kind !== "block");
+          } else {
+            const detail = await bridge.getBlockDetail(
+              desktopCanvasReference(selectedProject, selectedCanvasId),
+              ref
+            );
+            if (!request.isCurrent() || pending?.cancelled || !canRetryBlockedRef(scope, ref))
+              return null;
+            if (detail.ref !== ref || (scope.kind === "task" && detail.taskId !== scope.taskId))
+              throw new Error("auto_run_scope_mismatch");
+            if (detail.status === "blocked") await unblockRetry(ref, true);
+          }
         }
         if (!request.isCurrent() || pending?.cancelled) return null;
         const started = await bridge.startAutoRun(
@@ -692,6 +706,7 @@ export function useAutoRunControl({
       setError,
       tmuxMonitoringEnabled,
       canRetryBlockedRef,
+      startAutoRunScope,
       unblockRetry
     ]
   );
