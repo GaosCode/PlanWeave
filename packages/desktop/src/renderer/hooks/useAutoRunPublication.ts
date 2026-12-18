@@ -1,25 +1,42 @@
-import type { DesktopAutoRunState, DesktopProjectSummary } from "@planweave-ai/runtime";
+import type {
+  DesktopAutoRunScope,
+  DesktopAutoRunState,
+  DesktopProjectSummary
+} from "@planweave-ai/runtime";
 import {
   assertAutoRunOwner,
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase,
   projectInstanceIdentity,
-  sameAutoRunOwner
+  sameAutoRunOwner,
+  sameAutoRunScope
 } from "@planweave-ai/runtime/browser";
-import { useCallback, useLayoutEffect, useRef } from "react";
-import { acceptsAutoRunSnapshot, hasTerminalEvent } from "../autoRunEvents";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  acceptsAutoRunSnapshot,
+  hasTerminalEvent,
+  acceptsRunEvent,
+  autoRunEventMatchesProjectCanvas,
+  matchingRunEvent,
+  retiredAutoRunOwners,
+  recordStartCandidate,
+  shouldRefreshGraphForAutoRunEvent,
+  sameAutoRunVersion
+} from "../autoRunEvents";
 import { bridge } from "../bridge";
 import type { useAutoRunSelectionGuard } from "./useAutoRunSelectionGuard";
 
 type CaptureSelection = ReturnType<typeof useAutoRunSelectionGuard>;
 
 export type AutoRunStartObservation = ReturnType<CaptureSelection> & {
+  cancelled: boolean;
   beforeStart?: DesktopAutoRunState | null;
   receivedRunEvent?: DesktopAutoRunState;
   candidates?: DesktopAutoRunState[];
 };
 
 export type AutoRunPublicationArgs = {
+  selectedCanvasId: string | null;
   autoRunState: DesktopAutoRunState | null;
   onAutoRunDerivedStateRefresh?: () => Promise<void>;
   selectedProject: DesktopProjectSummary | null;
@@ -27,41 +44,138 @@ export type AutoRunPublicationArgs = {
   setAutoRunState: (state: DesktopAutoRunState | null) => void;
 };
 
+function startHandoff(
+  start: AutoRunStartObservation,
+  next: DesktopAutoRunState,
+  source: "summary" | "start" | "progress"
+) {
+  const provisional = start.receivedRunEvent;
+  if (!provisional || provisional.runId === next.runId || !isNonTerminalAutoRunPhase(next.phase))
+    return null;
+  if (next.startedAt < provisional.startedAt) return false;
+  if (source === "summary") return true;
+  const owners = start.candidates?.filter((candidate) => candidate.runId === provisional.runId);
+  if (!owners?.length || owners.some((owner) => owner.startedAt > next.startedAt)) return false;
+  if (source === "start")
+    return owners.some((owner) => isResourceTerminalAutoRunPhase(owner.phase));
+  return owners.every((owner) => isResourceTerminalAutoRunPhase(owner.phase));
+}
+
 export function useAutoRunPublication({
   autoRunState,
   captureSelection,
+  selectedCanvasId,
+  retirePending,
   onAutoRunDerivedStateRefresh,
   selectedProject,
   setAutoRunState,
   setError
-}: AutoRunPublicationArgs & { captureSelection: CaptureSelection }) {
+}: AutoRunPublicationArgs & {
+  captureSelection: CaptureSelection;
+  retirePending: (start: AutoRunStartObservation) => void;
+}) {
   const localStart = useRef<AutoRunStartObservation | null>(null);
   const published = useRef(autoRunState);
+  const retired = useRef<readonly DesktopAutoRunState[]>([]);
+  const observe = useCallback((next: DesktopAutoRunState | null) => {
+    retired.current = retiredAutoRunOwners(retired.current, published.current, next);
+    published.current = next;
+  }, []);
   useLayoutEffect(() => {
-    published.current =
-      autoRunState && captureSelection().matchesRun(autoRunState) ? autoRunState : null;
-  }, [autoRunState, captureSelection]);
+    const selection = captureSelection();
+    return () => {
+      if (!selection.isCurrent()) observe(null);
+    };
+  }, [captureSelection, observe]);
+  const retireStart = useCallback(
+    (start: AutoRunStartObservation) => {
+      if (localStart.current !== start) return;
+      localStart.current = null;
+      retirePending(start);
+    },
+    [retirePending]
+  );
+  useLayoutEffect(() => {
+    observe(autoRunState && captureSelection().matchesRun(autoRunState) ? autoRunState : null);
+    const start = localStart.current;
+    if (
+      start?.isCurrent() &&
+      published.current &&
+      startHandoff(start, published.current, "summary")
+    )
+      retireStart(start);
+  }, [autoRunState, captureSelection, retireStart, observe]);
   const ownsStartView = useCallback(
     (start: AutoRunStartObservation) =>
       start.isCurrent() &&
       (start.beforeStart === undefined ||
         (localStart.current === start &&
-          (published.current === start.beforeStart ||
-            published.current === start.receivedRunEvent))),
+          (sameAutoRunVersion(published.current, start.beforeStart) ||
+            (start.receivedRunEvent &&
+              sameAutoRunVersion(published.current, start.receivedRunEvent))))),
     []
   );
   const applyAutoRunState = useCallback(
     async (nextState: DesktopAutoRunState, options: { refreshDerivedState?: boolean } = {}) => {
       const request = captureSelection();
       if (!request.isCurrent() || !request.matchesRun(nextState)) return;
-      published.current = nextState;
+      observe(nextState);
       setAutoRunState(nextState);
       if (options.refreshDerivedState) {
         await onAutoRunDerivedStateRefresh?.();
       }
     },
-    [captureSelection, onAutoRunDerivedStateRefresh, setAutoRunState]
+    [captureSelection, onAutoRunDerivedStateRefresh, setAutoRunState, observe]
   );
+  useEffect(() => {
+    if (!bridge || !selectedProject) {
+      return;
+    }
+    const request = captureSelection();
+    return bridge.onAutoRunChanged((event) => {
+      if (!request.isCurrent()) return;
+      if (
+        !autoRunEventMatchesProjectCanvas(
+          event,
+          selectedProject.rootPath,
+          selectedCanvasId,
+          selectedProject.workspaceRoot
+        )
+      ) {
+        return;
+      }
+      if (
+        event.runId !== event.state.runId ||
+        event.phase !== event.state.phase ||
+        !request.matchesRun(event.state) ||
+        matchingRunEvent(retired.current, event.state)
+      )
+        return;
+      const pending = localStart.current?.isCurrent() ? localStart.current : null;
+      const successor =
+        pending &&
+        startHandoff(
+          pending,
+          event.state,
+          event.eventType === "run_started" ? "start" : "progress"
+        );
+      if (pending) {
+        pending.candidates ??= [];
+        recordStartCandidate(pending.candidates, event);
+      }
+      if (
+        successor === false ||
+        (!successor && !acceptsRunEvent(published.current, event.state, event.eventType))
+      )
+        return;
+      if (successor) retireStart(pending);
+      else if (pending) pending.receivedRunEvent = event.state;
+      void applyAutoRunState(event.state, {
+        refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
+      });
+    });
+  }, [applyAutoRunState, captureSelection, retireStart, selectedCanvasId, selectedProject]);
+
   const controlExistingAutoRun = useCallback(
     async (
       command: "pause" | "resume" | "stop",
@@ -119,7 +233,7 @@ export function useAutoRunPublication({
         const latest = published.current;
         if (latest && sameAutoRunOwner(latest, owner)) {
           if (!acceptsAutoRunSnapshot(latest, next)) return;
-          if (latest !== atDispatch && next.updatedAt <= latest.updatedAt) return;
+          if (!sameAutoRunVersion(latest, atDispatch) && next.updatedAt <= latest.updatedAt) return;
         }
         await applyAutoRunState(next);
       } catch (caught) {
@@ -131,5 +245,47 @@ export function useAutoRunPublication({
     },
     [applyAutoRunState, captureSelection, ownsStartView, selectedProject, setError]
   );
-  return { applyAutoRunState, controlExistingAutoRun, localStart, ownsStartView, published };
+  const finishLocalStart = useCallback(
+    async (
+      observation: AutoRunStartObservation,
+      started: DesktopAutoRunState,
+      scope: DesktopAutoRunScope
+    ) => {
+      const candidate = matchingRunEvent(observation.candidates, started);
+      const latest = observation.receivedRunEvent;
+      const canPublish =
+        ownsStartView(observation) &&
+        (!latest ||
+          latest.runId === started.runId ||
+          (!candidate && latest.startedAt <= started.startedAt));
+      if (observation.cancelled) {
+        if (
+          !started.runId ||
+          !started.statePath ||
+          !started.eventLogPath ||
+          !observation.matchesRun(started) ||
+          !sameAutoRunScope(scope, started.scope)
+        )
+          throw new Error("auto_run_scope_mismatch");
+        if (candidate && isResourceTerminalAutoRunPhase(candidate.phase)) {
+          if (canPublish && !sameAutoRunVersion(candidate, published.current))
+            await applyAutoRunState(candidate, { refreshDerivedState: true });
+          return null;
+        }
+        await controlExistingAutoRun("stop", started, observation);
+        return null;
+      }
+      if (!observation.isCurrent()) return null;
+      if (candidate) {
+        if (canPublish && !sameAutoRunVersion(candidate, published.current))
+          await applyAutoRunState(candidate, { refreshDerivedState: true });
+        return candidate;
+      }
+      if (!canPublish) return started;
+      await applyAutoRunState(started);
+      return started;
+    },
+    [applyAutoRunState, controlExistingAutoRun, ownsStartView]
+  );
+  return { finishLocalStart, controlExistingAutoRun, localStart, ownsStartView, published };
 }

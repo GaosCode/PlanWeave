@@ -1,5 +1,5 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import { acceptsAutoRunSnapshot } from "../autoRunEvents";
+import { acceptsAutoRunSnapshot, retiredAutoRunOwners, matchingRunEvent } from "../autoRunEvents";
 import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
@@ -42,7 +42,16 @@ type UseDesktopProjectSessionArgs = {
   setSelectedRunRecord: (record: DesktopRunRecord | null) => void;
 };
 
-const emptySummary: DesktopLatestAutoRunSummary = { state: null, diagnostics: [] };
+type RunSummary = DesktopLatestAutoRunSummary & { retired: readonly DesktopAutoRunState[] };
+
+const emptySummary: RunSummary = { state: null, diagnostics: [], retired: [] };
+
+function advanceSummary(previous: RunSummary, next: DesktopLatestAutoRunSummary): RunSummary {
+  return {
+    ...next,
+    retired: retiredAutoRunOwners(previous.retired, previous.state, next.state)
+  };
+}
 
 export function useDesktopProjectSession({
   captureErrorClear,
@@ -71,7 +80,10 @@ export function useDesktopProjectSession({
   const [summaryState, setSummaryState] = useState(emptySummary);
   const publishSummary = useCallback((next: DesktopLatestAutoRunSummary) => {
     setSummaryState((previous) =>
-      acceptsAutoRunSnapshot(previous.state, next.state) ? next : previous
+      acceptsAutoRunSnapshot(previous.state, next.state) &&
+      (!next.state || !matchingRunEvent(previous.retired, next.state))
+        ? advanceSummary(previous, next)
+        : previous
     );
   }, []);
   const initialSelectionEffectSkipped = useRef(false);
@@ -122,10 +134,12 @@ export function useDesktopProjectSession({
         "autoRun"
       );
       if (!request.isCurrent()) return;
-      setSummaryState((previous) => ({
-        state: typeof nextState === "function" ? nextState(previous.state) : nextState,
-        diagnostics: []
-      }));
+      setSummaryState((previous) =>
+        advanceSummary(previous, {
+          state: typeof nextState === "function" ? nextState(previous.state) : nextState,
+          diagnostics: []
+        })
+      );
     },
     [
       projectState.beginProjectRequest,

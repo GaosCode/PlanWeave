@@ -966,3 +966,113 @@ it.each([
   await h.stop();
   expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
 });
+
+function successorRun(tied = false) {
+  return autoRunState({
+    runId: "next",
+    runSessionId: "session-next",
+    ...(tied
+      ? {}
+      : { startedAt: "2026-05-23T00:00:02.000Z", updatedAt: "2026-05-23T00:00:02.000Z" }),
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+}
+
+const conflictingOwners = [
+  { runSessionId: "other" },
+  { scope: sibling },
+  { statePath: "/other/state.json" },
+  { eventLogPath: "/other/events.ndjson" }
+];
+it.each(
+  conflictingOwners.flatMap((patch) => [
+    { patch, reverse: false, tied: false },
+    { patch, reverse: true, tied: false },
+    { patch, reverse: false, tied: true },
+    { patch, reverse: true, tied: true }
+  ])
+)("keeps a new run after a conflicting provisional start %o", async ({ patch, reverse, tied }) => {
+  const h = await prepare("start", "local");
+  if (reverse) h.emit(h.stopped, "run_stopped");
+  h.emit({ ...h.running, ...patch }, "run_started");
+  if (!reverse) h.emit(h.stopped, "run_stopped");
+  const next = successorRun(tied);
+  h.emit(next, "run_started");
+  expect(h.result.current.autoRunState).toEqual(next);
+  const count = h.publish.mock.calls.length;
+  await h.release();
+  expect(h.publish).toHaveBeenCalledTimes(count);
+  expect(h.result.current.autoRunState).toEqual(next);
+});
+
+it.each(
+  conflictingOwners
+)("reconciles a terminal candidate after an equivalent summary refresh %o", async (patch) => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, phase: "failed", ...patch }, "run_failed");
+  h.emit(h.stopped, "run_stopped");
+  const current = h.result.current.autoRunState;
+  if (!current) throw new Error("Missing provisional owner");
+  act(() => h.result.current.setAutoRunState(structuredClone(current)));
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(h.publish).not.toHaveBeenCalledWith(h.running);
+});
+
+it.each([
+  "resolve",
+  "reject"
+] as const)("retires the pending start on summary takeover before Stop and %s", async (mode) => {
+  const h = await prepare("start", "local");
+  h.emit(h.stopped, "run_stopped");
+  const next = successorRun();
+  act(() => h.result.current.setAutoRunState(next));
+  bridge.getAutoRunState.mockResolvedValue(next);
+  const stopped = { ...next, phase: "stopped" as const };
+  bridge.stopAutoRun.mockResolvedValue(stopped);
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  await h.release(mode === "reject" ? "superseded" : undefined);
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  expect(h.result.current.autoRunState).toEqual(stopped);
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it("does not treat a conflicting terminal as proof of handoff after a live candidate", async () => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, phase: "failed", runSessionId: "other" }, "run_failed");
+  h.emit(h.running, "run_started");
+  const unrelated = {
+    ...successorRun(),
+    startedAt: h.running.startedAt,
+    updatedAt: h.running.updatedAt
+  };
+  h.emit(unrelated);
+  await h.release();
+  expect(h.publish).not.toHaveBeenCalledWith(unrelated);
+  expect(h.result.current.autoRunState).toEqual(h.running);
+});
+
+it("ignores a retired same-tick start after pause and accepts a third owner", async () => {
+  const h = await prepare("start", "local");
+  h.emit(h.stopped, "run_stopped");
+  const next = successorRun(true);
+  h.emit(next, "run_started");
+  await h.release();
+  const paused = { ...next, phase: "paused" as const };
+  h.emit(paused);
+  const count = h.publish.mock.calls.length;
+  h.emit(h.running, "run_started");
+  expect(h.result.current.autoRunState).toEqual(paused);
+  expect(h.publish).toHaveBeenCalledTimes(count);
+  h.emit({ ...next, phase: "stopped" }, "run_stopped");
+  const third = autoRunState({
+    runId: "third",
+    runSessionId: "session-third",
+    statePath: "/third/state.json",
+    eventLogPath: "/third/events.ndjson"
+  });
+  h.emit(third, "run_started");
+  expect(h.result.current.autoRunState).toEqual(third);
+});

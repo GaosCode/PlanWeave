@@ -37,6 +37,42 @@ export function isAutoRunSettledPhase(phase: DesktopAutoRunPhase): boolean {
   return phase !== "running" && phase !== "pausing";
 }
 
+function autoRunRevision(state: DesktopAutoRunState) {
+  return JSON.stringify([
+    state.startedAt,
+    state.updatedAt,
+    state.phase,
+    state.stepCount,
+    state.currentRef,
+    state.latestRecordId,
+    state.latestRecordPath
+  ]);
+}
+
+export function autoRunVersionKey(autoRunState: DesktopAutoRunState | null) {
+  return (
+    autoRunState &&
+    JSON.stringify([
+      autoRunState.projectRoot,
+      autoRunState.canvasId,
+      autoRunState.runId,
+      autoRunState.runSessionId,
+      autoRunState.statePath,
+      autoRunState.eventLogPath,
+      autoRunState.scope,
+      autoRunRevision(autoRunState)
+    ])
+  );
+}
+
+export function sameAutoRunVersion(
+  current: DesktopAutoRunState | null,
+  next: DesktopAutoRunState | null
+) {
+  if (!current || !next) return current === next;
+  return sameAutoRunOwner(current, next) && autoRunRevision(current) === autoRunRevision(next);
+}
+
 export function acceptsAutoRunSnapshot(
   current: DesktopAutoRunState | null,
   next: DesktopAutoRunState | null
@@ -76,6 +112,16 @@ export function acceptsRunEvent(
     eventType !== "run_started" &&
     !(terminal && current.phase === next.phase && current.updatedAt === next.updatedAt)
   );
+}
+
+export function retiredAutoRunOwners(
+  retired: readonly DesktopAutoRunState[],
+  previous: DesktopAutoRunState | null,
+  next: DesktopAutoRunState | null
+) {
+  if (!previous || !next || previous.startedAt !== next.startedAt) return [];
+  if (previous.runId === next.runId || matchingRunEvent(retired, previous)) return retired;
+  return [...retired, previous];
 }
 
 export function matchingRunEvent(

@@ -786,6 +786,8 @@ it.each([
   ["runtime", false],
   ["summary", "same-tick"],
   ["runtime", "same-tick"],
+  ["summary", "retired-running"],
+  ["runtime", "retired-running"],
   ["summary", true],
   ["runtime", true]
 ] as const)("rejects an older %s snapshot after a stop with successor %s", async (source, successor) => {
@@ -798,7 +800,7 @@ it.each([
         runId: "RUN-B",
         runSessionId: "session-b",
         statePath: "/next/state.json",
-        startedAt: successor === "same-tick" ? stopped.startedAt : "2026-05-23T00:00:02.000Z",
+        startedAt: successor === true ? "2026-05-23T00:00:02.000Z" : stopped.startedAt,
         updatedAt: "2026-05-23T00:00:02.000Z"
       })
     : stopped;

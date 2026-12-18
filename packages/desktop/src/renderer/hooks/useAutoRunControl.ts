@@ -1,9 +1,4 @@
-import {
-  isNonTerminalAutoRunPhase,
-  isResourceTerminalAutoRunPhase,
-  projectInstanceIdentity,
-  sameAutoRunScope
-} from "@planweave-ai/runtime/browser";
+import { projectInstanceIdentity, sameAutoRunScope } from "@planweave-ai/runtime/browser";
 import {
   useCallback,
   useEffect,
@@ -20,14 +15,7 @@ import type {
   DesktopAutoRunScope,
   DesktopBlockDetail
 } from "@planweave-ai/runtime";
-import {
-  acceptsRunEvent,
-  autoRunEventMatchesProjectCanvas,
-  isActiveAutoRunState,
-  matchingRunEvent,
-  recordStartCandidate,
-  shouldRefreshGraphForAutoRunEvent
-} from "../autoRunEvents";
+import { isActiveAutoRunState, autoRunVersionKey } from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import {
@@ -71,7 +59,6 @@ export type EndpointScopeRunPhase =
 
 type UseAutoRunControlArgs = AutoRunPublicationArgs & {
   captureErrorClear: CaptureDesktopErrorClear;
-  selectedCanvasId: string | null;
   selectedBlock: DesktopBlockDetail | null;
   selectedTaskPanelId: string | null;
   openRunWorkspace: (locator: {
@@ -245,21 +232,7 @@ export function useAutoRunControl({
     ])
   );
 
-  const runKey =
-    autoRunState &&
-    JSON.stringify([
-      autoRunState.projectRoot,
-      autoRunState.canvasId,
-      autoRunState.runId,
-      autoRunState.runSessionId,
-      autoRunState.statePath,
-      autoRunState.eventLogPath,
-      autoRunState.scope,
-      autoRunState.phase,
-      autoRunState.stepCount,
-      autoRunState.currentRef,
-      autoRunState.updatedAt
-    ]);
+  const runKey = autoRunVersionKey(autoRunState);
   const historyOwner = useMemo(() => ({ captureSelection, runKey }), [captureSelection, runKey]);
   const [history, setAutoRunRetrospective] = useState<{
     owner: typeof historyOwner;
@@ -274,7 +247,6 @@ export function useAutoRunControl({
 
   type PendingScope = AutoRunStartObservation & {
     local: boolean;
-    cancelled: boolean;
     unblockingRetry?: string;
     retryId?: string;
     endpoint?: boolean;
@@ -298,8 +270,15 @@ export function useAutoRunControl({
       if (!selection.isCurrent()) cancelRetryOnLeave();
     };
   }, [captureSelection]);
-  const { applyAutoRunState, controlExistingAutoRun, localStart, ownsStartView, published } =
+  const retirePending = useCallback((start: AutoRunStartObservation) => {
+    if (pendingScope.current !== start) return;
+    pendingScope.current = null;
+    setEndpointScopeRunPhase(null);
+  }, []);
+  const { finishLocalStart, controlExistingAutoRun, localStart, ownsStartView, published } =
     useAutoRunPublication({
+      selectedCanvasId,
+      retirePending,
       autoRunState,
       captureSelection,
       onAutoRunDerivedStateRefresh,
@@ -428,64 +407,6 @@ export function useAutoRunControl({
     };
   });
   useEffect(() => loadHistory(historyOwner), [historyOwner]);
-
-  useEffect(() => {
-    if (!bridge || !selectedProject) {
-      return;
-    }
-    const request = captureSelection();
-    return bridge.onAutoRunChanged((event) => {
-      if (!request.isCurrent()) return;
-      if (
-        !autoRunEventMatchesProjectCanvas(
-          event,
-          selectedProject.rootPath,
-          selectedCanvasId,
-          selectedProject.workspaceRoot
-        )
-      ) {
-        return;
-      }
-      if (
-        event.runId !== event.state.runId ||
-        event.phase !== event.state.phase ||
-        !request.matchesRun(event.state)
-      )
-        return;
-      const pending = localStart.current;
-      if (pending?.isCurrent()) {
-        pending.candidates ??= [];
-        recordStartCandidate(pending.candidates, event);
-      }
-      if (!acceptsRunEvent(published.current, event.state, event.eventType)) return;
-      if (pending?.isCurrent()) {
-        const previous = pending.receivedRunEvent;
-        if (
-          previous &&
-          previous.runId !== event.runId &&
-          isResourceTerminalAutoRunPhase(previous.phase) &&
-          isNonTerminalAutoRunPhase(event.phase)
-        ) {
-          localStart.current = null;
-          if (pendingScope.current === pending) {
-            pendingScope.current = null;
-            setEndpointScopeRunPhase(null);
-          }
-        }
-        pending.receivedRunEvent = event.state;
-      }
-      void applyAutoRunState(event.state, {
-        refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
-      });
-    });
-  }, [
-    applyAutoRunState,
-    captureSelection,
-    localStart,
-    published,
-    selectedCanvasId,
-    selectedProject
-  ]);
 
   const selectedAutoRunScope = useCallback((): DesktopAutoRunScope | null => {
     if (autoRunScopeMode === "project") {
@@ -672,39 +593,7 @@ export function useAutoRunControl({
           { tmuxEnabled: tmuxMonitoringEnabled },
           ...(retry ? [retry] : [])
         );
-        const candidate = matchingRunEvent(observation.candidates, started);
-        const latest = observation.receivedRunEvent;
-        const canPublish =
-          ownsStartView(observation) &&
-          (!latest ||
-            latest.runId === started.runId ||
-            (!candidate && latest.startedAt <= started.startedAt));
-        if (pending?.cancelled) {
-          if (
-            !started.runId ||
-            !started.statePath ||
-            !started.eventLogPath ||
-            !request.matchesRun(started) ||
-            !sameAutoRunScope(scope, started.scope)
-          )
-            throw new Error("auto_run_scope_mismatch");
-          if (candidate && isResourceTerminalAutoRunPhase(candidate.phase)) {
-            if (canPublish && candidate !== latest)
-              await applyAutoRunState(candidate, { refreshDerivedState: true });
-            return null;
-          }
-          await controlExistingAutoRun("stop", started, pending);
-          return null;
-        }
-        if (!request.isCurrent()) return null;
-        if (candidate) {
-          if (canPublish && candidate !== latest)
-            await applyAutoRunState(candidate, { refreshDerivedState: true });
-          return candidate;
-        }
-        if (!canPublish) return started;
-        await applyAutoRunState(started);
-        return started;
+        return await finishLocalStart(observation, started, scope);
       } catch (caught) {
         if (
           retry &&
@@ -721,9 +610,8 @@ export function useAutoRunControl({
       }
     },
     [
-      applyAutoRunState,
+      finishLocalStart,
       captureSelection,
-      controlExistingAutoRun,
       localStart,
       published,
       ownsStartView,
