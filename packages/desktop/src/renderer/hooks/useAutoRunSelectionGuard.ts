@@ -55,7 +55,10 @@ export function useAutoRunSelectionGuard(
         lifecycle.current.generation === generation;
       const operation =
         beginRuntimeMutation && selectionCurrent() ? ++lifecycle.current.operation : null;
+      const observedOperation = lifecycle.current.operation;
       return {
+        isLatestOperation: () =>
+          selectionCurrent() && observedOperation === lifecycle.current.operation,
         isCurrent: () =>
           selectionCurrent() && (operation === null || lifecycle.current.operation === operation),
         matchesRun: (run: DesktopAutoRunState) =>

@@ -229,7 +229,11 @@ describe("auto run control hook events", () => {
       updatedAt: "2026-05-23T00:00:03.000Z"
     });
     const { bridge, emitAutoRunEvent } = createAutoRunChangedBridge({
-      getAutoRunState: vi.fn()
+      getAutoRunState: vi.fn(),
+      getLatestAutoRunSummaryWithDiagnostics: vi.fn().mockResolvedValue({
+        state: externalRunState,
+        diagnostics: []
+      })
     });
     stubAutoRunControlBridge(bridge);
     const { useAutoRunControl } = await loadAutoRunControl();
@@ -259,6 +263,7 @@ describe("auto run control hook events", () => {
       emitAutoRunEvent(autoRunEvent(externalRunState, { eventType: "run_started" }));
     });
 
+    expect(bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledOnce();
     expect(bridge.getAutoRunState).not.toHaveBeenCalled();
     expect(result.current.autoRunState).toEqual(externalRunState);
   });

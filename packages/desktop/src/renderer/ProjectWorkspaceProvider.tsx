@@ -280,6 +280,7 @@ export function ProjectWorkspaceProvider({
 
   const {
     autoRunDiagnostics,
+    autoRunCoordinator,
     autoRunState,
     captureTaskPanelSelection,
     clearTaskPanelSelection,
@@ -447,6 +448,7 @@ export function ProjectWorkspaceProvider({
   });
 
   const autoRunController = useAutoRunController({
+    autoRunCoordinator,
     autoRunState,
     captureErrorClear,
     onAutoRunDerivedStateRefresh: refreshGraph,

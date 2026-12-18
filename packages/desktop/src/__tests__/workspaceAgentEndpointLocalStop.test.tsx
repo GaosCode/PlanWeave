@@ -1,18 +1,15 @@
+import { localStopEndpoint, target, sibling, task } from "./helpers/localStopEndpoint";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type {
   DesktopAutoRunScope,
   DesktopAutoRunState,
-  DesktopBridgeApi,
-  DesktopGraphViewModel
+  DesktopBridgeApi
 } from "@planweave-ai/runtime";
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useState } from "react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { builtinEnvironments } from "vitest/runtime";
-import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
 import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
-import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
-import type { PlanWeaveWorkspaceExecutionApi } from "../shared/workspaceExecution";
 import {
   autoRunEvent,
   autoRunState,
@@ -21,7 +18,6 @@ import {
   project
 } from "./helpers/autoRunControlHarness";
 import { deferred } from "./helpers/desktopProjectFixtures";
-import { graph } from "./helpers/graphFixtures";
 
 const bridge = vi.hoisted(() => ({
   cancelPendingAutoRunRetry: vi.fn(async () => undefined),
@@ -35,6 +31,8 @@ const bridge = vi.hoisted(() => ({
       runVersion: "test"
     })
   ),
+  getLatestAutoRunSummaryWithDiagnostics:
+    vi.fn<DesktopBridgeApi["getLatestAutoRunSummaryWithDiagnostics"]>(),
   getLatestAutoRunRetrospective: vi.fn(async () => null),
   getAutoRunRetrospective: vi.fn(async () => null),
   onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined),
@@ -59,9 +57,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const target = { kind: "block", blockRef: "T-001#B-001" } as const;
-const sibling = { kind: "block", blockRef: "T-001#B-002" } as const;
-const task = { kind: "task", taskId: "T-001" } as const;
 const context = { canvasId: "canvas-main", selectedProject: project };
 const identity = projectInstanceIdentity(project);
 const canvas = {
@@ -81,14 +76,6 @@ function cancelledStart(state: DesktopAutoRunState) {
     }
   };
 }
-const agent = {
-  executorName: "qa-local",
-  displayName: "QA",
-  locationName: "",
-  capabilities: ["acp.qa-local"]
-};
-const local = { kind: "local", executorName: agent.executorName } as const;
-
 async function prepare(
   stage: "unblock" | "start",
   peer: "online" | "offline" | "local" = "offline",
@@ -101,46 +88,8 @@ async function prepare(
     stage === "unblock"
       ? autoRunState({ phase: "blocked", runId: "previous", scope, currentRef: target.blockRef })
       : null;
-  const graphView: DesktopGraphViewModel = {
-    ...graph,
-    tasks: [
-      {
-        ...graph.tasks[0],
-        taskId: task.taskId,
-        executor: agent.executorName,
-        executorLabel: agent.executorName,
-        blocks: [target, sibling].map(({ blockRef }, i) => ({
-          ref: blockRef,
-          blockId: blockRef.split("#")[1],
-          title: blockRef,
-          type: "implementation",
-          status: i ? "completed" : initial ? "blocked" : "ready",
-          executor: null,
-          requiredCapabilities: agent.capabilities,
-          promptMissing: false,
-          exceptionReason: null,
-          dispatchable: true,
-          remoteExecution: null
-        }))
-      }
-    ]
-  };
-  const api = {
-    recoverWorkspaceExecutionCancellations: vi
-      .fn<PlanWeaveWorkspaceExecutionApi["recoverWorkspaceExecutionCancellations"]>()
-      .mockResolvedValue({
-        version: "planweave.workspace-cancellation-recovery/v1",
-        starts: [],
-        sessions: []
-      }),
-    startWorkspaceExecution: vi.fn(),
-    followWorkspaceExecution: vi.fn(),
-    cancelWorkspaceExecution: vi.fn(),
-    cancelWorkspaceExecutionStart: vi.fn(),
-    respondWorkspaceExecution: vi.fn(),
-    remoteAcpConversation: vi.fn()
-  };
   const setError = vi.fn();
+  const { api, useEndpoint } = localStopEndpoint(initial, peer, setError);
   const publish = vi.fn();
   bridge.preflightAutoRunRetry.mockImplementation(async () => {
     if (stage === "unblock") await gate.promise;
@@ -155,54 +104,7 @@ async function prepare(
   const hook = renderHook(
     ({ canvasId, selectedProject }) => {
       const [state, setState] = useState<DesktopAutoRunState | null>(initial);
-      const canvasLocator = {
-        kind: "local",
-        projectId: selectedProject.projectId,
-        canvasId
-      } as const;
-      const key = (block: typeof target | typeof sibling) =>
-        agentEndpointPreferenceKey({
-          projectRoot: selectedProject.rootPath,
-          canvasId,
-          scope: block
-        });
-      const start = useWorkspaceAgentEndpointRun({
-        activeProjectId: null,
-        canvasLocator,
-        agentEndpoints: [
-          {
-            ...agent,
-            id: "local:qa-local",
-            source: "local",
-            localExecutorName: agent.executorName,
-            available: true,
-            unavailableReason: null
-          },
-          {
-            ...agent,
-            id: "remote:peer",
-            source: "remote",
-            remoteEndpointId: "peer",
-            agentId: agent.executorName,
-            available: peer !== "offline",
-            unavailableReason: peer === "offline" ? "host_offline" : null
-          }
-        ],
-        collaborationController: null,
-        graph: graphView,
-        preferences: {
-          [key(target)]: local,
-          [key(sibling)]: peer === "local" ? local : { kind: "remote", remoteEndpointId: "peer" }
-        },
-        selectedProject,
-        selectedCanvasId: canvasId,
-        operatorProfileId: "qa",
-        humanPrincipalId: "qa-human",
-        runtimeAvailability: { kind: "not_applicable" },
-        setError,
-        api: null,
-        workspaceExecutionApi: api
-      });
+      const { start, canvasLocator } = useEndpoint(selectedProject, canvasId);
       return useAutoRunControl(
         defaultAutoRunControlArgs({
           selectedProject,
@@ -1154,4 +1056,43 @@ it("ignores a retired same-tick start after pause and accepts a third owner", as
   });
   h.emit(third, "run_started");
   expect(h.result.current.autoRunState).toEqual(third);
+});
+
+it.each([
+  ["summary", false],
+  ["summary", true],
+  ["event", false],
+  ["event", true]
+] as const)("stops the %s successor before the eventless start settles (reject %s)", async (source, reject) => {
+  const h = await prepare("start", "local");
+  act(() => h.result.current.setAutoRunState(h.stopped));
+  const next = successorRun(true);
+  if (source === "event") h.emit(next, "run_started");
+  else act(() => h.result.current.setAutoRunState(next));
+  bridge.getAutoRunState.mockResolvedValue(next);
+  const stopped = { ...next, phase: "stopped" as const };
+  bridge.stopAutoRun.mockResolvedValue(stopped);
+  await h.stop();
+  await h.stop();
+  await h.release(reject ? "obsolete" : undefined);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(h.result.current.autoRunState).toEqual(stopped);
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it("does not compensate a cancelled start after an authoritative handoff", async () => {
+  const h = await prepare("start", "local");
+  h.emit(h.running, "run_started");
+  await h.stop();
+  const next = successorRun();
+  act(() => h.result.current.setAutoRunState(next));
+  bridge.getAutoRunState.mockResolvedValue(next);
+  const stopped = { ...next, phase: "stopped" as const };
+  bridge.stopAutoRun.mockResolvedValue(stopped);
+  await h.stop();
+  await h.release();
+  expect(bridge.getAutoRunState).toHaveBeenCalledExactlyOnceWith(next.runId);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(h.result.current.autoRunState).toEqual(stopped);
+  expect(h.setError).not.toHaveBeenCalled();
 });

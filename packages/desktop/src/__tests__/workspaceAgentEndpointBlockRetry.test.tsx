@@ -23,10 +23,12 @@ import {
   type DesktopAutoRunState
 } from "@planweave-ai/runtime";
 import { useState } from "react";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { createTestWorkspace, writeReport } from "../../../runtime/src/__tests__/promptTestHelpers";
 import {
   getAutoRunState,
+  getLatestAutoRunSummary,
   pauseAutoRun,
   shutdownDesktopAutoRuns,
   initializeAutoRunUnderCanvasLock,
@@ -751,5 +753,95 @@ it.each([
     h.unmount();
     await shutdownDesktopAutoRuns();
     vi.unstubAllEnvs();
+  }
+});
+
+it("stops only the persisted successor after eventless Runtime summaries overtake a pending start", async () => {
+  vi.stubEnv("PLANWEAVE_HOME", undefined);
+  vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
+  const { root } = await createTestWorkspace(undefined, { trustPackageExecutors: false });
+  const selectedProject = await getProjectOverview(root);
+  const workspace = await resolveTaskCanvasWorkspace(root, canvasId);
+  const start = () =>
+    withCurrentRunSessionStorage(workspace, () =>
+      initializeAutoRunUnderCanvasLock(workspace, root, canvasId, target, 1, { tmuxEnabled: false })
+    );
+  const read = async (state: DesktopAutoRunState) =>
+    JSON.parse(await readFile(state.statePath, "utf8"));
+  const held = deferred<DesktopAutoRunState>();
+  const release = deferred<void>();
+  const subscribe = bridge.onAutoRunChanged.getMockImplementation();
+  if (!subscribe) throw new Error("missing subscription");
+  bridge.onAutoRunChanged.mockImplementation(() => () => undefined);
+  bridge.getAutoRunState.mockImplementation(getAutoRunState);
+  bridge.stopAutoRun.mockImplementation((id, path) => stopAutoRun(id, path));
+  bridge.startAutoRun.mockImplementationOnce(async () => {
+    const run = await start();
+    held.resolve(run);
+    await release.promise;
+    return run;
+  });
+  const setError = vi.fn();
+  const h = renderHook(() => {
+    const [state, setState] = useState<DesktopAutoRunState | null>(null);
+    return useAutoRunControl(
+      defaultAutoRunControlArgs({
+        selectedProject,
+        selectedCanvasId: canvasId,
+        autoRunState: state,
+        setAutoRunState: setState,
+        setError,
+        startAutoRunScope: async (scope, startLocal) => {
+          await startLocal(scope);
+        }
+      })
+    );
+  });
+  const refresh = () =>
+    act(async () => {
+      h.result.current.setAutoRunState(await getLatestAutoRunSummary(root, canvasId));
+    });
+  let pending!: Promise<void>;
+  try {
+    await act(async () => {
+      pending = h.result.current.startAutoRunWithScope(target);
+      await Promise.race([
+        held.promise,
+        pending.then(() => {
+          throw new Error("start did not reach the gate");
+        })
+      ]);
+    });
+    const first = await held.promise;
+    await stopAutoRun(first.runId, first.statePath);
+    await refresh();
+    expect(h.result.current.autoRunState).toMatchObject({ runId: first.runId, phase: "stopped" });
+    const next = await start();
+    await refresh();
+    expect(h.result.current.autoRunState).toMatchObject({ runId: next.runId, phase: "running" });
+    await act(() => h.result.current.stopAutoRunClick());
+    await act(async () => {
+      release.resolve();
+      await pending;
+    });
+    expect(bridge.getAutoRunState).toHaveBeenCalledExactlyOnceWith(next.runId);
+    expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+      next.runId,
+      next.statePath,
+      projectInstanceIdentity(selectedProject)
+    );
+    for (const run of [first, next])
+      expect(await read(run)).toMatchObject({
+        runId: run.runId,
+        runSessionId: run.runSessionId,
+        phase: "stopped"
+      });
+    expect(h.result.current.autoRunState).toMatchObject({ runId: next.runId, phase: "stopped" });
+    expect(setError).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    h.unmount();
+    bridge.onAutoRunChanged.mockImplementation(subscribe);
+    await shutdownDesktopAutoRuns();
   }
 });

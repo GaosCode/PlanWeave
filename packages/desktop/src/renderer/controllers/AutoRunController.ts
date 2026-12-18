@@ -40,6 +40,7 @@ export function createFileSyncController(props: FileSyncController): FileSyncCon
 }
 
 export function useAutoRunController({
+  autoRunCoordinator,
   autoRunState,
   captureErrorClear,
   openRunWorkspace,
@@ -61,6 +62,7 @@ export function useAutoRunController({
   canvasLocator,
   resetWorkspaceRuntime
 }: {
+  autoRunCoordinator?: import("../run/autoRunCoordinator").AutoRunCoordinator;
   autoRunState: DesktopAutoRunState | null;
   captureErrorClear: CaptureDesktopErrorClear;
   openRunWorkspace: (locator: {
@@ -109,6 +111,7 @@ export function useAutoRunController({
     stopAutoRunClick,
     stopAutoRunControlDrag
   } = useAutoRunControl({
+    autoRunCoordinator,
     autoRunState,
     captureErrorClear,
     onAutoRunDerivedStateRefresh,

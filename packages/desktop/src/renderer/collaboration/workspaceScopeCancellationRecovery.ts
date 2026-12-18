@@ -46,7 +46,7 @@ export type ActiveEndpointScopeRun = {
 };
 
 export type WorkspaceAgentEndpointScopeLifecycle = {
-  onStarted: () => void;
+  onStarted: () => boolean;
   onCompleted: () => void;
   onFailed: (message: string) => void;
   onCancelled?: () => void;

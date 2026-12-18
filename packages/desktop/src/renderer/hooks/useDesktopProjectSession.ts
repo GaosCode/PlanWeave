@@ -1,8 +1,16 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import { acceptsAutoRunSnapshot, retiredAutoRunOwners, matchingRunEvent } from "../autoRunEvents";
+import { createAutoRunCoordinator } from "../run/autoRunCoordinator";
 import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SetStateAction
+} from "react";
 import type {
   DesktopAutoRunState,
   DesktopBlockDetail,
@@ -42,17 +50,6 @@ type UseDesktopProjectSessionArgs = {
   setSelectedRunRecord: (record: DesktopRunRecord | null) => void;
 };
 
-type RunSummary = DesktopLatestAutoRunSummary & { retired: readonly DesktopAutoRunState[] };
-
-const emptySummary: RunSummary = { state: null, diagnostics: [], retired: [] };
-
-function advanceSummary(previous: RunSummary, next: DesktopLatestAutoRunSummary): RunSummary {
-  return {
-    ...next,
-    retired: retiredAutoRunOwners(previous.retired, previous.state, next.state)
-  };
-}
-
 export function useDesktopProjectSession({
   captureErrorClear,
   clearSelectedBlockRecords,
@@ -72,20 +69,32 @@ export function useDesktopProjectSession({
     isCurrent: () => boolean;
     clear: () => void;
   } | null>(null);
-  const summarySelection = JSON.stringify([
-    projectState.selectedProject && projectInstanceIdentity(projectState.selectedProject),
-    projectState.selectedCanvasId
-  ]);
-  const [summaryOwner, setSummaryOwner] = useState(summarySelection);
-  const [summaryState, setSummaryState] = useState(emptySummary);
-  const publishSummary = useCallback((next: DesktopLatestAutoRunSummary) => {
-    setSummaryState((previous) =>
-      acceptsAutoRunSnapshot(previous.state, next.state) &&
-      (!next.state || !matchingRunEvent(previous.retired, next.state))
-        ? advanceSummary(previous, next)
-        : previous
-    );
-  }, []);
+  const { beginProjectRequest, selectedCanvasId } = projectState;
+  const projectRoot = projectState.selectedProject?.rootPath;
+  const instance =
+    projectState.selectedProject &&
+    JSON.stringify(projectInstanceIdentity(projectState.selectedProject));
+  const autoRunCoordinator = useMemo(
+    () =>
+      createAutoRunCoordinator(() =>
+        Boolean(
+          instance &&
+            projectRoot &&
+            beginProjectRequest({ projectRoot, canvasId: selectedCanvasId }, "autoRun").isCurrent()
+        )
+      ),
+    [instance, projectRoot, selectedCanvasId, beginProjectRequest]
+  );
+  const summaryState = useSyncExternalStore(
+    autoRunCoordinator.subscribe,
+    autoRunCoordinator.snapshot
+  );
+  const publishSummary = useCallback(
+    (summary: DesktopLatestAutoRunSummary) => {
+      autoRunCoordinator.publish({ kind: "summary", summary });
+    },
+    [autoRunCoordinator]
+  );
   const initialSelectionEffectSkipped = useRef(false);
   const summaryError = useRef(setError);
   useEffect(() => {
@@ -127,25 +136,13 @@ export function useDesktopProjectSession({
 
   const setAutoRunStateFromControl = useCallback(
     (nextState: SetStateAction<DesktopAutoRunState | null>) => {
-      const projectRoot = projectState.selectedProject?.rootPath;
-      if (!projectRoot) return;
-      const request = projectState.beginProjectRequest(
-        { projectRoot, canvasId: projectState.selectedCanvasId },
-        "autoRun"
-      );
-      if (!request.isCurrent()) return;
-      setSummaryState((previous) =>
-        advanceSummary(previous, {
-          state: typeof nextState === "function" ? nextState(previous.state) : nextState,
-          diagnostics: []
-        })
+      const state =
+        typeof nextState === "function" ? nextState(autoRunCoordinator.current) : nextState;
+      autoRunCoordinator.publish(
+        state ? { kind: "verified", summary: { state, diagnostics: [] } } : { kind: "reset" }
       );
     },
-    [
-      projectState.beginProjectRequest,
-      projectState.selectedCanvasId,
-      projectState.selectedProject?.rootPath
-    ]
+    [autoRunCoordinator]
   );
 
   const refreshLatestAutoRunSummary = useCallback(
@@ -156,7 +153,7 @@ export function useDesktopProjectSession({
       reportError: (message: string) => void = summaryError.current
     ) => {
       if (!bridge || !projectRoot || canvasId === null) {
-        setSummaryState(emptySummary);
+        publishSummary({ state: null, diagnostics: [] });
         return null;
       }
       const request = projectState.beginProjectRequest({ projectRoot, canvasId }, "autoRun");
@@ -535,10 +532,8 @@ export function useDesktopProjectSession({
   ]);
 
   useEffect(() => {
-    setSummaryOwner(summarySelection);
-    setSummaryState(emptySummary);
     void refreshLatestAutoRunSummary();
-  }, [refreshLatestAutoRunSummary, summarySelection]);
+  }, [refreshLatestAutoRunSummary]);
 
   useEffect(() => {
     if (!projectState.runtimeRefreshSnapshot || !projectState.isRuntimeAutoRunCurrent()) {
@@ -552,8 +547,9 @@ export function useDesktopProjectSession({
 
   return {
     ...projectState,
-    autoRunDiagnostics: summaryOwner === summarySelection ? summaryState.diagnostics : [],
-    autoRunState: summaryOwner === summarySelection ? summaryState.state : null,
+    autoRunCoordinator,
+    autoRunDiagnostics: summaryState.diagnostics,
+    autoRunState: summaryState.state,
     captureTaskPanelSelection,
     clearSelectionForCanvasChange,
     clearTaskPanelSelection,

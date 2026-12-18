@@ -174,6 +174,7 @@ function positionFromPointer(
 const actionOwner = Symbol("autoRunActionOwner");
 
 export function useAutoRunControl({
+  autoRunCoordinator,
   autoRunState,
   captureErrorClear,
   onAutoRunDerivedStateRefresh,
@@ -277,23 +278,32 @@ export function useAutoRunControl({
       if (!selection.isCurrent()) cancelRetryOnLeave();
     };
   }, [captureSelection]);
+  const currentScopePhase = useRef(endpointScopeRunPhase);
   const retirePending = useCallback((start: AutoRunStartObservation) => {
     if (pendingScope.current !== start) return;
     pendingScope.current = null;
+    currentScopePhase.current = null;
     setEndpointScopeRunPhase(null);
   }, []);
-  const { finishLocalStart, controlExistingAutoRun, localStart, ownsStartView, published } =
-    useAutoRunPublication({
-      selectedCanvasId,
-      retirePending,
-      autoRunState,
-      captureSelection,
-      onAutoRunDerivedStateRefresh,
-      selectedProject,
-      setAutoRunState,
-      setError
-    });
-  const currentScopePhase = useRef(endpointScopeRunPhase);
+  const {
+    clearRun,
+    beginStart,
+    finishLocalStart,
+    controlExistingAutoRun,
+    localStart,
+    ownsStartView,
+    published
+  } = useAutoRunPublication({
+    autoRunCoordinator,
+    selectedCanvasId,
+    retirePending,
+    autoRunState,
+    captureSelection,
+    onAutoRunDerivedStateRefresh,
+    selectedProject,
+    setAutoRunState,
+    setError
+  });
   useLayoutEffect(() => {
     currentScopePhase.current = endpointScopeRunPhase;
   }, [endpointScopeRunPhase]);
@@ -366,8 +376,12 @@ export function useAutoRunControl({
     }
     let cancelled = false;
     const selection = owner.captureSelection();
+    const unchanged = published.captureVersion(autoRunState);
     const current = () =>
-      !cancelled && selection.isCurrent() && currentSource.current.historyOwner === owner;
+      !cancelled &&
+      selection.isCurrent() &&
+      unchanged() &&
+      currentSource.current.historyOwner === owner;
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
     const publishErrorIfCurrent = captureErrorClear("background");
     const shouldUseLatestEffectiveRun =
@@ -396,10 +410,10 @@ export function useAutoRunControl({
         );
       })
       .catch((caught) => {
-        if (current()) {
+        if (current() && selection.isLatestOperation() && !localStart.current?.isCurrent()) {
           if (autoRunRunId && missingAutoRunStateError(caught, autoRunRunId)) {
             setAutoRunRetrospective(null);
-            setAutoRunState(null);
+            clearRun();
             return;
           }
           setAutoRunRetrospective(null);
@@ -597,8 +611,7 @@ export function useAutoRunControl({
           if (!current()) return null;
         }
         if (!request.isCurrent() || pending?.cancelled) return null;
-        observation.beforeStart = published.current;
-        localStart.current = observation;
+        beginStart(observation);
         const started = await bridge.startAutoRun(
           desktopCanvasReference(selectedProject, selectedCanvasId),
           scope,
@@ -626,7 +639,7 @@ export function useAutoRunControl({
       finishLocalStart,
       captureSelection,
       localStart,
-      published,
+      beginStart,
       ownsStartView,
       autoRunState,
       selectedCanvasId,
@@ -659,8 +672,8 @@ export function useAutoRunControl({
           setError("agent_endpoint_scope_run_already_active");
         return;
       }
-      if (autoRunState && selection.matchesRun(autoRunState) && isActiveAutoRunState(autoRunState))
-        return;
+      const selectedRun = autoRunState && selection.matchesRun(autoRunState) ? autoRunState : null;
+      if (isActiveAutoRunState(selectedRun)) return;
       if (!runtimeStartAllowed) {
         setError(runtimeUnavailableCode ?? "collaboration_runtime_unavailable");
         return;
@@ -668,11 +681,10 @@ export function useAutoRunControl({
       const ref =
         retry && scope.kind === "block"
           ? scope.blockRef
-          : autoRunState?.phase === "blocked" &&
-              autoRunState.currentRef &&
-              selection.matchesRun(autoRunState) &&
-              canRetryBlockedRef(scope, autoRunState.currentRef)
-            ? autoRunState.currentRef
+          : selectedRun?.phase === "blocked" &&
+              selectedRun.currentRef &&
+              canRetryBlockedRef(scope, selectedRun.currentRef)
+            ? selectedRun.currentRef
             : null;
       cancelRetry(pending);
       if (startAutoRunScope || ref) {
@@ -682,18 +694,22 @@ export function useAutoRunControl({
           cancelled: false,
           endpoint: Boolean(startAutoRunScope)
         };
+        const ownsSource = ref ? retryCurrent : published.captureVersion(selectedRun);
+        const canStart = () => request.isCurrent() && !request.cancelled && ownsSource();
         pendingScope.current = request;
         if (startAutoRunScope) setEndpointScopeRunPhase("preparing");
         let lifecycleReported = false;
         let authorization: AutoRunRetry | undefined;
-        const startLocal: LocalAutoRunScopeStarter = (localScope, options) =>
-          startLocalAutoRunWithScope(
+        const startLocal: LocalAutoRunScopeStarter = (localScope, options) => {
+          if (!lifecycleReported && !canStart()) return Promise.resolve(null);
+          return startLocalAutoRunWithScope(
             localScope,
             options,
             lifecycleReported ? undefined : request,
             lifecycleReported ? undefined : authorization,
             retry
           );
+        };
         try {
           if (ref) {
             try {
@@ -727,10 +743,10 @@ export function useAutoRunControl({
                   }
                 : undefined,
             onStarted: () => {
-              if (!request.isCurrent()) return;
+              if (!canStart() || clearRun() !== "published") return false;
               lifecycleReported = true;
-              setAutoRunState(null);
               setEndpointScopeRunPhase("preparing");
+              return true;
             },
             onCompleted: () => {
               if (!request.isCurrent()) return;
@@ -780,10 +796,11 @@ export function useAutoRunControl({
       startLocalAutoRunWithScope,
       canRetryBlockedRef,
       captureRetry,
+      published,
       retryCurrent,
       cancelRetry,
       releaseRemoteRetry,
-      setAutoRunState
+      clearRun
     ]
   );
 
@@ -1013,7 +1030,9 @@ export function useAutoRunControl({
       return;
     }
     const request = captureSelection(true);
-    if (!request.isCurrent()) return;
+    let ownsVersion = published.captureVersion(autoRunState, true);
+    const current = () => request.isCurrent() && ownsVersion();
+    if (!current()) return;
     try {
       cancelRetry(pendingScope.current);
       setMiniRunPanelOpen(true);
@@ -1025,17 +1044,18 @@ export function useAutoRunControl({
           reason: "Desktop reset requested."
         });
       }
-      if (!request.isCurrent()) return;
-      setAutoRunState(null);
+      if (!current() || clearRun() !== "published") return;
+      ownsVersion = published.captureVersion(null);
       setEndpointScopeRunPhase(null);
       setAutoRunRetrospective(null);
       if (!workspaceReset) {
         await onAutoRunDerivedStateRefresh?.();
       }
     } catch (caught) {
-      if (request.isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
+      if (current()) setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, [
+    published,
     cancelRetry,
     captureSelection,
     autoRunState,
@@ -1047,7 +1067,7 @@ export function useAutoRunControl({
     runtimeOperationsAllowed,
     runtimeUnavailableCode,
     resetWorkspaceRuntime,
-    setAutoRunState,
+    clearRun,
     setError,
     t
   ]);

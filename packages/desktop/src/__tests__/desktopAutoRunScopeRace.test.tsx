@@ -10,7 +10,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { workspaceIdSchema } from "@planweave-ai/collaboration-protocol/core/primitives";
 import { createDesktopBridgeMock } from "./desktopBridgeMock";
 import { deferred, project, projectSnapshot } from "./helpers/desktopProjectFixtures";
-import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
+import {
+  autoRunEvent,
+  autoRunState,
+  defaultAutoRunControlArgs
+} from "./helpers/autoRunControlHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 import { createTranslator } from "../renderer/i18n";
 import type { AutoRunNextActionDescriptor } from "../renderer/run/autoRunNextActions";
@@ -829,4 +833,215 @@ it.each([
   }
   expect(h.result.current.autoRunState).toEqual(expected);
   expect(h.result.current.autoRunDiagnostics).toEqual([]);
+});
+
+it.each([
+  ["running", "accept"],
+  ["paused", "accept"],
+  ["running", "reject"],
+  ["running", "conflict"],
+  ["running", "superseded"]
+] as const)("verifies a %s event after a missing terminal in the project session (%s)", async (phase, mode) => {
+  const h = await sessionHarness();
+  const { useAutoRunControl } = await import("../renderer/hooks/useAutoRunControl");
+  const current = h.result.current.autoRunState;
+  if (!current) throw new Error("missing owner");
+  const candidate = autoRunState({
+    runId: "B",
+    runSessionId: "session-b",
+    phase,
+    statePath: "/B/state",
+    eventLogPath: "/B/events"
+  });
+  const lookup = deferred<DesktopLatestAutoRunSummary>();
+  vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockClear();
+  const changed = vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined);
+  h.bridge.onAutoRunChanged = changed;
+  vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockReturnValueOnce(lookup.promise);
+  h.bridge.getAutoRunState = vi.fn().mockResolvedValue(candidate);
+  h.bridge.stopAutoRun = vi.fn().mockResolvedValue({ ...candidate, phase: "stopped" });
+  h.bridge.getAutoRunRetrospective = vi.fn().mockResolvedValue(null);
+  const control = renderHook(
+    ({ state }) =>
+      useAutoRunControl(
+        defaultAutoRunControlArgs({
+          selectedProject: project,
+          autoRunState: state,
+          autoRunCoordinator: h.result.current.autoRunCoordinator,
+          setAutoRunState: h.result.current.setAutoRunState,
+          setError: h.setError
+        })
+      ),
+    { initialProps: { state: current } }
+  );
+  const listener = changed.mock.calls.at(-1)?.[0];
+  if (!listener) throw new Error("missing event subscription");
+  act(() =>
+    listener(
+      autoRunEvent(candidate, { eventType: phase === "running" ? "run_started" : "run_paused" })
+    )
+  );
+  expect(h.result.current.autoRunState).toEqual(current);
+  expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledOnce();
+  const third = {
+    ...candidate,
+    runId: "C",
+    runSessionId: "session-c",
+    statePath: "/C/state",
+    eventLogPath: "/C/events"
+  };
+  if (mode === "superseded") {
+    act(() => h.result.current.setAutoRunState(third));
+    control.rerender({ state: third });
+  }
+  await act(async () => {
+    if (mode === "reject") lookup.reject(new Error("authority unavailable"));
+    else
+      lookup.resolve({
+        state: mode === "conflict" ? { ...candidate, runSessionId: "wrong" } : candidate,
+        diagnostics: []
+      });
+  });
+  expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenLastCalledWith(
+    expect.objectContaining({ projectRoot: project.rootPath, canvasId: "canvas-main" })
+  );
+  expect(h.result.current.autoRunState).toEqual(
+    mode === "accept" ? candidate : mode === "superseded" ? third : current
+  );
+  if (mode === "accept") {
+    control.rerender({ state: candidate });
+    await act(() => control.result.current.stopAutoRunClick());
+    expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+      candidate.runId,
+      candidate.statePath,
+      projectInstanceIdentity(project)
+    );
+    expect(h.result.current.autoRunState?.phase).toBe("stopped");
+  } else expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+  if (mode === "reject") expect(h.setError).toHaveBeenCalledWith("authority unavailable");
+});
+
+it.each([
+  "resolve",
+  "reject",
+  "refresh-error",
+  "same-owner-stopped",
+  "resumed"
+] as const)("checks the session owner after a pending reset (%s)", async (mode) => {
+  const h = await sessionHarness();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const { useAutoRunControl } = await import("../renderer/hooks/useAutoRunControl");
+  const current = h.result.current.autoRunState;
+  if (!current) throw new Error("missing owner");
+  const paused = { ...current, phase: "paused" as const };
+  act(() => h.result.current.setAutoRunState(paused));
+  const receipt = deferred<ReturnType<typeof resetReceipt>>();
+  const refreshGate = deferred<void>();
+  const refresh = vi.fn(async () => {
+    if (mode === "refresh-error") await refreshGate.promise;
+  });
+  h.bridge.resetRuntimeState = vi.fn().mockReturnValueOnce(receipt.promise);
+  const control = renderHook(() =>
+    useAutoRunControl(
+      defaultAutoRunControlArgs({
+        autoRunCoordinator: h.result.current.autoRunCoordinator,
+        selectedProject: project,
+        autoRunState: h.result.current.autoRunState,
+        setAutoRunState: h.result.current.setAutoRunState,
+        setError: h.setError,
+        onAutoRunDerivedStateRefresh: refresh
+      })
+    )
+  );
+  expect(h.setError.mock.calls.every(([message]) => message === null)).toBe(true);
+  h.setError.mockClear();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = control.result.current.resetRuntimeStateClick();
+  });
+  expect(h.bridge.resetRuntimeState).toHaveBeenCalledOnce();
+  const reply = { ...resetReceipt(), stoppedAutoRunIds: [paused.runId] };
+  if (mode === "refresh-error") {
+    await act(async () => {
+      receipt.resolve(reply);
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+  }
+  const next =
+    mode === "same-owner-stopped"
+      ? { ...paused, phase: "stopped" as const }
+      : mode === "resumed"
+        ? current
+        : autoRunState({
+            runId: "B",
+            runSessionId: "session-b",
+            statePath: "/B/state",
+            eventLogPath: "/B/events"
+          });
+  act(() => h.result.current.setAutoRunState(next));
+  control.rerender();
+  expect(h.result.current.autoRunState).toEqual(next);
+  await act(async () => {
+    if (mode === "refresh-error") refreshGate.reject(new Error("obsolete refresh"));
+    else if (mode === "reject") receipt.reject(new Error("obsolete reset"));
+    else receipt.resolve(reply);
+    await pending;
+  });
+  expect(h.result.current.autoRunState).toEqual(mode === "same-owner-stopped" ? null : next);
+  expect(refresh).toHaveBeenCalledTimes(
+    mode === "refresh-error" || mode === "same-owner-stopped" ? 1 : 0
+  );
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each(["remote", "history"] as const)("keeps a new run through late %s cleanup", async (mode) => {
+  const h = await sessionHarness();
+  const { useAutoRunControl } = await import("../renderer/hooks/useAutoRunControl");
+  const current = h.result.current.autoRunState;
+  if (!current) throw new Error("missing owner");
+  const previous = { ...current, phase: "stopped" as const };
+  act(() => h.result.current.setAutoRunState(previous));
+  const history = deferred<never>();
+  const receipt = deferred<DesktopAutoRunState>();
+  const gate = deferred<void>();
+  h.bridge.getAutoRunRetrospective = vi.fn().mockReturnValue(history.promise);
+  h.bridge.startAutoRun = vi.fn().mockReturnValue(receipt.promise);
+  type Starter = NonNullable<Parameters<typeof useAutoRunControl>[0]["startAutoRunScope"]>;
+  const remote = vi.fn<Starter>(async (_scope, _local, lifecycle) => {
+    await gate.promise;
+    lifecycle?.onStarted();
+  });
+  const control = renderHook(() =>
+    useAutoRunControl(
+      defaultAutoRunControlArgs({
+        autoRunCoordinator: h.result.current.autoRunCoordinator,
+        selectedProject: project,
+        autoRunState: h.result.current.autoRunState,
+        setAutoRunState: h.result.current.setAutoRunState,
+        setError: h.setError,
+        startAutoRunScope: mode === "remote" ? remote : undefined
+      })
+    )
+  );
+  expect(h.bridge.getAutoRunRetrospective).toHaveBeenCalledOnce();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = control.result.current.startAutoRunWithScope({ kind: "project" });
+  });
+  const next = autoRunState({ runId: "B", runSessionId: "B" });
+  if (mode === "remote") {
+    expect(remote).toHaveBeenCalledOnce();
+    act(() => h.result.current.setAutoRunState(next));
+    control.rerender();
+    expect(h.result.current.autoRunState).toEqual(next);
+    gate.resolve();
+  } else {
+    expect(h.bridge.startAutoRun).toHaveBeenCalledOnce();
+    await act(async () => {
+      history.reject(new Error(`auto_run_state_missing: Auto Run '${previous.runId}'`));
+    });
+    receipt.resolve(next);
+  }
+  await act(async () => pending);
+  expect(h.result.current.autoRunState).toEqual(next);
 });

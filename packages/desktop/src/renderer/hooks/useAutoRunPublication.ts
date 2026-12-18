@@ -12,31 +12,27 @@ import {
   sameAutoRunOwner,
   sameAutoRunScope
 } from "@planweave-ai/runtime/browser";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   acceptsAutoRunSnapshot,
   hasTerminalEvent,
-  acceptsRunEvent,
   autoRunEventMatchesProjectCanvas,
-  matchingRunEvent,
-  retiredAutoRunOwners,
-  recordStartCandidate,
   shouldRefreshGraphForAutoRunEvent,
   sameAutoRunVersion
 } from "../autoRunEvents";
-import { bridge } from "../bridge";
+import { bridge, desktopCanvasReference } from "../bridge";
+import {
+  createAutoRunCoordinator,
+  type AutoRunCoordinator,
+  type AutoRunStartObservation
+} from "../run/autoRunCoordinator";
+export type { AutoRunStartObservation } from "../run/autoRunCoordinator";
 import type { useAutoRunSelectionGuard } from "./useAutoRunSelectionGuard";
 
 type CaptureSelection = ReturnType<typeof useAutoRunSelectionGuard>;
 
-export type AutoRunStartObservation = ReturnType<CaptureSelection> & {
-  cancelled: boolean;
-  beforeStart?: DesktopAutoRunState | null;
-  receivedRunEvent?: DesktopAutoRunState;
-  candidates?: DesktopAutoRunState[];
-};
-
 export type AutoRunPublicationArgs = {
+  autoRunCoordinator?: AutoRunCoordinator;
   selectedCanvasId: string | null;
   autoRunState: DesktopAutoRunState | null;
   onAutoRunDerivedStateRefresh?: () => Promise<void>;
@@ -45,24 +41,8 @@ export type AutoRunPublicationArgs = {
   setAutoRunState: (state: DesktopAutoRunState | null) => void;
 };
 
-function startHandoff(
-  start: AutoRunStartObservation,
-  next: DesktopAutoRunState,
-  source: "summary" | "start" | "progress"
-) {
-  const provisional = start.receivedRunEvent;
-  if (!provisional || provisional.runId === next.runId || !isNonTerminalAutoRunPhase(next.phase))
-    return null;
-  if (next.startedAt < provisional.startedAt) return false;
-  if (source === "summary") return true;
-  const owners = start.candidates?.filter((candidate) => candidate.runId === provisional.runId);
-  if (!owners?.length || owners.some((owner) => owner.startedAt > next.startedAt)) return false;
-  if (source === "start")
-    return owners.some((owner) => isResourceTerminalAutoRunPhase(owner.phase));
-  return owners.every((owner) => isResourceTerminalAutoRunPhase(owner.phase));
-}
-
 export function useAutoRunPublication({
+  autoRunCoordinator,
   autoRunState,
   captureSelection,
   selectedCanvasId,
@@ -75,111 +55,106 @@ export function useAutoRunPublication({
   captureSelection: CaptureSelection;
   retirePending: (start: AutoRunStartObservation) => void;
 }) {
-  const localStart = useRef<AutoRunStartObservation | null>(null);
-  const published = useRef(autoRunState);
-  const retired = useRef<readonly DesktopAutoRunState[]>([]);
-  const observe = useCallback((next: DesktopAutoRunState | null) => {
-    retired.current = retiredAutoRunOwners(retired.current, published.current, next);
-    published.current = next;
-  }, []);
-  useLayoutEffect(() => {
-    const selection = captureSelection();
-    return () => {
-      if (!selection.isCurrent()) observe(null);
-    };
-  }, [captureSelection, observe]);
-  const retireStart = useCallback(
-    (start: AutoRunStartObservation) => {
-      if (localStart.current !== start) return;
-      localStart.current = null;
-      retirePending(start);
-    },
-    [retirePending]
+  const published = useMemo(
+    () => autoRunCoordinator ?? createAutoRunCoordinator(() => captureSelection().isCurrent()),
+    [autoRunCoordinator, captureSelection]
   );
+  const { localStart, ownsStartView } = published;
   useLayoutEffect(() => {
-    observe(autoRunState && captureSelection().matchesRun(autoRunState) ? autoRunState : null);
-    const start = localStart.current;
-    if (
-      start?.isCurrent() &&
-      published.current &&
-      startHandoff(start, published.current, "summary")
-    )
-      retireStart(start);
-  }, [autoRunState, captureSelection, retireStart, observe]);
-  const ownsStartView = useCallback(
-    (start: AutoRunStartObservation) =>
-      start.isCurrent() &&
-      (start.beforeStart === undefined ||
-        (localStart.current === start &&
-          (sameAutoRunVersion(published.current, start.beforeStart) ||
-            (start.receivedRunEvent &&
-              sameAutoRunVersion(published.current, start.receivedRunEvent))))),
-    []
+    if (autoRunCoordinator || (autoRunState && !captureSelection().matchesRun(autoRunState)))
+      return;
+    if (!sameAutoRunVersion(published.current, autoRunState))
+      published.publish({ kind: "verified", summary: { state: autoRunState, diagnostics: [] } });
+  }, [autoRunState, published, captureSelection, autoRunCoordinator]);
+  const commit = useCallback(
+    (input: Parameters<AutoRunCoordinator["publish"]>[0]) => {
+      const result = published.publish(input);
+      if (result === "published" && !autoRunCoordinator) setAutoRunState(published.current);
+      return result;
+    },
+    [published, autoRunCoordinator, setAutoRunState]
+  );
+  const clearRun = useCallback(() => commit({ kind: "reset" }), [commit]);
+  const beginStart = useCallback(
+    (observation: AutoRunStartObservation) => {
+      observation.beforeStart = published.current;
+      observation.onRetire = () => retirePending(observation);
+      localStart.current = observation;
+    },
+    [localStart, published, retirePending]
   );
   const applyAutoRunState = useCallback(
-    async (nextState: DesktopAutoRunState, options: { refreshDerivedState?: boolean } = {}) => {
+    async (
+      state: DesktopAutoRunState,
+      options: { refreshDerivedState?: boolean; start?: boolean } = {}
+    ) => {
       const request = captureSelection();
-      if (!request.isCurrent() || !request.matchesRun(nextState)) return;
-      observe(nextState);
-      setAutoRunState(nextState);
-      if (options.refreshDerivedState) {
+      if (!request.isCurrent() || !request.matchesRun(state)) return;
+      if (
+        commit({ kind: options.start ? "start" : "command", state }) === "published" &&
+        options.refreshDerivedState
+      )
         await onAutoRunDerivedStateRefresh?.();
-      }
     },
-    [captureSelection, onAutoRunDerivedStateRefresh, setAutoRunState, observe]
+    [captureSelection, commit, onAutoRunDerivedStateRefresh]
   );
   useEffect(() => {
-    if (!bridge || !selectedProject) {
-      return;
-    }
-    const request = captureSelection();
-    return bridge.onAutoRunChanged((event) => {
-      if (!request.isCurrent()) return;
+    const api = bridge;
+    if (!api || !selectedProject || selectedCanvasId === null) return;
+    const selection = captureSelection();
+    return api.onAutoRunChanged((event) => {
       if (
+        !selection.isCurrent() ||
         !autoRunEventMatchesProjectCanvas(
           event,
           selectedProject.rootPath,
           selectedCanvasId,
           selectedProject.workspaceRoot
-        )
-      ) {
-        return;
-      }
-      if (
+        ) ||
         event.runId !== event.state.runId ||
         event.phase !== event.state.phase ||
-        !request.matchesRun(event.state) ||
-        matchingRunEvent(retired.current, event.state)
+        !selection.matchesRun(event.state)
       )
         return;
-      const pending = localStart.current?.isCurrent() ? localStart.current : null;
-      const successor =
-        pending &&
-        startHandoff(
-          pending,
-          event.state,
-          event.eventType === "run_started" ? "start" : "progress"
-        );
-      if (pending) {
-        pending.candidates ??= [];
-        recordStartCandidate(pending.candidates, event);
-      }
-      if (
-        successor === false ||
-        (!successor && !acceptsRunEvent(published.current, event.state, event.eventType))
-      )
-        return;
-      if (successor) retireStart(pending);
-      else if (pending) pending.receivedRunEvent = event.state;
-      void applyAutoRunState(event.state, {
-        refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
-      });
+      const result = commit({ kind: "event", event });
+      if (result === "published" && shouldRefreshGraphForAutoRunEvent(event))
+        void onAutoRunDerivedStateRefresh?.();
+      if (result !== "verify") return;
+      const current = published.verify();
+      const request = captureSelection();
+      void api
+        .getLatestAutoRunSummaryWithDiagnostics(
+          desktopCanvasReference(selectedProject, selectedCanvasId)
+        )
+        .then((summary) => {
+          if (
+            !current() ||
+            !request.isLatestOperation() ||
+            !summary.state ||
+            !sameAutoRunOwner(summary.state, event.state)
+          )
+            return;
+          if (commit({ kind: "verified", summary }) === "published")
+            void onAutoRunDerivedStateRefresh?.();
+        })
+        .catch((caught: unknown) => {
+          if (current() && request.isLatestOperation())
+            setError(caught instanceof Error ? caught.message : String(caught));
+        });
     });
-  }, [applyAutoRunState, captureSelection, retireStart, selectedCanvasId, selectedProject]);
+  }, [
+    captureSelection,
+    commit,
+    onAutoRunDerivedStateRefresh,
+    published,
+    selectedCanvasId,
+    selectedProject,
+    setError
+  ]);
 
   const stopping = useRef<{
     owner: DesktopAutoRunState;
-    request: ReturnType<CaptureSelection>;
+    request: Pick<ReturnType<CaptureSelection>, "isCurrent">;
   } | null>(null);
   const controlExistingAutoRun = useCallback(
     async (
@@ -189,12 +164,8 @@ export function useAutoRunPublication({
     ) => {
       const { runId, statePath } = owner;
       if (!bridge || !selectedProject) return;
-      const ownsView = () =>
-        published.current !== null && sameAutoRunOwner(owner, published.current);
-      const validCommand = () =>
-        published.current &&
-        ownsView() &&
-        acceptsAutoRunCommand(command, published.current.phase, owner.phase);
+      const authority = published.commandAuthority(command, owner, cancelledStart);
+      const { validCommand } = authority;
       if (!cancelledStart && !validCommand()) return;
       const ordinaryStop = command === "stop" && !cancelledStart;
       if (
@@ -205,8 +176,7 @@ export function useAutoRunPublication({
         return;
       const request = cancelledStart ?? captureSelection(true);
       if (ordinaryStop) stopping.current = { owner, request };
-      const stillCurrent = () =>
-        request.isCurrent() && (ownsView() || (cancelledStart && ownsStartView(cancelledStart)));
+      const stillCurrent = () => authority.stillCurrent(request);
       let confirmed: DesktopAutoRunState | undefined;
       try {
         const identity = projectInstanceIdentity(selectedProject);
@@ -227,9 +197,9 @@ export function useAutoRunPublication({
         if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
         assertAutoRunOwner(owner, current);
         if (cancelledStart) {
-          if (hasTerminalEvent(cancelledStart.candidates, owner)) return;
+          if (cancelledStart.retired || hasTerminalEvent(cancelledStart.candidates, owner)) return;
           if (isResourceTerminalAutoRunPhase(current.phase)) {
-            if (stillCurrent()) await applyAutoRunState(current);
+            if (stillCurrent()) await applyAutoRunState(current, { start: true });
             return;
           }
           if (!isNonTerminalAutoRunPhase(current.phase)) throw new Error("auto_run_scope_mismatch");
@@ -254,27 +224,19 @@ export function useAutoRunPublication({
         confirmed = undefined;
         assertAutoRunOwner(owner, next);
         if (hasTerminalEvent(cancelledStart?.candidates, owner)) return;
-        const latest = published.current;
-        if (latest && sameAutoRunOwner(latest, owner)) {
-          if (!acceptsAutoRunSnapshot(latest, next)) return;
-          if (
-            !sameAutoRunVersion(latest, atDispatch) &&
-            next.updatedAt <= latest.updatedAt &&
-            !(isNonTerminalAutoRunPhase(latest.phase) && isResourceTerminalAutoRunPhase(next.phase))
-          )
-            return;
-        }
-        await applyAutoRunState(next);
+        if (!authority.acceptsReceipt(next, atDispatch)) return;
+        await applyAutoRunState(next, { start: Boolean(cancelledStart) });
       } catch (caught) {
         if (stillCurrent() && (cancelledStart || validCommand())) {
-          if (confirmed && !cancelledStart?.receivedRunEvent) await applyAutoRunState(confirmed);
+          if (confirmed && !cancelledStart?.receivedRunEvent)
+            await applyAutoRunState(confirmed, { start: true });
           setError(caught instanceof Error ? caught.message : String(caught));
         }
       } finally {
         if (stopping.current?.request === request) stopping.current = null;
       }
     },
-    [applyAutoRunState, captureSelection, ownsStartView, selectedProject, setError]
+    [applyAutoRunState, captureSelection, selectedProject, setError, published]
   );
   const finishLocalStart = useCallback(
     async (
@@ -282,13 +244,8 @@ export function useAutoRunPublication({
       started: DesktopAutoRunState,
       scope: DesktopAutoRunScope
     ) => {
-      const candidate = matchingRunEvent(observation.candidates, started);
-      const latest = observation.receivedRunEvent;
-      const canPublish =
-        ownsStartView(observation) &&
-        (!latest ||
-          latest.runId === started.runId ||
-          (!candidate && latest.startedAt <= started.startedAt));
+      if (observation.retired) return null;
+      const { candidate, canPublish } = published.resolveStart(observation, started);
       if (observation.cancelled) {
         if (
           !started.runId ||
@@ -300,7 +257,7 @@ export function useAutoRunPublication({
           throw new Error("auto_run_scope_mismatch");
         if (candidate && isResourceTerminalAutoRunPhase(candidate.phase)) {
           if (canPublish && !sameAutoRunVersion(candidate, published.current))
-            await applyAutoRunState(candidate, { refreshDerivedState: true });
+            await applyAutoRunState(candidate, { refreshDerivedState: true, start: true });
           return null;
         }
         await controlExistingAutoRun("stop", started, observation);
@@ -309,14 +266,22 @@ export function useAutoRunPublication({
       if (!observation.isCurrent()) return null;
       if (candidate) {
         if (canPublish && !sameAutoRunVersion(candidate, published.current))
-          await applyAutoRunState(candidate, { refreshDerivedState: true });
+          await applyAutoRunState(candidate, { refreshDerivedState: true, start: true });
         return candidate;
       }
       if (!canPublish) return started;
-      await applyAutoRunState(started);
+      await applyAutoRunState(started, { start: true });
       return started;
     },
-    [applyAutoRunState, controlExistingAutoRun, ownsStartView]
+    [applyAutoRunState, controlExistingAutoRun, published]
   );
-  return { finishLocalStart, controlExistingAutoRun, localStart, ownsStartView, published };
+  return {
+    clearRun,
+    beginStart,
+    finishLocalStart,
+    controlExistingAutoRun,
+    localStart,
+    ownsStartView,
+    published
+  };
 }

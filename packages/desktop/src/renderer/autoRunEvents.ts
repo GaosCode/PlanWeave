@@ -181,7 +181,7 @@ export function isActiveAutoRunState(state: DesktopAutoRunState | null): boolean
 
 export function recordStartCandidate(
   candidates: DesktopAutoRunState[],
-  event: DesktopAutoRunEvent
+  event: Pick<DesktopAutoRunEvent, "state" | "eventType">
 ) {
   const index = candidates.findIndex((candidate) => sameAutoRunOwner(candidate, event.state));
   if (index < 0) candidates.push(event.state);

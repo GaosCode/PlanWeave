@@ -1134,3 +1134,19 @@ it("cancels an owner-canvas endpoint scope when only its registered workspace ch
   expect(onCancelled).toHaveBeenCalledOnce();
   expect(onFailed).not.toHaveBeenCalled();
 });
+
+it("skips a superseded remote start and releases its scope for the next request", async () => {
+  const { result, lifecycle, dispatch, setError, startLocal } = renderRun();
+  lifecycle.onStarted.mockReturnValueOnce(false);
+  const scope = { kind: "block", blockRef: "T-001#B-001" } as const;
+  await act(() => result.current(scope));
+  expect(lifecycle.onStarted).toHaveBeenCalledOnce();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(startLocal).not.toHaveBeenCalled();
+  expect(lifecycle.onCompleted).not.toHaveBeenCalled();
+  expect(lifecycle.onFailed).not.toHaveBeenCalled();
+  await act(() => result.current(scope));
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(lifecycle.onCompleted).toHaveBeenCalledOnce();
+  expect(setError).not.toHaveBeenCalled();
+});

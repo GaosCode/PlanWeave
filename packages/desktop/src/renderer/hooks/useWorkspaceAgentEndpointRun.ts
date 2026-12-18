@@ -622,7 +622,7 @@ export function useWorkspaceAgentEndpointRun(
           if (!(await lifecycle.beforeRemoteRetry())) return;
           assertCurrentRequest();
         }
-        lifecycle?.onStarted();
+        if (lifecycle?.onStarted() === false) return;
         const executeWorkspaceSelection = async (
           selection: AgentEndpointBlockSelection,
           signal: AbortSignal
