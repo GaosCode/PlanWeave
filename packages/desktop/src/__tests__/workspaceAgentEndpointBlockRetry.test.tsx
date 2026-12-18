@@ -67,7 +67,7 @@ const reason = "Awaiting input";
 const canvasId = "default";
 
 async function renderRetry(
-  endpoint: "local" | "online" | "offline",
+  endpoint: "local" | "online" | "offline" | "unknown" | "incompatible",
   history: "review" | "sibling" | "target" | "other-task" | "other-project" | "other-canvas",
   stale = false
 ) {
@@ -127,6 +127,18 @@ async function renderRetry(
     scope: { kind: "block", blockRef: currentRef },
     error: reason
   });
+  previous.explanation.nextAction = {
+    kind: "resolve_error",
+    message: reason,
+    command: null,
+    targetPath: null,
+    ref: currentRef
+  };
+  if (endpoint === "incompatible") {
+    const peer = graph.tasks[0].blocks.find((block) => block.ref === sibling.blockRef);
+    if (!peer) throw new Error("Missing sibling");
+    peer.requiredCapabilities = ["acp.codex"];
+  }
   const local = { kind: "local", executorName: "codex" } as const;
   const common = {
     executorName: "codex",
@@ -145,7 +157,13 @@ async function renderRetry(
     startWorkspaceExecution: vi.fn<PlanWeaveWorkspaceExecutionApi["startWorkspaceExecution"]>(),
     followWorkspaceExecution: vi.fn(),
     cancelWorkspaceExecution: vi.fn(),
-    recoverWorkspaceExecutionCancellations: vi.fn(),
+    recoverWorkspaceExecutionCancellations: vi
+      .fn<PlanWeaveWorkspaceExecutionApi["recoverWorkspaceExecutionCancellations"]>()
+      .mockResolvedValue({
+        version: "planweave.workspace-cancellation-recovery/v1",
+        starts: [],
+        sessions: []
+      }),
     cancelWorkspaceExecutionStart: vi.fn(),
     respondWorkspaceExecution: vi.fn(),
     remoteAcpConversation: vi.fn()
@@ -172,6 +190,8 @@ async function renderRetry(
         agentEndpointPreferenceKey({ projectRoot: root, canvasId: activeCanvas, scope });
       const start = useWorkspaceAgentEndpointRun({
         activeProjectId: null,
+        operatorProfileId: withFeedback ? undefined : "qa",
+        humanPrincipalId: withFeedback ? undefined : "qa-human",
         agentEndpoints: [
           {
             ...common,
@@ -184,6 +204,7 @@ async function renderRetry(
           {
             ...common,
             id: "remote:peer",
+            capabilities: endpoint === "incompatible" ? [] : common.capabilities,
             source: "remote",
             remoteEndpointId: "peer",
             agentId: "codex",
@@ -197,7 +218,9 @@ async function renderRetry(
           [key(target)]: local,
           [key(review)]: { kind: "remote", remoteEndpointId: "peer" },
           [key(withFeedback ? reviewPeer : sibling)]:
-            endpoint === "local" ? local : { kind: "remote", remoteEndpointId: "peer" }
+            endpoint === "local"
+              ? local
+              : { kind: "remote", remoteEndpointId: endpoint === "unknown" ? "missing" : "peer" }
         },
         selectedCanvasId: activeCanvas,
         selectedProject,
@@ -227,6 +250,7 @@ async function renderRetry(
     },
     { initialProps: { activeCanvas: canvasId } }
   );
+  await act(async () => undefined);
   const ref = {
     projectRoot: root,
     canvasId,
@@ -248,6 +272,12 @@ async function renderRetry(
   return {
     read,
     run,
+    retry: () => {
+      const action = hook.result.current.autoRunNextAction;
+      if (action?.command !== "retry_ref" || action.ref !== currentRef)
+        throw new Error("Missing blocked retry");
+      return hook.result.current.handleAutoRunNextAction(action);
+    },
     ref,
     setError,
     expectStarted,
@@ -449,4 +479,124 @@ it.each([
       `agent_endpoint_selection_missing:${reviewPeer.blockRef}`
     );
   else expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["offline", "host_offline"],
+  ["unknown", "agent_endpoint_unknown"],
+  ["incompatible", "agent_endpoint_incompatible"]
+] as const)("rejects the %s remote mini-panel retry before mutation", async (endpoint, code) => {
+  const h = await renderRetry(endpoint, "sibling");
+  const before = await h.read();
+  await act(h.retry);
+  expect(await h.read()).toEqual(before);
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledWith(expect.stringContaining(code));
+});
+
+it("dispatches only the selected remote retry after unblocking once", async () => {
+  const h = await renderRetry("online", "sibling");
+  h.api.startWorkspaceExecution.mockRejectedValueOnce(new Error("Test remote refused"));
+  await act(h.retry);
+  expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
+    h.ref,
+    sibling.blockRef,
+    "Retry requested from Auto Run."
+  );
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
+  );
+  expect(h.setError).toHaveBeenCalledWith("Test remote refused");
+});
+
+it("retries a local mini-panel target once", async () => {
+  const h = await renderRetry("local", "sibling");
+  await act(h.retry);
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  h.expectStarted(sibling);
+});
+
+it.each([
+  "stop",
+  "switch",
+  "repeat"
+] as const)("owns a pending mini-panel retry through %s", async (mode) => {
+  const h = await renderRetry("local", "sibling");
+  const gate = deferred<void>();
+  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.retry();
+  });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  if (mode === "stop") await act(h.stop);
+  if (mode === "switch") {
+    h.rerender({ activeCanvas: "other" });
+    h.rerender({ activeCanvas: canvasId });
+  }
+  if (mode === "repeat") await act(h.retry);
+  await act(async () => {
+    gate.resolve();
+    await pending;
+  });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  if (mode === "repeat") h.expectStarted(sibling);
+  else expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  "local",
+  "online"
+] as const)("keeps a failed %s mini-panel unblock visible without starting", async (endpoint) => {
+  const h = await renderRetry(endpoint, "sibling", true);
+  const before = await h.read();
+  await act(h.retry);
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  expect(await h.read()).toEqual(before);
+  expect(h.setError).toHaveBeenCalledWith(expect.stringContaining("not blocked"));
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  "stop",
+  "switch"
+] as const)("does not dispatch a remote retry after %s during unblock", async (mode) => {
+  const h = await renderRetry("online", "sibling");
+  const gate = deferred<void>();
+  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.retry();
+  });
+  await act(h.retry);
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  if (mode === "stop") await act(h.stop);
+  else {
+    h.rerender({ activeCanvas: "other" });
+    h.rerender({ activeCanvas: canvasId });
+  }
+  await act(async () => {
+    gate.resolve();
+    await pending;
+  });
+  expect(h.previewClaimNext).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  "other-project",
+  "other-canvas"
+] as const)("rejects a stale mini-panel action from %s", async (history) => {
+  const h = await renderRetry("local", history);
+  await act(h.retry);
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledOnce();
 });

@@ -202,11 +202,15 @@ export type LocalAutoRunScopeStarter = (
   options?: { stepLimit?: number }
 ) => Promise<DesktopAutoRunState | null | undefined>;
 
+type ScopeLifecycle = WorkspaceAgentEndpointScopeLifecycle & {
+  beforeRemoteRetry?: () => Promise<boolean>;
+};
+
 export type WorkspaceAgentEndpointScopeStarter = {
   (
     scope: DesktopAutoRunScope,
     startLocal: LocalAutoRunScopeStarter,
-    lifecycle?: WorkspaceAgentEndpointScopeLifecycle
+    lifecycle?: ScopeLifecycle
   ): Promise<void>;
   readonly scopeIdentity?: string;
 };
@@ -410,7 +414,7 @@ export function useWorkspaceAgentEndpointRun(
     async (
       scope: DesktopAutoRunScope,
       startLocal: LocalAutoRunScopeStarter,
-      lifecycle?: WorkspaceAgentEndpointScopeLifecycle
+      lifecycle?: ScopeLifecycle
     ) => {
       const requestEpoch = executionRequestEpoch.current;
       await recoveryPending.current.get(executionScopeIdentity);
@@ -543,7 +547,6 @@ export function useWorkspaceAgentEndpointRun(
         lifecycle?.onCompleted();
       };
       const remoteDispatchGate = createRemoteEndpointDispatchGate();
-      lifecycle?.onStarted();
       const stopLocal =
         input.stopLocal ??
         (async (runId: string, expectedStatePath: string) => {
@@ -567,10 +570,7 @@ export function useWorkspaceAgentEndpointRun(
           plan.kind === "coordinated_block"
             ? new Map([[plan.selection.block.ref, plan.selection]])
             : plan.selectionByBlockRef;
-        const executeWorkspaceSelection = async (
-          selection: AgentEndpointBlockSelection,
-          signal: AbortSignal
-        ) => {
+        const workspaceStartInput = (selection: AgentEndpointBlockSelection) => {
           if (!executionApi || !input.canvasLocator) {
             throw new Error("workspace_execution_bridge_unavailable");
           }
@@ -609,8 +609,24 @@ export function useWorkspaceAgentEndpointRun(
               effectiveExecutor
             };
           }
+          return startInput;
+        };
+        const retryInput =
+          plan.kind === "coordinated_block" && lifecycle?.beforeRemoteRetry
+            ? workspaceStartInput(plan.selection)
+            : null;
+        if (retryInput && lifecycle?.beforeRemoteRetry) {
+          if (!(await lifecycle.beforeRemoteRetry())) return;
+          assertCurrentRequest();
+        }
+        lifecycle?.onStarted();
+        const executeWorkspaceSelection = async (
+          selection: AgentEndpointBlockSelection,
+          signal: AbortSignal
+        ) => {
+          if (!executionApi) throw new Error("workspace_execution_bridge_unavailable");
           const startRequestId = createId();
-          startInput = { ...startInput, startRequestId };
+          const startInput = { ...(retryInput ?? workspaceStartInput(selection)), startRequestId };
           activeRun.workspaceStarts.set(startRequestId, {
             input: startInput,
             startRequestId,
