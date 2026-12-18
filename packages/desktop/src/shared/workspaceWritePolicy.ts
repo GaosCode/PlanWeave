@@ -35,6 +35,7 @@ export const workspaceWritePolicy = {
   respondToRunnerInteraction: "canvas",
   saveDesktopLayout: "canvas",
   cancelPendingAutoRunRetry: "readOrIndependent",
+  preflightAutoRunRetry: "canvas",
   captureAutoRunRetry: "canvas",
   startAutoRun: "canvas",
   unblockBlock: "canvas",

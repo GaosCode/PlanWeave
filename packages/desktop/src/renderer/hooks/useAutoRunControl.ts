@@ -1,4 +1,4 @@
-import { projectInstanceIdentity, sameAutoRunScope } from "@planweave-ai/runtime/browser";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import {
   useCallback,
   useEffect,
@@ -15,7 +15,14 @@ import type {
   DesktopAutoRunScope,
   DesktopBlockDetail
 } from "@planweave-ai/runtime";
-import { isActiveAutoRunState, sameAutoRunVersion, autoRunVersionKey } from "../autoRunEvents";
+import {
+  matchesAutoRunHistory,
+  missingAutoRunStateError,
+  isActiveAutoRunState,
+  sameAutoRunVersion,
+  autoRunHistoryKey,
+  autoRunVersionKey
+} from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import {
@@ -96,11 +103,6 @@ function isValidControlPosition(
       position.left >= 0 &&
       position.top >= 0
   );
-}
-
-function missingAutoRunStateError(caught: unknown, runId: string): boolean {
-  const message = caught instanceof Error ? caught.message : String(caught);
-  return message.includes(`Auto Run '${runId}'`) && message.includes("auto_run_state_missing");
 }
 
 function sameControlPosition(
@@ -239,7 +241,12 @@ export function useAutoRunControl({
     summary: DesktopAutoRunRetrospectiveSummary;
   } | null>(null);
   const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
-  const source = autoRunRetrospective && !autoRunState ? history : historyOwner;
+  const retryHistory =
+    !autoRunState || (autoRunState.phase === "completed" && autoRunState.stepCount === 0)
+      ? autoRunRetrospective
+      : null;
+  const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
+  const source = useMemo(() => ({ historyOwner, historyKey }), [historyOwner, historyKey]);
   const currentSource = useRef({ historyOwner, source });
   useLayoutEffect(() => {
     currentSource.current = { historyOwner, source };
@@ -247,7 +254,7 @@ export function useAutoRunControl({
 
   type PendingScope = AutoRunStartObservation & {
     local: boolean;
-    unblockingRetry?: string;
+    preflightingRetry?: string;
     retryId?: string;
     endpoint?: boolean;
   };
@@ -374,13 +381,12 @@ export function useAutoRunControl({
         if (!current()) return;
         if (
           !summary ||
-          summary.projectRoot !== selectedProject.rootPath ||
-          summary.canvasId !== selectedCanvasId ||
-          (autoRunState &&
-            !shouldUseLatestEffectiveRun &&
-            (summary.runId !== autoRunState.runId ||
-              (summary.runSessionId ?? null) !== (autoRunState.runSessionId ?? null) ||
-              !sameAutoRunScope(summary.scope, autoRunState.scope)))
+          !matchesAutoRunHistory(
+            summary,
+            selectedProject.rootPath,
+            selectedCanvasId,
+            shouldUseLatestEffectiveRun ? null : autoRunState
+          )
         ) {
           setAutoRunRetrospective(null);
           return;
@@ -483,16 +489,14 @@ export function useAutoRunControl({
   const captureRetry = useCallback(
     async (scope: DesktopAutoRunScope, ref: string) => {
       if (!bridge || !selectedProject) throw new Error(t("bridgeUnavailable"));
-      const owner =
-        autoRunState?.phase === "completed" && autoRunState.stepCount === 0
-          ? (autoRunRetrospective ?? autoRunState)
-          : (autoRunState ?? autoRunRetrospective);
+      const owner = retryHistory ?? autoRunState;
       return bridge.captureAutoRunRetry(
         desktopCanvasReference(selectedProject, selectedCanvasId),
         scope,
         ref,
         owner
           ? {
+              ...(owner.retryBlockVersion ? { retryBlockVersion: owner.retryBlockVersion } : {}),
               runId: owner.runId,
               runSessionId: owner.runSessionId ?? null,
               scope: owner.scope,
@@ -503,7 +507,7 @@ export function useAutoRunControl({
           : null
       );
     },
-    [autoRunRetrospective, autoRunState, selectedCanvasId, selectedProject, t]
+    [retryHistory, autoRunState, selectedCanvasId, selectedProject, t]
   );
   const retryCurrent = useCallback(
     () =>
@@ -511,14 +515,14 @@ export function useAutoRunControl({
       sameAutoRunVersion(published.current, autoRunState),
     [autoRunState, published, source]
   );
-  const unblockRetry = useCallback(
-    async (retry: AutoRunRetry, remote: boolean) => {
+  const releaseRemoteRetry = useCallback(
+    async (retry: AutoRunRetry) => {
       if (!bridge || !selectedProject) throw new Error(t("bridgeUnavailable"));
       const result = await bridge.unblockBlock(
         desktopCanvasReference(selectedProject, selectedCanvasId),
         retry.blockRef,
         "Retry requested from Auto Run.",
-        { retry, remote }
+        { retry, remote: true }
       );
       if (result?.kind === "already_ready" && retry.scope.kind === "block")
         throw new Error(result.message);
@@ -570,9 +574,12 @@ export function useAutoRunControl({
             canRetryBlockedRef(scope, ref);
           if (!current()) return null;
           if (scope.kind === "block" || !startAutoRunScope) {
-            if (pending && explicit) pending.unblockingRetry = ref;
-            await unblockRetry(retry, false);
-            if (pending) pending.unblockingRetry = undefined;
+            if (pending && explicit) pending.preflightingRetry = ref;
+            await bridge.preflightAutoRunRetry(
+              desktopCanvasReference(selectedProject, selectedCanvasId),
+              retry
+            );
+            if (pending) pending.preflightingRetry = undefined;
           } else {
             const detail = await bridge.getBlockDetail(
               desktopCanvasReference(selectedProject, selectedCanvasId),
@@ -581,7 +588,11 @@ export function useAutoRunControl({
             if (!current()) return null;
             if (detail.ref !== ref || (scope.kind === "task" && detail.taskId !== scope.taskId))
               throw new Error("auto_run_scope_mismatch");
-            if (detail.status === "blocked") await unblockRetry(retry, false);
+            if (detail.status === "blocked")
+              await bridge.preflightAutoRunRetry(
+                desktopCanvasReference(selectedProject, selectedCanvasId),
+                retry
+              );
           }
           if (!current()) return null;
         }
@@ -627,8 +638,7 @@ export function useAutoRunControl({
       tmuxMonitoringEnabled,
       canRetryBlockedRef,
       retryCurrent,
-      startAutoRunScope,
-      unblockRetry
+      startAutoRunScope
     ]
   );
 
@@ -642,8 +652,8 @@ export function useAutoRunControl({
         scope.kind === "block" &&
         pending?.isCurrent() &&
         !pending.cancelled &&
-        pending.unblockingRetry &&
-        pending.unblockingRetry !== scope.blockRef;
+        pending.preflightingRetry &&
+        pending.preflightingRetry !== scope.blockRef;
       if (scopeBusy() && !replacesRetry) {
         if (currentScopePhase.current === "running" || currentScopePhase.current === "preparing")
           setError("agent_endpoint_scope_run_already_active");
@@ -712,7 +722,7 @@ export function useAutoRunControl({
                       !retryCurrent()
                     )
                       return false;
-                    await unblockRetry(authorization, true);
+                    await releaseRemoteRetry(authorization);
                     return request.isCurrent() && !request.cancelled && retryCurrent();
                   }
                 : undefined,
@@ -772,7 +782,7 @@ export function useAutoRunControl({
       captureRetry,
       retryCurrent,
       cancelRetry,
-      unblockRetry,
+      releaseRemoteRetry,
       setAutoRunState
     ]
   );

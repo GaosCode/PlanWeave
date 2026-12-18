@@ -42,7 +42,9 @@ const bridge = vi.hoisted(() => ({
   getAutoRunRetrospective: vi.fn(async () => null),
   onAutoRunChanged: vi.fn(() => () => undefined),
   getAutoRunState: vi.fn<DesktopBridgeApi["getAutoRunState"]>(),
-  unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>().mockResolvedValue(undefined),
+  preflightAutoRunRetry: vi
+    .fn<DesktopBridgeApi["preflightAutoRunRetry"]>()
+    .mockResolvedValue(undefined),
   startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
   resumeAutoRun: vi.fn<DesktopBridgeApi["resumeAutoRun"]>(),
   stopAutoRun: vi.fn<DesktopBridgeApi["stopAutoRun"]>()
@@ -315,7 +317,7 @@ it("keeps the same-turn owner through direct scope, retry and cancellation attem
     h.follow.resolve(stopped);
     await pending;
   });
-  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.preflightAutoRunRetry).not.toHaveBeenCalled();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.api.cancelWorkspaceExecution).toHaveBeenCalledOnce();
   expect(h.result.current.endpointScopeRunPhase).toBeNull();
@@ -337,7 +339,7 @@ it("blocks direct local dispatch and local actions until recovery succeeds", asy
   await act(() => h.result.current.startAutoRunWithScope(local));
   expect(direct).not.toHaveBeenCalled();
   expect(bridge.resumeAutoRun).not.toHaveBeenCalled();
-  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.preflightAutoRunRetry).not.toHaveBeenCalled();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   await act(() => h.result.current.stopAutoRunClick());
   expect(h.result.current.endpointScopeRunPhase).toBeNull();
@@ -394,7 +396,7 @@ it("retains the original session through a failed cancel, a late reply and a ret
   expect(h.setError).toHaveBeenCalledWith("workspace_remote_scope_cancel_failed");
   await act(() => h.result.current.startAutoRunWithScope(local));
   await act(() => prior.handleAutoRunNextAction(retry));
-  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.preflightAutoRunRetry).not.toHaveBeenCalled();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   await act(() => h.result.current.stopAutoRunClick());
   expect(h.api.cancelWorkspaceExecution).toHaveBeenCalledTimes(2);
@@ -435,7 +437,7 @@ it("keeps a recovered owner until the original cancellation is confirmed", async
   await act(() => h.result.current.handleAutoRunNextAction(retry));
   expect(localStart).not.toHaveBeenCalled();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
-  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.preflightAutoRunRetry).not.toHaveBeenCalled();
   expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
   expect(h.api.cancelWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
@@ -460,7 +462,7 @@ it.each([
   const initial = autoRunState({ phase: "paused" });
   const h = await renderControls({ initial });
   const gate = deferred<undefined>();
-  if (kind === "retry") bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  if (kind === "retry") bridge.preflightAutoRunRetry.mockReturnValueOnce(gate.promise);
   else
     bridge.getAutoRunState.mockImplementationOnce(async () => {
       await gate.promise;

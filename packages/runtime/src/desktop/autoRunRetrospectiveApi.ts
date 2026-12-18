@@ -1,3 +1,4 @@
+import { withRetrySnapshot } from "./autoRunRetrySnapshot.js";
 import { createAutoRunExplanation } from "../taskManager/autoRun.js";
 import type { ProjectWorkspace, ValidationIssue } from "../types.js";
 import { resolveTaskCanvasWorkspace } from "./canvasApi.js";
@@ -199,7 +200,7 @@ async function buildAutoRunRetrospective(
   state: DesktopAutoRunState,
   stateReadDiagnostics: ValidationIssue[] = []
 ): Promise<DesktopAutoRunRetrospectiveSummary> {
-  const clonedState = cloneAutoRunState(state);
+  const clonedState = await withRetrySnapshot(workspace, cloneAutoRunState(state));
   const eventLog = await readPersistedAutoRunEventLog(workspace, clonedState.runId);
   const diagnostics: ValidationIssue[] = [
     ...stateReadDiagnostics,
@@ -211,6 +212,7 @@ async function buildAutoRunRetrospective(
   ];
   const explanation = refreshedExplanation(clonedState);
   return {
+    ...(clonedState.retryBlockVersion ? { retryBlockVersion: clonedState.retryBlockVersion } : {}),
     runId: clonedState.runId,
     runSessionId: clonedState.runSessionId ?? null,
     projectRoot: clonedState.projectRoot,

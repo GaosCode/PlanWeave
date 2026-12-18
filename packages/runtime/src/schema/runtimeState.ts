@@ -37,6 +37,11 @@ export const blockStateSchema = z
     activeFeedbackId: z.string().nullable().optional(),
     pendingFeedbackId: z.string().nullable().optional(),
     blockedReason: z.string().nullable().optional(),
+    blockedRecordId: z.uuid().optional(),
+    retryRelease: z
+      .object({ owner: z.hash("sha256"), version: z.union([z.uuid(), z.hash("sha256")]) })
+      .strict()
+      .optional(),
     divergenceReason: z.string().nullable().optional(),
     completionReason: z.enum(["passed", "max_cycles_reached"]).nullable().optional(),
     passedWorkRevision: z.string().nullable().optional(),

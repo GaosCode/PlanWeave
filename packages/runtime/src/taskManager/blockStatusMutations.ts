@@ -1,3 +1,4 @@
+import { createBlockedRecord } from "./blockedRecord.js";
 import { withExecutionStateLock } from "./executionStateBoundary.js";
 import { loadPackage } from "../package/loadPackage.js";
 import { writeState } from "../state.js";
@@ -122,7 +123,7 @@ export async function markBlockBlocked(options: {
     }
     context.state.blocks[options.ref] = {
       ...withoutRemoteBlockOwnership(context.state.blocks[options.ref], "blocked"),
-      blockedReason: options.reason.trim()
+      ...createBlockedRecord(options.reason.trim())
     };
     if (block.type === "review" && openFeedbackForReview(context.state, options.ref)) {
       throw new Error("Cannot mark a review block blocked while it has open feedback.");
@@ -159,6 +160,7 @@ export async function markBlockDiverged(options: {
           }
         : clearRemoteBlockOperationState(current)),
       status: "diverged",
+      blockedRecordId: undefined,
       divergenceReason: options.reason.trim(),
       ...(block.type === "review"
         ? {
@@ -184,6 +186,7 @@ export async function unblockBlock(options: {
   reason: string;
   allowAlreadyCompleted?: boolean;
   reportAlreadyReady?: boolean;
+  retryRelease?: RuntimeState["blocks"][string]["retryRelease"];
   session?: ExecutionGraphSession;
   executionSnapshot?: import("../package/packageExecutionSnapshot.js").PackageExecutionSnapshot;
 }) {
@@ -218,6 +221,7 @@ export async function unblockBlock(options: {
       : "planned";
     context.state.blocks[options.ref] = {
       ...withoutRemoteBlockOwnership(current, nextStatus),
+      ...(options.retryRelease ? { retryRelease: options.retryRelease } : {}),
       blockedReason: null
     };
     await writeState(workspace.stateFile, refreshDerivedState(manifest, context.state));

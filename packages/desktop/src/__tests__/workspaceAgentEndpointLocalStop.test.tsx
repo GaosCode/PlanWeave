@@ -39,7 +39,7 @@ const bridge = vi.hoisted(() => ({
   getAutoRunRetrospective: vi.fn(async () => null),
   onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined),
   getAutoRunState: vi.fn<DesktopBridgeApi["getAutoRunState"]>(),
-  unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
+  preflightAutoRunRetry: vi.fn<DesktopBridgeApi["preflightAutoRunRetry"]>(),
   startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
   pauseAutoRun: vi.fn<DesktopBridgeApi["pauseAutoRun"]>(),
   resumeAutoRun: vi.fn<DesktopBridgeApi["resumeAutoRun"]>(),
@@ -142,7 +142,7 @@ async function prepare(
   };
   const setError = vi.fn();
   const publish = vi.fn();
-  bridge.unblockBlock.mockImplementation(async () => {
+  bridge.preflightAutoRunRetry.mockImplementation(async () => {
     if (stage === "unblock") await gate.promise;
     return undefined;
   });
@@ -230,23 +230,18 @@ async function prepare(
   expect(hook.result.current.endpointScopeRunPhase).toBe("preparing");
   expect(setError).not.toHaveBeenCalled();
   if (stage === "unblock") {
-    expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
+    expect(bridge.preflightAutoRunRetry).toHaveBeenCalledExactlyOnceWith(
       canvas,
-      target.blockRef,
-      "Retry requested from Auto Run.",
-      {
-        retry: expect.objectContaining({
-          scope: target,
-          blockRef: target.blockRef,
-          version: "test",
-          runVersion: "test"
-        }),
-        remote: false
-      }
+      expect.objectContaining({
+        scope: target,
+        blockRef: target.blockRef,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(bridge.startAutoRun).not.toHaveBeenCalled();
   } else {
-    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(bridge.preflightAutoRunRetry).not.toHaveBeenCalled();
     expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(canvas, scope, 20, {
       tmuxEnabled: false
     });
@@ -285,7 +280,7 @@ for (const peer of ["offline", "online", "local"] as const) {
     expect(h.api.cancelWorkspaceExecution).not.toHaveBeenCalled();
     expect(h.setError).not.toHaveBeenCalled();
     if (stage === "unblock") {
-      expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+      expect(bridge.preflightAutoRunRetry).toHaveBeenCalledOnce();
       expect(bridge.startAutoRun).not.toHaveBeenCalled();
       expect(bridge.getAutoRunState).not.toHaveBeenCalled();
       expect(bridge.stopAutoRun).not.toHaveBeenCalled();

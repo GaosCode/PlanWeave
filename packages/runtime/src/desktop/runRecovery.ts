@@ -149,7 +149,7 @@ function validExplanation(value: unknown): AutoRunExplanation | null {
   };
 }
 
-function withRecoveredExplanation(
+export function withExplanation(
   state: Omit<DesktopAutoRunState, "explanation">
 ): DesktopAutoRunState {
   return {
@@ -198,6 +198,9 @@ export function normalizePersistedAutoRunState(
     return null;
   }
   const state: DesktopAutoRunState = {
+    ...(typeof value.retryBlockVersion === "string" && value.retryBlockVersion
+      ? { retryBlockVersion: value.retryBlockVersion }
+      : {}),
     runId,
     runSessionId: stringOrNull(value.runSessionId),
     projectRoot,
@@ -242,7 +245,7 @@ export function recoverPersistedAutoRunState(
     return state;
   }
   const interruptedPhase = state.phase;
-  return withRecoveredExplanation({
+  return withExplanation({
     ...state,
     phase: "failed",
     error: `Auto Run was interrupted while ${interruptedPhase}; the desktop process exited before this run reached a terminal state. Inspect the latest record, then start a new Auto Run when ready.`

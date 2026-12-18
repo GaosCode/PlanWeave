@@ -485,7 +485,9 @@ function resetReceipt(): Awaited<ReturnType<DesktopBridgeApi["resetRuntimeState"
 
 async function mutationHarness(workspace = false) {
   const bridge = createDesktopBridgeMock({
-    unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>().mockResolvedValue(undefined),
+    preflightAutoRunRetry: vi
+      .fn<DesktopBridgeApi["preflightAutoRunRetry"]>()
+      .mockResolvedValue(undefined),
     startAutoRun: vi
       .fn<DesktopBridgeApi["startAutoRun"]>()
       .mockResolvedValue(autoRunState({ canvasId: "canvas-a" })),
@@ -562,12 +564,12 @@ describe("Desktop runtime mutation continuations", () => {
   )("discards retry unblock %s after %s", async (mode, kind) => {
     const h = await mutationHarness();
     const old = deferred<undefined>();
-    vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(old.promise);
+    vi.mocked(h.bridge.preflightAutoRunRetry).mockReturnValueOnce(old.promise);
     let pending!: Promise<void>;
     await act(async () => {
       pending = h.result.current.handleAutoRunNextAction(retryAction);
     });
-    expect(h.bridge.unblockBlock).toHaveBeenCalledOnce();
+    expect(h.bridge.preflightAutoRunRetry).toHaveBeenCalledOnce();
     if (kind === "newer")
       await act(async () => {
         await h.result.current.handleAutoRunNextAction(retryAction);
@@ -589,7 +591,7 @@ describe("Desktop runtime mutation continuations", () => {
   it("starts a current-scope retry after its unblock acknowledgement", async () => {
     const h = await mutationHarness();
     const unblock = deferred<undefined>();
-    vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(unblock.promise);
+    vi.mocked(h.bridge.preflightAutoRunRetry).mockReturnValueOnce(unblock.promise);
     let pending!: Promise<void>;
     await act(async () => {
       pending = h.result.current.handleAutoRunNextAction(retryAction);
@@ -623,7 +625,7 @@ describe("Desktop runtime mutation continuations", () => {
   it.each(["unblock", "start"] as const)("reports a current retry %s error", async (stage) => {
     const h = await mutationHarness();
     if (stage === "unblock")
-      vi.mocked(h.bridge.unblockBlock).mockRejectedValueOnce(new Error("CURRENT-RETRY"));
+      vi.mocked(h.bridge.preflightAutoRunRetry).mockRejectedValueOnce(new Error("CURRENT-RETRY"));
     else vi.mocked(h.bridge.startAutoRun).mockRejectedValueOnce(new Error("CURRENT-RETRY"));
     await act(async () => {
       await h.result.current.handleAutoRunNextAction(retryAction);
@@ -751,7 +753,8 @@ describe("Desktop retry/reset completed operation ownership", () => {
   ] as const)("invalidates an old %s when the other mutation starts", async (oldKind) => {
     const h = await mutationHarness();
     const old = deferred<undefined>();
-    if (oldKind === "retry") vi.mocked(h.bridge.unblockBlock).mockReturnValueOnce(old.promise);
+    if (oldKind === "retry")
+      vi.mocked(h.bridge.preflightAutoRunRetry).mockReturnValueOnce(old.promise);
     else
       vi.mocked(h.bridge.resetRuntimeState).mockImplementationOnce(async () => {
         await old.promise;

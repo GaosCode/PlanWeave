@@ -644,6 +644,7 @@ export type DesktopBridgeApi = {
     expectedIdentity: DesktopWriteOwner | "inspector"
   ): Promise<DesktopAgentPromptTurnCancelResult>;
   cancelPendingAutoRunRetry(requestId: string): Promise<void>;
+  preflightAutoRunRetry(ref: DesktopCanvasWriteReference, retry: AutoRunRetry): Promise<void>;
   captureAutoRunRetry(
     ref: DesktopCanvasWriteReference,
     scope: DesktopAutoRunScope,
@@ -674,7 +675,7 @@ export type DesktopBridgeApi = {
     ref: DesktopCanvasWriteReference,
     blockRef: string,
     reason: string,
-    condition?: { retry: AutoRunRetry; remote: boolean }
+    condition?: { retry: AutoRunRetry; remote: true }
   ): Promise<undefined | { kind: "already_ready"; message: string }>;
   /**
    * Mark an in-progress block blocked and remove it from currentRefs with a non-empty reason.

@@ -37,6 +37,7 @@ export type DesktopRuntimeResetResult = ResetRuntimeStateResult & {
 };
 
 export type DesktopAutoRunState = {
+  retryBlockVersion?: string;
   runId: string;
   runSessionId?: string | null;
   projectRoot: string;
@@ -141,6 +142,7 @@ export type DesktopAutoRunEventLog = {
 };
 
 export type DesktopAutoRunRetrospectiveSummary = {
+  retryBlockVersion?: string;
   runId: string;
   runSessionId: string | null;
   projectRoot: string;

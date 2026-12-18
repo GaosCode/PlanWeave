@@ -1,10 +1,12 @@
 import {
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase,
-  sameAutoRunOwner
+  sameAutoRunOwner,
+  sameAutoRunScope
 } from "@planweave-ai/runtime/browser";
 import type {
   DesktopAutoRunEvent,
+  DesktopAutoRunRetrospectiveSummary,
   DesktopAutoRunPhase,
   DesktopAutoRunState
 } from "@planweave-ai/runtime";
@@ -37,6 +39,47 @@ export function isAutoRunSettledPhase(phase: DesktopAutoRunPhase): boolean {
   return phase !== "running" && phase !== "pausing";
 }
 
+export function autoRunHistoryKey(summary: DesktopAutoRunRetrospectiveSummary) {
+  return JSON.stringify([
+    summary.projectRoot,
+    summary.canvasId,
+    summary.runId,
+    summary.runSessionId,
+    summary.scope,
+    summary.phase,
+    summary.startedAt,
+    summary.updatedAt,
+    summary.stepCount,
+    summary.latestRecordId,
+    summary.latestRecordPath,
+    summary.blockedRef,
+    summary.retryBlockVersion,
+    summary.nextAction
+  ]);
+}
+
+export function matchesAutoRunHistory(
+  summary: DesktopAutoRunRetrospectiveSummary,
+  projectRoot: string,
+  canvasId: string,
+  state: DesktopAutoRunState | null
+) {
+  return (
+    summary.projectRoot === projectRoot &&
+    summary.canvasId === canvasId &&
+    (!state ||
+      (summary.runId === state.runId &&
+        (summary.runSessionId ?? null) === (state.runSessionId ?? null) &&
+        summary.retryBlockVersion === state.retryBlockVersion &&
+        sameAutoRunScope(summary.scope, state.scope)))
+  );
+}
+
+export function missingAutoRunStateError(caught: unknown, runId: string): boolean {
+  const message = caught instanceof Error ? caught.message : String(caught);
+  return message.includes(`Auto Run '${runId}'`) && message.includes("auto_run_state_missing");
+}
+
 function autoRunRevision(state: DesktopAutoRunState) {
   return JSON.stringify([
     state.startedAt,
@@ -45,7 +88,8 @@ function autoRunRevision(state: DesktopAutoRunState) {
     state.stepCount,
     state.currentRef,
     state.latestRecordId,
-    state.latestRecordPath
+    state.latestRecordPath,
+    state.retryBlockVersion
   ]);
 }
 

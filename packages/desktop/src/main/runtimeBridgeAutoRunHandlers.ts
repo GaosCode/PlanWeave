@@ -16,7 +16,8 @@ import {
   autoRunRetrySchema,
   retryOwnerSchema,
   captureAutoRunRetry,
-  authorizeAutoRunRetry,
+  checkAutoRunRetry,
+  releaseRemoteAutoRunRetry,
   startAutoRun,
   stopAutoRun,
   unblockBlock,
@@ -35,6 +36,14 @@ const expectedAutoRunStatePathSchema = z.string().min(1).optional();
 
 export const runtimeBridgeAutoRunHandlers = {
   cancelPendingAutoRunRetry: async (event, id) => cancelRetryAdmission(event.sender, id),
+  preflightAutoRunRetry: async (_event, ref, input) => {
+    const retry = autoRunRetrySchema.parse(input);
+    await checkAutoRunRetry(
+      await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
+      retry.scope,
+      retry
+    );
+  },
   captureAutoRunRetry: async (_event, ref, scope, blockRef, owner) =>
     captureAutoRunRetry(
       await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
@@ -75,15 +84,14 @@ export const runtimeBridgeAutoRunHandlers = {
   },
   unblockBlock: async (_event, ref, blockRef, reason, condition) => {
     if (condition !== undefined) {
-      const { retry, remote } = z
-        .object({ retry: autoRunRetrySchema, remote: z.boolean() })
+      const { retry } = z
+        .object({ retry: autoRunRetrySchema, remote: z.literal(true) })
         .strict()
         .parse(condition);
       if (blockRef !== retry.blockRef) throw new Error("auto_run_scope_mismatch");
-      await authorizeAutoRunRetry(
+      await releaseRemoteAutoRunRetry(
         await resolveDesktopCanvasReference(ref),
         retry,
-        remote,
         retrySignal(_event.sender, retry.requestId)
       );
       return undefined;

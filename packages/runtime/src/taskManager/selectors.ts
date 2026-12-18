@@ -462,6 +462,7 @@ export function canDispatchImplementationBlock(
 function claimedBlockState(blockState: BlockState, blockType: ManifestBlock["type"]): BlockState {
   return {
     ...blockState,
+    retryRelease: undefined,
     status: "in_progress",
     ...(blockType === "implementation"
       ? { submissionAttemptId: randomUUID(), submissionRunId: undefined }

@@ -1,7 +1,6 @@
-import { stat } from "node:fs/promises";
+import { readBlockedRecord, retryReleaseOwner } from "./autoRunRetrySnapshot.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { sameSnapshotFile } from "../package/packageSnapshotRead.js";
 import { loadRuntimeReadonly } from "../taskManager/runtimeContext.js";
 import { blockInScope, getBlock } from "../taskManager/selectors.js";
 import { unblockBlock } from "../taskManager/blockStatusMutations.js";
@@ -15,6 +14,7 @@ import type { DesktopAutoRunScope } from "./types.js";
 
 export const retryOwnerSchema = z
   .object({
+    retryBlockVersion: z.string().min(1).optional(),
     runId: z.string().min(1),
     runSessionId: z.string().min(1).nullable(),
     scope: desktopAutoRunScopeSchema,
@@ -51,7 +51,6 @@ export async function captureAutoRunRetry(
   blockRef: string,
   owner: AutoRunRetry["owner"]
 ): Promise<AutoRunRetry> {
-  const state = await stat(workspace.stateFile, { bigint: true });
   const pointer = await readLatestAutoRunStatePointer(workspace);
   const current = pointer?.selectedRunId
     ? await readRawPersistedAutoRunState(workspace, pointer.selectedRunId)
@@ -99,10 +98,8 @@ export async function captureAutoRunRetry(
     current?.updatedAt,
     current?.phase
   ]);
-  if (!sameSnapshotFile(state, await stat(workspace.stateFile, { bigint: true }))) stale();
-  const version = digest(
-    [state.dev, state.ino, state.size, state.mtimeNs, state.ctimeNs].map(String)
-  );
+  const version = (await readBlockedRecord(workspace, blockRef))?.version ?? "resolved";
+  if (version !== "resolved" && owner?.retryBlockVersion !== version) stale();
   return { requestId: randomUUID(), scope, blockRef, owner, version, runVersion };
 }
 
@@ -125,10 +122,19 @@ export async function checkAutoRunRetry(
   return true;
 }
 
-export async function commitAutoRunRetry(workspace: ProjectWorkspace, retry: AutoRunRetry) {
+export async function commitAutoRunRetry(
+  workspace: ProjectWorkspace,
+  retry: AutoRunRetry,
+  remote?: { signal?: AbortSignal }
+) {
+  const owner =
+    remote && retry.owner ? await readRawPersistedAutoRunState(workspace, retry.owner.runId) : null;
+  if (remote && !owner) stale();
+  remote?.signal?.throwIfAborted();
   await unblockBlock({
     projectRoot: workspace,
     ref: retry.blockRef,
+    ...(owner ? { retryRelease: { version: retry.version, owner: retryReleaseOwner(owner) } } : {}),
     reason: "Retry requested from Auto Run."
   });
 }

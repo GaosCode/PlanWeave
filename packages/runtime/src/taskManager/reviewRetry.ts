@@ -75,6 +75,7 @@ async function resetMaxCycleReviewsUnderCanvasLock(
       activeFeedbackId: null,
       pendingFeedbackId: null,
       blockedReason: null,
+      blockedRecordId: undefined,
       completionReason: null,
       passedWorkRevision: null
     };

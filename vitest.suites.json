@@ -508,6 +508,7 @@
         "workspaceExecutionStartServer.test.ts",
         "workspaceExecutionPreAdmissionStop.test.ts",
         "workspaceAgentEndpointBlockRetry.test.tsx",
+        "workspaceAgentEndpointRetryAdmission.test.tsx",
         "workspaceAgentEndpointReleasedStop.test.tsx",
         "workspaceAgentEndpointPreAdmissionStop.test.tsx",
         "workspaceExecutionPreSessionCrash.test.ts",

@@ -44,6 +44,8 @@ export type BlockState = {
   activeFeedbackId?: string | null;
   pendingFeedbackId?: string | null;
   blockedReason?: string | null;
+  blockedRecordId?: string;
+  retryRelease?: { owner: string; version: string };
   divergenceReason?: string | null;
   completionReason?: "passed" | "max_cycles_reached" | null;
   passedWorkRevision?: string | null;

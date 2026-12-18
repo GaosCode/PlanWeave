@@ -7,6 +7,7 @@ export function createDesktopBridgeMock(
 ): DesktopBridgeApi {
   const defaults: Partial<DesktopBridgeApi> = {
     cancelPendingAutoRunRetry: vi.fn(async () => undefined),
+    preflightAutoRunRetry: vi.fn<DesktopBridgeApi["preflightAutoRunRetry"]>(async () => undefined),
     captureAutoRunRetry: vi.fn<DesktopBridgeApi["captureAutoRunRetry"]>(
       async (_ref, scope, blockRef, owner) => ({
         scope,

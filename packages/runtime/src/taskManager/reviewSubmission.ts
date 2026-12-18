@@ -1,5 +1,6 @@
 import { resolveResultsPath } from "./resultPaths.js";
 import { createHash } from "node:crypto";
+import { createBlockedRecord } from "./blockedRecord.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -762,6 +763,7 @@ async function submitReviewResultLocked(
           activeFeedbackId: null,
           pendingFeedbackId: null,
           blockedReason: null,
+          blockedRecordId: undefined,
           completionReason: "max_cycles_reached"
         };
         releaseCurrentBlockPointers({ graph, state }, options.ref);
@@ -865,7 +867,9 @@ async function submitReviewResultLocked(
         latestReviewAttemptId: attemptId,
         activeFeedbackId: null,
         pendingFeedbackId: null,
-        blockedReason: `Review hook failed: ${error instanceof Error ? error.message : String(error)}`
+        ...createBlockedRecord(
+          `Review hook failed: ${error instanceof Error ? error.message : String(error)}`
+        )
       };
       releaseCurrentBlockPointers({ graph, state }, options.ref);
       await sealRemoteCompletion(attemptId);

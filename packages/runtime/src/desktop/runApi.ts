@@ -1,8 +1,12 @@
+import {
+  buildAutoRunSessionSummary,
+  getLatestAutoRunSummaryInWorkspace,
+  hasAutoRunInWorkspace
+} from "./autoRunSummary.js";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { killTmuxSessionsForRun } from "../autoRun/tmuxExecutor.js";
 import { isExecutorCancelledError } from "../autoRun/executorCancellation.js";
-import { listExecutorProfilesForManifest } from "../autoRun/executors.js";
 import {
   activeAgentRunRegistry,
   shutdownDesktopAgentRun,
@@ -15,7 +19,8 @@ import {
   softStopAgentCleanupWarning
 } from "../autoRun/liveControl.js";
 import { redactRunnerEventText } from "../autoRun/runnerEventRedaction.js";
-import { createAutoRunExplanation, runAutoRunStep } from "../taskManager/autoRun.js";
+import { withExplanation } from "./runRecovery.js";
+import { runAutoRunStep } from "../taskManager/autoRun.js";
 import {
   resetMaxCycleReviewsForRetryWithRollback,
   type MaxCycleReviewResetTransaction
@@ -29,10 +34,9 @@ import {
   executeDesktopAgentRunControl
 } from "./agentRunControlApi.js";
 import type { AgentRunControlRespondOutcome } from "../autoRun/agentRunControlContract.js";
-import type { PackageWorkspaceRef, ProjectWorkspace, ValidationIssue } from "../types.js";
+import type { ProjectWorkspace } from "../types.js";
 import type {
   DesktopAutoRunActivity,
-  DesktopAutoRunEventLog,
   DesktopAutoRunEventListener,
   DesktopAutoRunOptions,
   DesktopAutoRunPhase,
@@ -53,20 +57,11 @@ import {
 } from "./runStateStore.js";
 import {
   nextPersistedAutoRunId,
-  listPersistedAutoRunStatesWithDiagnostics,
   listRunDirectories,
-  readLatestPersistedAutoRunState,
-  readPersistedAutoRunEventLog,
   writePersistedAutoRunState
 } from "./runStateRepository.js";
 import { highestRunId } from "./autoRunIdReservations.js";
-import {
-  mutateAutoRunTransition,
-  recoverAllPendingTransitions,
-  recoverPendingTransition,
-  type SessionSummaryBuilder,
-  type TransitionDiagnostic
-} from "./autoRunTransition.js";
+import { mutateAutoRunTransition } from "./autoRunTransition.js";
 import {
   claimRef,
   claimRefs,
@@ -90,7 +85,7 @@ import {
   updateRunSession
 } from "../runSessions/index.js";
 import { discardRunSessionInitialization } from "../runSessions/repository.js";
-import type { RunSessionAutoRunSummary, RunSessionPhase } from "../runSessions/index.js";
+import type { RunSessionPhase } from "../runSessions/index.js";
 import {
   clearLatestAutoRunStateSelection,
   latestAutoRunStatePointerPath,
@@ -145,8 +140,6 @@ const desktopInteractionBroker: RunnerInteractionBroker = {
   requestAvailable: () => undefined
 };
 
-type DesktopRunSessionStopReason = RunSessionAutoRunSummary["stopReason"];
-
 function normalizeAutoRunOptions(options?: DesktopAutoRunOptions): Required<DesktopAutoRunOptions> {
   const executorOverride = options?.executorOverride?.trim() ?? null;
   if (options?.executorOverride != null && executorOverride === "") {
@@ -156,18 +149,6 @@ function normalizeAutoRunOptions(options?: DesktopAutoRunOptions): Required<Desk
     tmuxEnabled: options?.tmuxEnabled ?? true,
     acpRecovery: options?.acpRecovery ?? null,
     executorOverride
-  };
-}
-
-const buildAutoRunSessionSummary: SessionSummaryBuilder = async (workspace, state, eventType) =>
-  autoRunSessionSummary(workspace, state, stopReasonForAutoRunEvent(eventType));
-
-function transitionValidationIssue(diagnostic: TransitionDiagnostic): ValidationIssue {
-  return {
-    code: diagnostic.code,
-    message: diagnostic.message,
-    ...(diagnostic.path ? { path: diagnostic.path } : {}),
-    ...(diagnostic.transitionId ? { transitionId: diagnostic.transitionId } : {})
   };
 }
 
@@ -237,33 +218,6 @@ function runSessionPhaseForAutoRunPhase(phase: DesktopAutoRunPhase): RunSessionP
   return "running";
 }
 
-async function autoRunSessionSummary(
-  workspace: ProjectWorkspace,
-  state: DesktopAutoRunState,
-  stopReason: DesktopRunSessionStopReason
-): Promise<RunSessionAutoRunSummary> {
-  const { manifest } = await loadPackage(workspace);
-  const profileEvidence = state.currentExecutor
-    ? listExecutorProfilesForManifest(manifest).find(
-        (profile) => profile.name === state.currentExecutor
-      )
-    : undefined;
-  return {
-    desktopRunId: state.runId,
-    stepCount: state.stepCount,
-    parallel: manifest.execution.parallel.enabled,
-    executorOverride: state.options.executorOverride,
-    effectiveExecutor: state.currentExecutor,
-    agentId: profileEvidence?.agentId ?? null,
-    runnerKind: profileEvidence?.runnerKind ?? null,
-    stopReason
-  };
-}
-
-function stopReasonForAutoRunEvent(eventType: string): DesktopRunSessionStopReason {
-  return eventType === "step_limit_reached" ? "step_limit" : null;
-}
-
 async function appendDesktopRunSessionEvent(
   state: DesktopAutoRunState,
   eventType: string,
@@ -280,25 +234,6 @@ async function appendDesktopRunSessionEvent(
     stepCount: state.stepCount,
     ...data
   });
-}
-
-function withExplanation(
-  state: Omit<DesktopAutoRunState, "explanation"> & {
-    explanation?: DesktopAutoRunState["explanation"];
-  }
-): DesktopAutoRunState {
-  return {
-    ...state,
-    explanation: createAutoRunExplanation({
-      phase: state.phase,
-      currentRef: state.currentRef,
-      currentExecutor: state.currentExecutor,
-      latestRecordId: state.latestRecordId,
-      latestRecordPath: state.latestRecordPath,
-      latestOutputSummary: state.latestOutputSummary,
-      error: state.error
-    })
-  };
 }
 
 function emitAutoRunChanged(
@@ -591,10 +526,6 @@ function launchRunLoop(runId: string): void {
   runLoopOperations.set(runId, operation);
 }
 
-function canRehydratePersistedRun(state: DesktopAutoRunState): boolean {
-  return isRecoverableAutoRunPhase(state.phase);
-}
-
 function isRunIdConflictProtected(state: DesktopAutoRunState): boolean {
   // Ownership comes from phase policy; activeLoops is process evidence, not a second rule set.
   return isNonTerminalAutoRunPhase(state.phase);
@@ -617,7 +548,9 @@ async function stopResetTargetAutoRuns(
   const { state: latest } = await getLatestAutoRunSummaryInWorkspace(
     projectRoot,
     canvasId,
-    workspace
+    workspace,
+    memory,
+    rehydratePersistedRun
   );
   const runIds = new Set(
     memory
@@ -750,7 +683,7 @@ export async function initializeAutoRunUnderCanvasLock(
   if (runtimeResetStateFiles.has(resolve(workspace.stateFile))) {
     throw new Error("Cannot start Auto Run while runtime state reset is in progress.");
   }
-  if (await hasAutoRunInWorkspace(workspace)) {
+  if (await hasAutoRunInWorkspace(workspace, memoryForWorkspace(workspace))) {
     throw new Error("Cannot start Auto Run while another Auto Run is active.");
   }
   const { manifest } = await loadPackage(workspace);
@@ -859,22 +792,17 @@ export async function initializeAutoRunUnderCanvasLock(
   }
 }
 
-export async function authorizeAutoRunRetry(
+export async function releaseRemoteAutoRunRetry(
   workspace: ProjectWorkspace,
   retry: AutoRunRetry,
-  remote: boolean,
   signal?: AbortSignal
 ) {
-  if (!remote) {
-    await checkAutoRunRetry(workspace, retry.scope, retry);
-    return;
-  }
   if (retry.scope.kind !== "block") throw new Error("auto_run_scope_mismatch");
   await withCurrentRunSessionStorage(workspace, async () => {
-    if (await hasAutoRunInWorkspace(workspace)) throw new Error("auto_run_retry_stale");
+    if (await hasAutoRunInWorkspace(workspace, memoryForWorkspace(workspace)))
+      throw new Error("auto_run_retry_stale");
     if (await checkAutoRunRetry(workspace, retry.scope, retry)) {
-      signal?.throwIfAborted();
-      await commitAutoRunRetry(workspace, retry);
+      await commitAutoRunRetry(workspace, retry, { signal });
     }
   });
 }
@@ -1240,92 +1168,13 @@ export async function getLatestAutoRunSummaryWithDiagnostics(
 ): Promise<DesktopLatestAutoRunSummary> {
   const normalizedCanvasId = canvasId ?? null;
   const workspace = await resolveTaskCanvasWorkspace(projectRoot, normalizedCanvasId);
-  return getLatestAutoRunSummaryInWorkspace(projectRoot, normalizedCanvasId, workspace);
-}
-
-async function getLatestAutoRunSummaryInWorkspace(
-  projectRoot: string,
-  normalizedCanvasId: string | null,
-  workspace: ProjectWorkspace
-): Promise<DesktopLatestAutoRunSummary> {
-  const memory = memoryForWorkspace(workspace);
-  const latest = memory
-    .values()
-    .filter((run) => run.projectRoot === projectRoot && run.canvasId === normalizedCanvasId)
-    .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
-    .at(-1);
-  const { state: persistedLatest, diagnostics } = await readLatestPersistedAutoRunState(workspace, {
-    hasActiveLoop: memory.hasActiveLoop,
-    matches: (run) =>
-      (run.projectRoot === projectRoot || run.projectRoot === workspace.rootPath) &&
-      run.canvasId === normalizedCanvasId
-  });
-
-  // Always recover pending transitions before returning — memory hits must not skip healing.
-  const recoveryTargets = new Set<string>();
-  if (latest) recoveryTargets.add(latest.runId);
-  if (persistedLatest) recoveryTargets.add(persistedLatest.runId);
-  // Also scan for unreadable/incomplete intents on other runs (start-gate / diagnostics).
-  try {
-    const remaining = await recoverAllPendingTransitions(
-      workspace,
-      () => listRunDirectories(workspace),
-      memory.get,
-      {
-        buildSessionSummary: buildAutoRunSessionSummary,
-        onRecoveredAuthority: memory.updateRecovered
-      }
-    );
-    for (const d of remaining) {
-      diagnostics.push(transitionValidationIssue(d));
-    }
-  } catch (e) {
-    diagnostics.push({
-      code: "auto_run_transition_recovery_error",
-      message: `Transition recovery error: ${e instanceof Error ? e.message : String(e)}`
-    });
-  }
-  // Targeted recover for known latest (covers race where directory list lagged)
-  for (const runId of recoveryTargets) {
-    try {
-      const rec = await recoverPendingTransition(workspace, runId, memory.get, {
-        buildSessionSummary: buildAutoRunSessionSummary
-      });
-      if (rec.recovered && rec.authorityState) {
-        memory.updateRecovered(rec.authorityState);
-      }
-      for (const d of rec.diagnostics) {
-        if (!diagnostics.some((x) => x.code === d.code && x.message === d.message)) {
-          diagnostics.push(transitionValidationIssue(d));
-        }
-      }
-    } catch (e) {
-      diagnostics.push({
-        code: "auto_run_transition_recovery_error",
-        message: `Transition recovery error for '${runId}': ${e instanceof Error ? e.message : String(e)}`
-      });
-    }
-  }
-
-  const currentLatest = latest ? memory.get(latest.runId) : null;
-  if (currentLatest) {
-    return { state: cloneAutoRunState(currentLatest), diagnostics };
-  }
-  if (!persistedLatest) {
-    return { state: null, diagnostics };
-  }
-  // Re-read after recovery so process-interrupt derivation runs after intent healing.
-  const { state: refreshed } = await readLatestPersistedAutoRunState(workspace, {
-    hasActiveLoop: memory.hasActiveLoop,
-    matches: (run) =>
-      (run.projectRoot === projectRoot || run.projectRoot === workspace.rootPath) &&
-      run.canvasId === normalizedCanvasId
-  });
-  const display = refreshed ?? persistedLatest;
-  const state = canRehydratePersistedRun(display)
-    ? rehydratePersistedRun(display, workspace)
-    : display;
-  return { state: cloneAutoRunState(state), diagnostics };
+  return getLatestAutoRunSummaryInWorkspace(
+    projectRoot,
+    normalizedCanvasId,
+    workspace,
+    memoryForWorkspace(workspace),
+    rehydratePersistedRun
+  );
 }
 
 export async function getLatestAutoRunSummary(
@@ -1340,61 +1189,7 @@ export async function hasNonTerminalAutoRunForTarget(
   canvasId?: string | null
 ): Promise<boolean> {
   const workspace = await resolveTaskCanvasWorkspace(projectRoot, canvasId);
-  return hasAutoRunInWorkspace(workspace);
-}
-
-/**
- * Whether the workspace already has a non-terminal Auto Run that owns it.
- * Phase ownership is decided solely by {@link isNonTerminalAutoRunPhase}.
- * `activeLoops` is additional in-process loop evidence and must not redefine phase meaning.
- */
-async function hasAutoRunInWorkspace(workspace: ProjectWorkspace): Promise<boolean> {
-  const memory = memoryForWorkspace(workspace);
-  // Pending transition evidence must be inspected before any other start-gate result so
-  // diagnostics retain the transition identity even when authority state is unreadable.
-  const remaining = await recoverAllPendingTransitions(
-    workspace,
-    () => listRunDirectories(workspace),
-    memory.get,
-    {
-      buildSessionSummary: buildAutoRunSessionSummary,
-      onRecoveredAuthority: memory.updateRecovered
-    }
-  );
-  const blocking = remaining.filter(
-    (d) =>
-      d.code === "auto_run_pending_transition_unreadable" ||
-      d.code === "auto_run_pending_transition_incomplete" ||
-      d.code === "auto_run_authority_state_unreadable" ||
-      d.code.includes("heal_failed")
-  );
-  if (blocking.length > 0) {
-    throw new Error(
-      `Cannot start Auto Run because pending transition evidence is unreadable or unrecovered: ${blocking
-        .map((d) => d.message)
-        .join("; ")}`
-    );
-  }
-
-  if (
-    memory
-      .values()
-      .some((run) => isNonTerminalAutoRunPhase(run.phase) || memory.hasActiveLoop(run.runId))
-  ) {
-    return true;
-  }
-  const persisted = await listPersistedAutoRunStatesWithDiagnostics(workspace, {
-    hasActiveLoop: memory.hasActiveLoop
-  });
-  if (persisted.diagnostics.length > 0) {
-    throw new Error(
-      `Cannot start Auto Run because persisted Auto Run state is unreadable: ${persisted.diagnostics
-        .map((diagnostic) => diagnostic.message)
-        .join("; ")}`
-    );
-  }
-
-  return persisted.states.some((state) => isNonTerminalAutoRunPhase(state.phase));
+  return hasAutoRunInWorkspace(workspace, memoryForWorkspace(workspace));
 }
 
 export async function getDesktopRuntimeRefresh(
@@ -1408,14 +1203,4 @@ export async function getDesktopRuntimeRefresh(
   };
 }
 
-export async function listAutoRunEvents(
-  projectRoot: PackageWorkspaceRef,
-  canvasId: string | null | undefined,
-  runId: string
-): Promise<DesktopAutoRunEventLog> {
-  const workspace =
-    typeof projectRoot === "string"
-      ? await resolveTaskCanvasWorkspace(projectRoot, canvasId)
-      : projectRoot;
-  return readPersistedAutoRunEventLog(workspace, runId);
-}
+export { listAutoRunEvents } from "./autoRunSummary.js";

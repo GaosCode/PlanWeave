@@ -376,7 +376,7 @@ describe("auto run control hook actions", () => {
     });
     const calls: string[] = [];
     const bridge = createDesktopBridgeMock({
-      unblockBlock: vi.fn().mockImplementation(async () => {
+      preflightAutoRunRetry: vi.fn().mockImplementation(async () => {
         calls.push("unblock");
       }),
       startAutoRun: vi.fn().mockImplementation(async () => {
@@ -410,23 +410,18 @@ describe("auto run control hook actions", () => {
       await result.current.handleAutoRunClick();
     });
 
-    expect(bridge.unblockBlock).toHaveBeenCalledWith(
+    expect(bridge.preflightAutoRunRetry).toHaveBeenCalledWith(
       {
         expectedIdentity: projectInstanceIdentity(project),
         projectRoot: project.rootPath,
         canvasId: "canvas-main"
       },
-      selectedBlock.ref,
-      "Retry requested from Auto Run.",
-      {
-        remote: false,
-        retry: expect.objectContaining({
-          scope: { kind: "project" },
-          blockRef: selectedBlock.ref,
-          version: "test",
-          runVersion: "test"
-        })
-      }
+      expect.objectContaining({
+        scope: { kind: "project" },
+        blockRef: selectedBlock.ref,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
       {
@@ -1111,7 +1106,7 @@ describe("auto run control hook actions", () => {
     });
     const calls: string[] = [];
     const bridge = createDesktopBridgeMock({
-      unblockBlock: vi.fn().mockImplementation(async () => {
+      preflightAutoRunRetry: vi.fn().mockImplementation(async () => {
         calls.push("unblock");
       }),
       startAutoRun: vi.fn().mockImplementation(async () => {
@@ -1144,23 +1139,18 @@ describe("auto run control hook actions", () => {
       await result.current.handleAutoRunNextAction(result.current.autoRunNextAction!);
     });
 
-    expect(bridge.unblockBlock).toHaveBeenCalledWith(
+    expect(bridge.preflightAutoRunRetry).toHaveBeenCalledWith(
       {
         expectedIdentity: projectInstanceIdentity(project),
         projectRoot: project.rootPath,
         canvasId: "canvas-main"
       },
-      selectedBlock.ref,
-      "Retry requested from Auto Run.",
-      {
-        remote: false,
-        retry: expect.objectContaining({
-          scope: { kind: "block", blockRef: selectedBlock.ref },
-          blockRef: selectedBlock.ref,
-          version: "test",
-          runVersion: "test"
-        })
-      }
+      expect.objectContaining({
+        scope: { kind: "block", blockRef: selectedBlock.ref },
+        blockRef: selectedBlock.ref,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
       {

@@ -1,3 +1,4 @@
+import { createBlockedRecord } from "./blockedRecord.js";
 import {
   activeRemoteBlockOwnershipSchema,
   preparingRemoteBlockOwnershipSchema,
@@ -486,7 +487,7 @@ export function failRemoteBlockOwnership(options: {
   const cleared = withoutRemoteBlockOwnership(options.blockState, "blocked");
   return {
     ...cleared,
-    blockedReason: options.blockedReason,
+    ...createBlockedRecord(options.blockedReason),
     remoteOperationReceipt: receipt,
     ...(options.runId ? { lastRunId: options.runId } : {})
   };
@@ -511,7 +512,11 @@ export function restoreStoppedRemoteBlock(
       "Only the current stopped execution can be restored."
     );
   }
-  const { blockedReason: _reason, ...rest } = clearRemoteBlockOperationState(blockState);
+  const {
+    blockedReason: _reason,
+    blockedRecordId: _record,
+    ...rest
+  } = clearRemoteBlockOperationState(blockState);
   return { ...rest, status: "ready" };
 }
 
@@ -520,12 +525,13 @@ export function withoutRemoteBlockOwnership(
   blockState: BlockState,
   status: Exclude<BlockStatus, "in_progress" | "diverged">
 ): BlockState {
-  const rest = clearRemoteBlockOperationState(blockState);
+  const { blockedRecordId: _record, ...rest } = clearRemoteBlockOperationState(blockState);
   return { ...rest, status };
 }
 
 export function clearRemoteBlockOperationState(blockState: BlockState): BlockState {
   const {
+    retryRelease: _release,
     remoteOwnership: _remoteOwnership,
     remoteInterruption: _remoteInterruption,
     remoteRetryReceipt: _remoteRetryReceipt,
