@@ -1,4 +1,5 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { acceptsAutoRunSnapshot } from "../autoRunEvents";
 import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
@@ -8,7 +9,7 @@ import type {
   DesktopProjectSnapshot,
   DesktopProjectSummary,
   DesktopRunRecord,
-  ValidationIssue
+  DesktopLatestAutoRunSummary
 } from "@planweave-ai/runtime";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { Language } from "../i18n";
@@ -41,9 +42,7 @@ type UseDesktopProjectSessionArgs = {
   setSelectedRunRecord: (record: DesktopRunRecord | null) => void;
 };
 
-function clearDiagnostics(current: ValidationIssue[]) {
-  return current.length === 0 ? current : [];
-}
+const emptySummary: DesktopLatestAutoRunSummary = { state: null, diagnostics: [] };
 
 export function useDesktopProjectSession({
   captureErrorClear,
@@ -69,8 +68,12 @@ export function useDesktopProjectSession({
     projectState.selectedCanvasId
   ]);
   const [summaryOwner, setSummaryOwner] = useState(summarySelection);
-  const [autoRunState, setAutoRunState] = useState<DesktopAutoRunState | null>(null);
-  const [autoRunDiagnostics, setAutoRunDiagnostics] = useState<ValidationIssue[]>([]);
+  const [summaryState, setSummaryState] = useState(emptySummary);
+  const publishSummary = useCallback((next: DesktopLatestAutoRunSummary) => {
+    setSummaryState((previous) =>
+      acceptsAutoRunSnapshot(previous.state, next.state) ? next : previous
+    );
+  }, []);
   const initialSelectionEffectSkipped = useRef(false);
   const summaryError = useRef(setError);
   useEffect(() => {
@@ -119,8 +122,10 @@ export function useDesktopProjectSession({
         "autoRun"
       );
       if (!request.isCurrent()) return;
-      setAutoRunState(nextState);
-      setAutoRunDiagnostics(clearDiagnostics);
+      setSummaryState((previous) => ({
+        state: typeof nextState === "function" ? nextState(previous.state) : nextState,
+        diagnostics: []
+      }));
     },
     [
       projectState.beginProjectRequest,
@@ -137,8 +142,7 @@ export function useDesktopProjectSession({
       reportError: (message: string) => void = summaryError.current
     ) => {
       if (!bridge || !projectRoot || canvasId === null) {
-        setAutoRunState(null);
-        setAutoRunDiagnostics(clearDiagnostics);
+        setSummaryState(emptySummary);
         return null;
       }
       const request = projectState.beginProjectRequest({ projectRoot, canvasId }, "autoRun");
@@ -149,8 +153,7 @@ export function useDesktopProjectSession({
           canvasId
         });
         if (!request.isCurrent() || !isOwnerCurrent()) return null;
-        setAutoRunState(summary.state);
-        setAutoRunDiagnostics(summary.diagnostics);
+        publishSummary(summary);
         return summary.state;
       } catch (caught) {
         if (request.isCurrent() && isOwnerCurrent())
@@ -159,6 +162,7 @@ export function useDesktopProjectSession({
       }
     },
     [
+      publishSummary,
       projectState.beginProjectRequest,
       projectState.selectedCanvasId,
       projectState.selectedProject?.rootPath
@@ -518,8 +522,7 @@ export function useDesktopProjectSession({
 
   useEffect(() => {
     setSummaryOwner(summarySelection);
-    setAutoRunState(null);
-    setAutoRunDiagnostics(clearDiagnostics);
+    setSummaryState(emptySummary);
     void refreshLatestAutoRunSummary();
   }, [refreshLatestAutoRunSummary, summarySelection]);
 
@@ -527,14 +530,16 @@ export function useDesktopProjectSession({
     if (!projectState.runtimeRefreshSnapshot || !projectState.isRuntimeAutoRunCurrent()) {
       return;
     }
-    setAutoRunState(projectState.runtimeRefreshSnapshot.latestAutoRun);
-    setAutoRunDiagnostics(projectState.runtimeRefreshSnapshot.diagnostics);
-  }, [projectState.runtimeRefreshSnapshot, projectState.isRuntimeAutoRunCurrent]);
+    publishSummary({
+      state: projectState.runtimeRefreshSnapshot.latestAutoRun,
+      diagnostics: projectState.runtimeRefreshSnapshot.diagnostics
+    });
+  }, [projectState.runtimeRefreshSnapshot, projectState.isRuntimeAutoRunCurrent, publishSummary]);
 
   return {
     ...projectState,
-    autoRunDiagnostics: summaryOwner === summarySelection ? autoRunDiagnostics : [],
-    autoRunState: summaryOwner === summarySelection ? autoRunState : null,
+    autoRunDiagnostics: summaryOwner === summarySelection ? summaryState.diagnostics : [],
+    autoRunState: summaryOwner === summarySelection ? summaryState.state : null,
     captureTaskPanelSelection,
     clearSelectionForCanvasChange,
     clearTaskPanelSelection,

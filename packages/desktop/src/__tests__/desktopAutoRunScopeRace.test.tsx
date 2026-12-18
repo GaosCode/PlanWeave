@@ -774,3 +774,48 @@ describe("Desktop retry/reset completed operation ownership", () => {
     expect(h.refresh).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ["summary", false],
+  ["runtime", false],
+  ["summary", "same-tick"],
+  ["runtime", "same-tick"],
+  ["summary", true],
+  ["runtime", true]
+] as const)("rejects an older %s snapshot after a stop with successor %s", async (source, successor) => {
+  const h = await sessionHarness();
+  const running = h.result.current.autoRunState;
+  if (!running) throw new Error("Missing initial run");
+  const stopped = { ...running, phase: "stopped" as const, updatedAt: "2026-05-23T00:00:01.000Z" };
+  const expected = successor
+    ? autoRunState({
+        runId: "RUN-B",
+        runSessionId: "session-b",
+        statePath: "/next/state.json",
+        startedAt: successor === "same-tick" ? stopped.startedAt : "2026-05-23T00:00:02.000Z",
+        updatedAt: "2026-05-23T00:00:02.000Z"
+      })
+    : stopped;
+  act(() => h.result.current.setAutoRunState(stopped));
+  if (successor) act(() => h.result.current.setAutoRunState(expected));
+  const stale = successor === "same-tick" ? stopped : running;
+  const diagnostics = [{ code: "old", message: "Old" }];
+  if (source === "summary") {
+    vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockResolvedValueOnce({
+      state: stale,
+      diagnostics
+    });
+    await act(async () => {
+      await h.result.current.refreshLatestAutoRunSummary();
+    });
+  } else {
+    vi.mocked(h.bridge.getDesktopRuntimeRefresh).mockResolvedValueOnce({
+      latestAutoRun: stale,
+      diagnostics,
+      errors: []
+    });
+    await act(() => h.result.current.refreshRuntimeState());
+  }
+  expect(h.result.current.autoRunState).toEqual(expected);
+  expect(h.result.current.autoRunDiagnostics).toEqual([]);
+});

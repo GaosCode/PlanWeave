@@ -30,6 +30,8 @@ const bridge = vi.hoisted(() => ({
   getAutoRunState: vi.fn<DesktopBridgeApi["getAutoRunState"]>(),
   unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
   startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
+  pauseAutoRun: vi.fn<DesktopBridgeApi["pauseAutoRun"]>(),
+  resumeAutoRun: vi.fn<DesktopBridgeApi["resumeAutoRun"]>(),
   stopAutoRun: vi.fn<DesktopBridgeApi["stopAutoRun"]>()
 }));
 vi.mock("../renderer/bridge", async (original) => ({
@@ -807,4 +809,125 @@ it("clears provisional events after a rejected start", async () => {
   bridge.startAutoRun.mockResolvedValue(h.running);
   await act(() => h.result.current.startAutoRunWithScope(target));
   expect(h.result.current.autoRunState).toEqual(h.running);
+});
+
+it.each([
+  "pause",
+  "resume",
+  "stop"
+] as const)("ignores a superseded %s lookup when another run takes over", async (command) => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const current = command === "resume" ? { ...h.running, phase: "paused" as const } : h.running;
+  if (command === "resume") h.emit(current);
+  const lookup = deferred<DesktopAutoRunState>();
+  bridge.getAutoRunState.mockReturnValueOnce(lookup.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending =
+      command === "stop"
+        ? h.result.current.stopAutoRunClick()
+        : h.result.current.handleAutoRunClick();
+  });
+  h.emit(h.stopped);
+  const next = autoRunState({ runId: "next", runSessionId: "next", statePath: "/next/state.json" });
+  h.emit(next, "run_started");
+  await act(async () => {
+    lookup.resolve(current);
+    await pending;
+  });
+  expect(bridge.pauseAutoRun).not.toHaveBeenCalled();
+  expect(bridge.resumeAutoRun).not.toHaveBeenCalled();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.result.current.autoRunState).toEqual(next);
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  "pause",
+  "resume",
+  "stop"
+] as const)("does not publish a delayed %s rejection in the next run", async (command) => {
+  const h = await prepare("start", "local");
+  await h.release();
+  if (command === "resume") {
+    const paused = { ...h.running, phase: "paused" as const };
+    h.emit(paused);
+    bridge.getAutoRunState.mockResolvedValue(paused);
+  }
+  const reply = deferred<DesktopAutoRunState>();
+  const control = bridge[`${command}AutoRun`];
+  control.mockReturnValueOnce(reply.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending =
+      command === "stop"
+        ? h.result.current.stopAutoRunClick()
+        : h.result.current.handleAutoRunClick();
+  });
+  expect(control).toHaveBeenCalledOnce();
+  h.emit(h.stopped);
+  const next = autoRunState({ runId: "next", runSessionId: "next", statePath: "/next/state.json" });
+  h.emit(next, "run_started");
+  await act(async () => {
+    reply.reject(new Error("obsolete"));
+    await pending;
+  });
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(h.result.current.autoRunState).toEqual(next);
+});
+
+it("does not replay a resume reply over same-tick progress and stop", async () => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const paused = { ...h.running, phase: "paused" as const };
+  h.emit(paused);
+  bridge.getAutoRunState.mockResolvedValue(paused);
+  const reply = deferred<DesktopAutoRunState>();
+  bridge.resumeAutoRun.mockReturnValueOnce(reply.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.result.current.handleAutoRunClick();
+  });
+  h.emit(h.running, "run_resumed");
+  h.emit(h.stopped, "run_stopped");
+  const count = h.publish.mock.calls.length;
+  await act(async () => {
+    reply.resolve(h.running);
+    await pending;
+  });
+  expect(h.publish).toHaveBeenCalledTimes(count);
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it.each([
+  ["event", "reject"],
+  ["summary", "reject"],
+  ["summary", "resolve"]
+] as const)("keeps the successor after a %s takeover and a delayed start %s", async (source, mode) => {
+  const h = await prepare("start", "local");
+  const next = autoRunState({
+    runId: "next",
+    runSessionId: "session-next",
+    startedAt: "2026-05-23T00:00:02.000Z",
+    updatedAt: "2026-05-23T00:00:02.000Z",
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+  if (source === "event") {
+    h.emit(h.stopped, "run_stopped");
+    h.emit(next, "run_started");
+  } else {
+    act(() => h.result.current.setAutoRunState(next));
+  }
+  expect(h.result.current.autoRunState).toEqual(next);
+  const before = h.publish.mock.calls.length;
+  await h.release(mode === "reject" ? "obsolete startup" : undefined);
+  expect(h.result.current.autoRunState).toEqual(next);
+  expect(h.publish).toHaveBeenCalledTimes(before);
+  expect(h.setError).not.toHaveBeenCalled();
+  bridge.getAutoRunState.mockResolvedValue(next);
+  bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
 });

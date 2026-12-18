@@ -37,6 +37,25 @@ export function isAutoRunSettledPhase(phase: DesktopAutoRunPhase): boolean {
   return phase !== "running" && phase !== "pausing";
 }
 
+export function acceptsAutoRunSnapshot(
+  current: DesktopAutoRunState | null,
+  next: DesktopAutoRunState | null
+) {
+  if (!current || !next) return true;
+  if (current.runId !== next.runId) {
+    return (
+      next.startedAt > current.startedAt ||
+      (next.startedAt === current.startedAt &&
+        !(isNonTerminalAutoRunPhase(current.phase) && isResourceTerminalAutoRunPhase(next.phase)))
+    );
+  }
+  return (
+    sameAutoRunOwner(current, next) &&
+    next.updatedAt >= current.updatedAt &&
+    (!isResourceTerminalAutoRunPhase(current.phase) || isResourceTerminalAutoRunPhase(next.phase))
+  );
+}
+
 export function acceptsRunEvent(
   current: DesktopAutoRunState | null,
   next: DesktopAutoRunState,
@@ -53,11 +72,9 @@ export function acceptsRunEvent(
     );
   }
   return (
-    sameAutoRunOwner(current, next) &&
+    acceptsAutoRunSnapshot(current, next) &&
     eventType !== "run_started" &&
-    next.updatedAt >= current.updatedAt &&
-    !(terminal && current.phase === next.phase && current.updatedAt === next.updatedAt) &&
-    (!terminal || isResourceTerminalAutoRunPhase(next.phase))
+    !(terminal && current.phase === next.phase && current.updatedAt === next.updatedAt)
   );
 }
 

@@ -28,6 +28,15 @@ import {
   writeReport,
   writeReviewResult
 } from "../../../runtime/src/__tests__/promptTestHelpers";
+import {
+  getAutoRunState,
+  pauseAutoRun,
+  shutdownDesktopAutoRuns,
+  initializeAutoRunUnderCanvasLock,
+  stopAutoRun,
+  subscribeAutoRunEvents
+} from "../../../runtime/src/desktop/runApi";
+import { withCurrentRunSessionStorage } from "../../../runtime/src/runSessions/storageMutation";
 import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
 import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
 import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
@@ -40,10 +49,14 @@ const bridge = vi.hoisted(() => ({
     async () => null
   ),
   getAutoRunRetrospective: vi.fn<DesktopBridgeApi["getAutoRunRetrospective"]>(async () => null),
-  onAutoRunChanged: vi.fn(() => () => undefined),
+  onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>((listener) =>
+    subscribeAutoRunEvents(listener)
+  ),
   getBlockDetail: vi.fn<DesktopBridgeApi["getBlockDetail"]>(),
   unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
   startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
+  getAutoRunState: vi.fn<DesktopBridgeApi["getAutoRunState"]>(),
+  pauseAutoRun: vi.fn<DesktopBridgeApi["pauseAutoRun"]>(),
   stopAutoRun: vi.fn<DesktopBridgeApi["stopAutoRun"]>()
 }));
 vi.mock("../renderer/bridge", async (original) => ({
@@ -914,4 +927,105 @@ it("surfaces unrelated errors during implicit unblock", async () => {
   expect(h.setError).toHaveBeenCalledExactlyOnceWith("disk write failed");
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  "pause",
+  "stop"
+] as const)("keeps real Runtime state and UI aligned after the %s reply is delayed", async (command) => {
+  vi.stubEnv("PLANWEAVE_HOME", undefined);
+  vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
+  const { root } = await createTestWorkspace(undefined, { trustPackageExecutors: false });
+  const selectedProject = await getProjectOverview(root);
+  const workspace = await resolveTaskCanvasWorkspace(root, "default");
+  const start = () =>
+    withCurrentRunSessionStorage(workspace, () =>
+      initializeAutoRunUnderCanvasLock(workspace, root, "default", target, 1, {
+        tmuxEnabled: false
+      })
+    );
+  const running = await start();
+  const held = deferred<DesktopAutoRunState>();
+  const release = deferred<void>();
+  const read = async (state: DesktopAutoRunState) =>
+    JSON.parse(await readFile(state.statePath, "utf8"));
+  const hold = async (state: DesktopAutoRunState) => {
+    held.resolve(state);
+    await release.promise;
+    return state;
+  };
+  bridge.getAutoRunState.mockImplementation(getAutoRunState);
+  bridge.pauseAutoRun.mockImplementation(async (id, path) => hold(await pauseAutoRun(id, path)));
+  bridge.stopAutoRun.mockImplementation(async (id, path) => {
+    const state = await stopAutoRun(id, path);
+    return command === "stop" && id === running.runId ? hold(state) : state;
+  });
+  const publish = vi.fn();
+  const setError = vi.fn();
+  const h = renderHook(() => {
+    const [state, setState] = useState<DesktopAutoRunState | null>(running);
+    return useAutoRunControl(
+      defaultAutoRunControlArgs({
+        selectedProject,
+        selectedCanvasId: "default",
+        autoRunState: state,
+        setAutoRunState: (next) => {
+          publish(next);
+          setState(next);
+        },
+        setError
+      })
+    );
+  });
+  let pending!: Promise<void>;
+  try {
+    await act(async () => {
+      pending =
+        command === "pause"
+          ? h.result.current.handleAutoRunClick()
+          : h.result.current.stopAutoRunClick();
+      await Promise.race([
+        held.promise,
+        pending.then(() => {
+          throw new Error("control did not reach the response gate");
+        })
+      ]);
+    });
+    const phase = command === "pause" ? "pausing" : "stopped";
+    expect(await read(running)).toMatchObject({ phase });
+    expect(h.result.current.autoRunState?.phase).toBe(phase);
+    let next!: DesktopAutoRunState;
+    if (command === "pause") {
+      await act(() => h.result.current.stopAutoRunClick());
+    } else {
+      await act(async () => {
+        next = await start();
+      });
+    }
+    const expected =
+      command === "pause"
+        ? { runId: running.runId, phase: "stopped" }
+        : { runId: next.runId, phase: "running" };
+    expect(h.result.current.autoRunState).toMatchObject(expected);
+    const count = publish.mock.calls.length;
+    await act(async () => {
+      release.resolve();
+      await pending;
+    });
+    expect(await read(running)).toMatchObject({ runId: running.runId, phase: "stopped" });
+    expect(h.result.current.autoRunState).toMatchObject(expected);
+    expect(publish).toHaveBeenCalledTimes(count);
+    if (command === "stop") {
+      expect(await read(next)).toMatchObject(expected);
+      await act(() => h.result.current.stopAutoRunClick());
+      expect(bridge.stopAutoRun.mock.calls.map(([id]) => id)).toEqual([running.runId, next.runId]);
+      expect(await read(next)).toMatchObject({ phase: "stopped" });
+    }
+    expect(setError).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    h.unmount();
+    await shutdownDesktopAutoRuns();
+    vi.unstubAllEnvs();
+  }
 });
