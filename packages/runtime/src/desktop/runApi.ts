@@ -98,6 +98,7 @@ import {
   writeLatestAutoRunStatePointer
 } from "./runStatePointer.js";
 import {
+  acceptsAutoRunCommand,
   isInFlightAutoRunPhase,
   isNonTerminalAutoRunPhase,
   isRecoverableAutoRunPhase,
@@ -928,12 +929,8 @@ export async function pauseAutoRun(
 ): Promise<DesktopAutoRunState> {
   readOwnedAutoRunState(runId, expectedStatePath);
   return cloneAutoRunState(
-    await setState(
-      runId,
-      { phase: "pausing" },
-      "pause_requested",
-      {},
-      (authority) => authority.phase === "running"
+    await setState(runId, { phase: "pausing" }, "pause_requested", {}, (authority) =>
+      acceptsAutoRunCommand("pause", authority.phase)
     )
   );
 }
@@ -954,7 +951,7 @@ export async function resumeAutoRun(
     { phase: "running", error: null },
     "run_resumed",
     {},
-    (authority) => authority.phase === "paused" || authority.phase === "pausing"
+    (authority) => acceptsAutoRunCommand("resume", authority.phase)
   );
   if (state.phase === "running") launchRunLoop(runId);
   return cloneAutoRunState(state);

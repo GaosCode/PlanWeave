@@ -1099,7 +1099,8 @@ for (const scope of [task, project]) {
 
 it.each([
   "pause",
-  "stop"
+  "stop",
+  "stop-during-pause"
 ] as const)("keeps real Runtime state and UI aligned after the %s reply is delayed", async (command) => {
   vi.stubEnv("PLANWEAVE_HOME", undefined);
   vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
@@ -1123,6 +1124,10 @@ it.each([
     return state;
   };
   bridge.getAutoRunState.mockImplementation(getAutoRunState);
+  if (command === "stop-during-pause")
+    bridge.getAutoRunState.mockImplementationOnce(async (...args) =>
+      hold(await getAutoRunState(...args))
+    );
   bridge.pauseAutoRun.mockImplementation(async (id, path) => hold(await pauseAutoRun(id, path)));
   bridge.stopAutoRun.mockImplementation(async (id, path) => {
     const state = await stopAutoRun(id, path);
@@ -1159,6 +1164,29 @@ it.each([
         })
       ]);
     });
+    if (command === "stop-during-pause") {
+      await act(async () => {
+        await pauseAutoRun(running.runId, running.statePath);
+      });
+      expect(await read(running)).toMatchObject({ phase: "pausing" });
+      expect(h.result.current.autoRunState?.phase).toBe("pausing");
+      await act(async () => {
+        release.resolve();
+        await pending;
+      });
+      expect(bridge.stopAutoRun.mock.calls.map(([id, path]) => [id, path])).toEqual([
+        [running.runId, running.statePath]
+      ]);
+      const stopped = {
+        runId: running.runId,
+        runSessionId: running.runSessionId,
+        phase: "stopped"
+      };
+      expect(await read(running)).toMatchObject(stopped);
+      expect(h.result.current.autoRunState).toMatchObject(stopped);
+      expect(setError).not.toHaveBeenCalled();
+      return;
+    }
     const phase = command === "pause" ? "pausing" : "stopped";
     expect(await read(running)).toMatchObject({ phase });
     expect(h.result.current.autoRunState?.phase).toBe(phase);

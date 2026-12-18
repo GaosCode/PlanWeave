@@ -967,6 +967,90 @@ it.each([
   expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
 });
 
+it.each([
+  "pausing",
+  "paused",
+  "manual"
+] as const)("keeps Stop valid while the same owner enters %s during lookup", async (phase) => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const gate = deferred<DesktopAutoRunState>();
+  bridge.getAutoRunState.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.result.current.stopAutoRunClick();
+  });
+  const retained = { ...h.running, phase };
+  h.emit(retained);
+  await act(async () => {
+    gate.resolve(retained);
+    await pending;
+  });
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    h.running.runId,
+    h.running.statePath,
+    identity
+  );
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  "lookup",
+  "dispatch"
+] as const)("reports a current Stop %s rejection after pausing", async (stage) => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const gate = deferred<DesktopAutoRunState>();
+  const method = stage === "lookup" ? bridge.getAutoRunState : bridge.stopAutoRun;
+  method.mockReturnValueOnce(gate.promise);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.result.current.stopAutoRunClick();
+  });
+  h.emit({ ...h.running, phase: "paused" });
+  await act(async () => {
+    gate.reject(new Error("still active"));
+    await pending;
+  });
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("still active");
+  expect(h.result.current.autoRunState?.phase).toBe("paused");
+  await h.stop();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it("coalesces repeated ordinary Stop while the same owner is stopping", async () => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const gate = deferred<DesktopAutoRunState>();
+  bridge.stopAutoRun.mockReturnValueOnce(gate.promise);
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  await act(async () => {
+    first = h.result.current.stopAutoRunClick();
+  });
+  await act(async () => {
+    second = h.result.current.stopAutoRunClick();
+  });
+  await act(async () => {
+    gate.resolve(h.stopped);
+    await Promise.all([first, second]);
+  });
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it("permits an explicit Stop for a completed owner", async () => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const completed = { ...h.running, phase: "completed" as const };
+  h.emit(completed);
+  bridge.getAutoRunState.mockResolvedValue(completed);
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
 function successorRun(tied = false) {
   return autoRunState({
     runId: "next",

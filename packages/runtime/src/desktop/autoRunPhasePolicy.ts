@@ -66,3 +66,16 @@ export function isResourceTerminalAutoRunPhase(phase: DesktopAutoRunPhase): bool
 export function isInFlightAutoRunPhase(phase: DesktopAutoRunPhase): boolean {
   return AUTO_RUN_PHASE_POLICY[phase].inFlight;
 }
+
+export function acceptsAutoRunCommand(
+  command: "pause" | "resume" | "stop",
+  phase: DesktopAutoRunPhase,
+  requestedPhase = phase
+): boolean {
+  if (command === "pause") return phase === "running";
+  if (command === "resume") return phase === "paused" || phase === "pausing";
+  return (
+    isNonTerminalAutoRunPhase(phase) ||
+    (requestedPhase === phase && isResourceTerminalAutoRunPhase(phase) && phase !== "stopped")
+  );
+}

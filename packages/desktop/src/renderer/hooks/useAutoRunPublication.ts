@@ -4,6 +4,7 @@ import type {
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
 import {
+  acceptsAutoRunCommand,
   assertAutoRunOwner,
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase,
@@ -176,6 +177,10 @@ export function useAutoRunPublication({
     });
   }, [applyAutoRunState, captureSelection, retireStart, selectedCanvasId, selectedProject]);
 
+  const stopping = useRef<{
+    owner: DesktopAutoRunState;
+    request: ReturnType<CaptureSelection>;
+  } | null>(null);
   const controlExistingAutoRun = useCallback(
     async (
       command: "pause" | "resume" | "stop",
@@ -186,8 +191,20 @@ export function useAutoRunPublication({
       if (!bridge || !selectedProject) return;
       const ownsView = () =>
         published.current !== null && sameAutoRunOwner(owner, published.current);
-      if (!cancelledStart && (!ownsView() || owner.phase !== published.current?.phase)) return;
+      const validCommand = () =>
+        published.current &&
+        ownsView() &&
+        acceptsAutoRunCommand(command, published.current.phase, owner.phase);
+      if (!cancelledStart && !validCommand()) return;
+      const ordinaryStop = command === "stop" && !cancelledStart;
+      if (
+        ordinaryStop &&
+        stopping.current?.request.isCurrent() &&
+        sameAutoRunOwner(owner, stopping.current.owner)
+      )
+        return;
       const request = cancelledStart ?? captureSelection(true);
+      if (ordinaryStop) stopping.current = { owner, request };
       const stillCurrent = () =>
         request.isCurrent() && (ownsView() || (cancelledStart && ownsStartView(cancelledStart)));
       let confirmed: DesktopAutoRunState | undefined;
@@ -206,8 +223,7 @@ export function useAutoRunPublication({
         const current = cancellation
           ? await bridge.getAutoRunState(runId, cancellation)
           : await bridge.getAutoRunState(runId);
-        if (!cancelledStart && (!stillCurrent() || owner.phase !== published.current?.phase))
-          return;
+        if (!cancelledStart && (!stillCurrent() || !validCommand())) return;
         if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
         assertAutoRunOwner(owner, current);
         if (cancelledStart) {
@@ -218,6 +234,14 @@ export function useAutoRunPublication({
           }
           if (!isNonTerminalAutoRunPhase(current.phase)) throw new Error("auto_run_scope_mismatch");
           confirmed = current;
+        } else if (!acceptsAutoRunCommand(command, current.phase, owner.phase)) {
+          if (
+            acceptsAutoRunSnapshot(published.current, current) &&
+            (sameAutoRunVersion(owner, published.current) ||
+              isResourceTerminalAutoRunPhase(current.phase))
+          )
+            await applyAutoRunState(current);
+          return;
         }
         const atDispatch = published.current;
         const next =
@@ -233,14 +257,21 @@ export function useAutoRunPublication({
         const latest = published.current;
         if (latest && sameAutoRunOwner(latest, owner)) {
           if (!acceptsAutoRunSnapshot(latest, next)) return;
-          if (!sameAutoRunVersion(latest, atDispatch) && next.updatedAt <= latest.updatedAt) return;
+          if (
+            !sameAutoRunVersion(latest, atDispatch) &&
+            next.updatedAt <= latest.updatedAt &&
+            !(isNonTerminalAutoRunPhase(latest.phase) && isResourceTerminalAutoRunPhase(next.phase))
+          )
+            return;
         }
         await applyAutoRunState(next);
       } catch (caught) {
-        if (stillCurrent() && (cancelledStart || owner.phase === published.current?.phase)) {
+        if (stillCurrent() && (cancelledStart || validCommand())) {
           if (confirmed && !cancelledStart?.receivedRunEvent) await applyAutoRunState(confirmed);
           setError(caught instanceof Error ? caught.message : String(caught));
         }
+      } finally {
+        if (stopping.current?.request === request) stopping.current = null;
       }
     },
     [applyAutoRunState, captureSelection, ownsStartView, selectedProject, setError]

@@ -28,6 +28,7 @@ export {
   sameAutoRunScope
 } from "./desktop/autoRunIdentity.js";
 export {
+  acceptsAutoRunCommand,
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase
 } from "./desktop/autoRunPhasePolicy.js";
