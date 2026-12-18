@@ -128,7 +128,8 @@ export function buildAutoRunNextActionDescriptor(
       return descriptor({
         ...base,
         command: "retry_ref",
-        enabled: Boolean(ref),
+        enabled:
+          Boolean(ref) && (context.state ?? context.retrospective)?.retryBlock?.eligible !== false,
         disabledReason: context.noRefReason,
         label: context.labels.retryRef
       });

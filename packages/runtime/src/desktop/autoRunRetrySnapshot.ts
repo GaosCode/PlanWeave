@@ -1,3 +1,6 @@
+import { readLatestAutoRunStatePointer } from "./runStatePointer.js";
+import { listPersistedAutoRunStates, readRawPersistedAutoRunState } from "./runStateRepository.js";
+import { sameAutoRunOwner } from "./autoRunIdentity.js";
 import { stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { readState } from "../state.js";
@@ -42,10 +45,11 @@ export async function readBlockedRecord(
       (block.status === "ready" || block.status === "planned") &&
       release.owner === retryReleaseOwner(display)
     )
-      return { version: release.version, reason: null };
+      return { version: release.version, reason: null, blocked: false };
     return undefined;
   }
-  if (block.blockedRecordId) return { version: block.blockedRecordId, reason: block.blockedReason };
+  if (block.blockedRecordId)
+    return { version: block.blockedRecordId, blocked: true, reason: block.blockedReason ?? null };
   const before = await stat(stateFile, { bigint: true });
   const legacy = (await readState(stateFile)).blocks[ref];
   if (
@@ -60,31 +64,77 @@ export async function readBlockedRecord(
     version: createHash("sha256")
       .update(JSON.stringify([ref, ...stamp]))
       .digest("hex"),
-    reason: block.blockedReason
+    blocked: true,
+    reason: block.blockedReason ?? null
   };
 }
 
-export async function withRetrySnapshot(workspace: ProjectWorkspace, state: DesktopAutoRunState) {
-  if (state.phase !== "blocked" && state.phase !== "failed") return state;
-  const ref = state.explanation.nextAction.ref ?? state.currentRef;
+export function effectiveAutoRunForCanvas(
+  candidate: DesktopAutoRunState,
+  projectRoot: string,
+  canvasId: string | null
+) {
+  return (
+    candidate.projectRoot === projectRoot &&
+    candidate.canvasId === canvasId &&
+    candidate.stepCount > 0
+  );
+}
+
+export async function readRetryRuns(workspace: ProjectWorkspace, runId?: string) {
+  const pointer = await readLatestAutoRunStatePointer(workspace);
+  const current = pointer?.selectedRunId
+    ? await readRawPersistedAutoRunState(workspace, pointer.selectedRunId)
+    : (await listPersistedAutoRunStates(workspace))[0];
+
+  const effective =
+    current &&
+    current.phase === "completed" &&
+    current.stepCount === 0 &&
+    runId &&
+    runId !== current.runId
+      ? (await listPersistedAutoRunStates(workspace)).find((run) =>
+          effectiveAutoRunForCanvas(run, current.projectRoot, current.canvasId)
+        )
+      : current;
+  return { current, effective, selectedRunId: pointer?.selectedRunId };
+}
+
+function retryRef(state: DesktopAutoRunState) {
+  if (state.phase !== "blocked" && state.phase !== "failed") return null;
+  return state.explanation.nextAction.ref ?? state.currentRef;
+}
+
+export async function withRecordedRetryVersion(
+  workspace: ProjectWorkspace,
+  state: DesktopAutoRunState
+) {
+  const ref = retryRef(state);
+  if (!ref) return state;
+  const record = await readBlockedRecord(workspace, ref);
+  return record ? { ...state, retryBlockVersion: record.version } : state;
+}
+
+export async function withRetrySnapshot(
+  workspace: ProjectWorkspace,
+  state: DesktopAutoRunState,
+  historical = false
+) {
+  const ref = retryRef(state);
   if (!ref) return state;
   const record = await readBlockedRecord(workspace, ref, state);
-  if (!record || record.version === state.retryBlockVersion) return state;
-  const error = record.reason ?? state.error;
-  const latestOutputSummary = error ?? state.latestOutputSummary;
+  let eligible = record?.blocked === true;
+  if (eligible && historical) {
+    const { effective } = await readRetryRuns(workspace, state.runId);
+    eligible =
+      !!effective &&
+      sameAutoRunOwner(state, effective) &&
+      effective.updatedAt === state.updatedAt &&
+      effective.phase === state.phase;
+  }
   return {
     ...state,
-    retryBlockVersion: record.version,
-    error,
-    latestOutputSummary,
-    explanation: {
-      ...state.explanation,
-      error,
-      latestOutputSummary,
-      nextAction: {
-        ...state.explanation.nextAction,
-        message: error ?? state.explanation.nextAction.message
-      }
-    }
+    retryBlockVersion: record?.version,
+    retryBlock: { ref, reason: record?.reason ?? null, eligible }
   };
 }

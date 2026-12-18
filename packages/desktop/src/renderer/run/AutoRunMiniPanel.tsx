@@ -318,6 +318,7 @@ export function AutoRunMiniPanel({
     return () => window.clearInterval(timer);
   }, [liveRun, liveRunId]);
 
+  const retryBlock = autoRunState?.retryBlock ?? autoRunRetrospective?.retryBlock;
   const explanation = autoRunState?.explanation ?? null;
   const showFailureDetails = isFailureState(autoRunState);
   const liveElapsedMs = liveRun
@@ -477,6 +478,14 @@ export function AutoRunMiniPanel({
                 </Button>
               </div>
             </DisclosureSection>
+          ) : null}
+          {retryBlock?.reason ? (
+            <div
+              className="rounded-md border bg-muted/40 p-2 text-xs break-words"
+              data-testid="auto-run-current-block-reason"
+            >
+              {t("currentBlockReason")} · {retryBlock.ref} · {retryBlock.reason}
+            </div>
           ) : null}
           <AutoRunActionRow
             action={autoRunNextAction}

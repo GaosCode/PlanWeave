@@ -1,6 +1,11 @@
 import { readState, writeState } from "../../../runtime/src/state";
 import { writePersistedAutoRunState } from "../../../runtime/src/desktop/runStateRepository";
-import { getLatestAutoRunRetrospective } from "../../../runtime/src/desktop/autoRunRetrospectiveApi";
+import { join } from "node:path";
+import { autoRunRoot } from "../../../runtime/src/desktop/runStateStore";
+import {
+  getAutoRunRetrospective,
+  getLatestAutoRunRetrospective
+} from "../../../runtime/src/desktop/autoRunRetrospectiveApi";
 import {
   bridge,
   target,
@@ -428,13 +433,16 @@ for (const nextReason of [reason, "NEW dependency missing"]) {
     expect(refreshed?.retryBlockVersion).toBeTruthy();
     expect(refreshed?.retryBlockVersion).not.toEqual(first.retryBlockVersion);
     expect(refreshed).toMatchObject({
-      error: nextReason,
-      explanation: { error: nextReason, nextAction: { ref: sibling.blockRef, message: nextReason } }
+      error: first.error,
+      latestOutputSummary: first.latestOutputSummary,
+      explanation: first.explanation,
+      retryBlock: { ref: sibling.blockRef, reason: nextReason, eligible: true }
     });
     const history = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
     expect(history).toMatchObject({
       blockedRef: sibling.blockRef,
-      failedReason: nextReason,
+      failedReason: first.error,
+      retryBlock: { ref: sibling.blockRef, reason: nextReason, eligible: true },
       retryBlockVersion: refreshed?.retryBlockVersion
     });
     await act(async () => h.current().setAutoRunState(refreshed));
@@ -576,4 +584,74 @@ it.each([
     expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
     );
+});
+
+it("keeps resolved historical errors readable while disabling the old retry", async () => {
+  const h = await renderRetry("local", "sibling");
+  await unblockBlock({ projectRoot: h.ref.projectRoot, ref: sibling.blockRef, reason: "Fixed" });
+  const raw = await h.disk();
+  const history = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+  expect(history).toMatchObject({
+    failedReason: reason,
+    retryBlock: { ref: sibling.blockRef, reason: null, eligible: false }
+  });
+  expect(history?.retryBlockVersion).toBeUndefined();
+  const state = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  expect(state).toMatchObject({ error: reason, retryBlock: history?.retryBlock });
+  await act(async () => h.current().setAutoRunState(state));
+  expect(h.current().autoRunNextAction).toMatchObject({ command: "retry_ref", enabled: false });
+  expect(await h.disk()).toBe(raw);
+});
+
+it.each([
+  false,
+  true
+])("preserves run A facts after a different block record with successor=%s", async (successor) => {
+  const h = await renderRetry("local", "sibling");
+  const first = h.current().autoRunState;
+  if (!first) throw new Error("Missing A");
+  const root = h.ref.projectRoot;
+  const workspace = await resolveTaskCanvasWorkspace(root, canvasId);
+  const replacement = "B only reason";
+  await replaceBlockedRecord(root, sibling.blockRef, replacement);
+  const block = (await readState(workspace.stateFile)).blocks[sibling.blockRef];
+  if (successor) {
+    const runId = "DESKTOP-RUN-0001";
+    const dir = autoRunRoot(workspace, runId);
+    await writePersistedAutoRunState({
+      ...first,
+      runId,
+      retryBlockVersion: block.blockedRecordId,
+      statePath: join(dir, "state.json"),
+      eventLogPath: join(dir, "events.ndjson"),
+      startedAt: "2026-05-24T00:00:00.000Z",
+      updatedAt: "2026-05-24T00:00:00.000Z",
+      error: replacement,
+      latestOutputSummary: replacement,
+      explanation: { ...first.explanation, error: replacement }
+    });
+  }
+  const raw = await h.disk();
+  const previous = await getAutoRunRetrospective(root, canvasId, first.runId);
+  expect(previous).toMatchObject({
+    runId: first.runId,
+    failedReason: reason,
+    blockedRef: sibling.blockRef
+  });
+  expect(previous).toMatchObject({
+    retryBlock: { ref: sibling.blockRef, reason: replacement, eligible: !successor }
+  });
+  const latest = await getLatestAutoRunRetrospective(root, canvasId);
+  expect(latest).toMatchObject({
+    failedReason: successor ? replacement : reason,
+    retryBlock: { ref: sibling.blockRef, reason: replacement, eligible: true }
+  });
+  const live = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  expect(live).toMatchObject({
+    error: successor ? replacement : reason,
+    latestOutputSummary: successor ? replacement : first.latestOutputSummary,
+    retryBlockVersion: block.blockedRecordId,
+    explanation: { error: successor ? replacement : reason }
+  });
+  expect(await h.disk()).toBe(raw);
 });

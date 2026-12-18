@@ -36,8 +36,11 @@ export type DesktopRuntimeResetResult = ResetRuntimeStateResult & {
   stoppedAutoRunIds: string[];
 };
 
+type AutoRunRetryBlock = { ref: string; reason: string | null; eligible: boolean };
+
 export type DesktopAutoRunState = {
   retryBlockVersion?: string;
+  retryBlock?: AutoRunRetryBlock;
   runId: string;
   runSessionId?: string | null;
   projectRoot: string;
@@ -142,7 +145,10 @@ export type DesktopAutoRunEventLog = {
 };
 
 export type DesktopAutoRunRetrospectiveSummary = {
+  statePath?: string;
+  eventLogPath?: string;
   retryBlockVersion?: string;
+  retryBlock?: AutoRunRetryBlock;
   runId: string;
   runSessionId: string | null;
   projectRoot: string;

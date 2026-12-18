@@ -1,4 +1,4 @@
-import { withRetrySnapshot } from "./autoRunRetrySnapshot.js";
+import { effectiveAutoRunForCanvas, withRetrySnapshot } from "./autoRunRetrySnapshot.js";
 import { createAutoRunExplanation } from "../taskManager/autoRun.js";
 import type { ProjectWorkspace, ValidationIssue } from "../types.js";
 import { resolveTaskCanvasWorkspace } from "./canvasApi.js";
@@ -200,7 +200,7 @@ async function buildAutoRunRetrospective(
   state: DesktopAutoRunState,
   stateReadDiagnostics: ValidationIssue[] = []
 ): Promise<DesktopAutoRunRetrospectiveSummary> {
-  const clonedState = await withRetrySnapshot(workspace, cloneAutoRunState(state));
+  const clonedState = await withRetrySnapshot(workspace, cloneAutoRunState(state), true);
   const eventLog = await readPersistedAutoRunEventLog(workspace, clonedState.runId);
   const diagnostics: ValidationIssue[] = [
     ...stateReadDiagnostics,
@@ -213,6 +213,9 @@ async function buildAutoRunRetrospective(
   const explanation = refreshedExplanation(clonedState);
   return {
     ...(clonedState.retryBlockVersion ? { retryBlockVersion: clonedState.retryBlockVersion } : {}),
+    ...(clonedState.retryBlock ? { retryBlock: clonedState.retryBlock } : {}),
+    statePath: clonedState.statePath,
+    eventLogPath: clonedState.eventLogPath,
     runId: clonedState.runId,
     runSessionId: clonedState.runSessionId ?? null,
     projectRoot: clonedState.projectRoot,
@@ -253,18 +256,6 @@ export async function getAutoRunRetrospective(
     );
   }
   return buildAutoRunRetrospective(workspace, state);
-}
-
-export function effectiveAutoRunForCanvas(
-  candidate: DesktopAutoRunState,
-  projectRoot: string,
-  canvasId: string | null
-) {
-  return (
-    candidate.projectRoot === projectRoot &&
-    candidate.canvasId === canvasId &&
-    candidate.stepCount > 0
-  );
 }
 
 export async function getLatestAutoRunRetrospective(

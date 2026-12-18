@@ -175,7 +175,10 @@ describe("AutoRunMiniPanel", () => {
       <AutoRunMiniPanel
         autoRunNextAction={nextAction}
         autoRunRetrospective={null}
-        autoRunState={createFailedAutoRunState()}
+        autoRunState={{
+          ...createFailedAutoRunState(),
+          retryBlock: { ref: "T-001#B-001", reason: "B only reason", eligible: true }
+        }}
         runtimeOperationsAllowed={true}
         canStop={true}
         executorPreflight={{
@@ -211,6 +214,9 @@ describe("AutoRunMiniPanel", () => {
       })
     );
     expect(screen.getByTestId("auto-run-error")).toHaveTextContent("Executor failed");
+    expect(screen.getByTestId("auto-run-current-block-reason")).toHaveTextContent(
+      "Current block reason · T-001#B-001 · B only reason"
+    );
     expect(screen.getByTestId("auto-run-command")).toHaveTextContent(
       "planweave run --scope block --block T-001#B-001"
     );

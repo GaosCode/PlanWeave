@@ -1,4 +1,4 @@
-import { withRetrySnapshot } from "./autoRunRetrySnapshot.js";
+import { withRecordedRetryVersion } from "./autoRunRetrySnapshot.js";
 import {
   withCurrentRunSessionStorage,
   withCurrentRunSessionReadRepair
@@ -856,7 +856,7 @@ export async function mutateAutoRunTransition(
     const committed = await commitTransitionUnlocked({
       workspace: input.workspace,
       previous: authority,
-      next: await withRetrySnapshot(input.workspace, next),
+      next: await withRecordedRetryVersion(input.workspace, next),
       eventType: input.eventType,
       data: input.data ?? {},
       buildSessionSummary: input.buildSessionSummary,

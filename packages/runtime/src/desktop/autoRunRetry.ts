@@ -1,4 +1,4 @@
-import { readBlockedRecord, retryReleaseOwner } from "./autoRunRetrySnapshot.js";
+import { readRetryRuns, readBlockedRecord, retryReleaseOwner } from "./autoRunRetrySnapshot.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { loadRuntimeReadonly } from "../taskManager/runtimeContext.js";
@@ -6,9 +6,7 @@ import { blockInScope, getBlock } from "../taskManager/selectors.js";
 import { unblockBlock } from "../taskManager/blockStatusMutations.js";
 import type { ProjectWorkspace } from "../types.js";
 import { desktopAutoRunScopeSchema } from "./types/desktopRunInputSchemas.js";
-import { readLatestAutoRunStatePointer } from "./runStatePointer.js";
-import { listPersistedAutoRunStates, readRawPersistedAutoRunState } from "./runStateRepository.js";
-import { effectiveAutoRunForCanvas } from "./autoRunRetrospectiveApi.js";
+import { readRawPersistedAutoRunState } from "./runStateRepository.js";
 import { sameAutoRunScope } from "./autoRunIdentity.js";
 import type { DesktopAutoRunScope } from "./types.js";
 
@@ -51,22 +49,8 @@ export async function captureAutoRunRetry(
   blockRef: string,
   owner: AutoRunRetry["owner"]
 ): Promise<AutoRunRetry> {
-  const pointer = await readLatestAutoRunStatePointer(workspace);
-  const current = pointer?.selectedRunId
-    ? await readRawPersistedAutoRunState(workspace, pointer.selectedRunId)
-    : (await listPersistedAutoRunStates(workspace))[0];
-  if (!current && (pointer?.selectedRunId || owner)) stale();
-  const effective =
-    current &&
-    current.phase === "completed" &&
-    current.stepCount === 0 &&
-    owner &&
-    owner.runId !== current.runId &&
-    !owner.statePath
-      ? (await listPersistedAutoRunStates(workspace)).find((run) =>
-          effectiveAutoRunForCanvas(run, current.projectRoot, current.canvasId)
-        )
-      : current;
+  const { current, effective, selectedRunId } = await readRetryRuns(workspace, owner?.runId);
+  if (!current && (selectedRunId || owner)) stale();
   if (
     current &&
     (!owner ||
