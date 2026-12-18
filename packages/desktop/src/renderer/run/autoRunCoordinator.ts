@@ -1,5 +1,6 @@
 import type {
   DesktopAutoRunEvent,
+  DesktopAutoRunRetrospectiveSummary,
   DesktopAutoRunState,
   DesktopLatestAutoRunSummary
 } from "@planweave-ai/runtime";
@@ -15,6 +16,8 @@ import {
   matchingRunEvent,
   recordStartCandidate,
   retiredAutoRunOwners,
+  sameRetrySnapshot,
+  autoRunHistoryKey,
   sameAutoRunVersion
 } from "../autoRunEvents";
 
@@ -59,6 +62,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
   const localStart: { current: AutoRunStartObservation | null } = { current: null };
   let revision = 0;
   let verification = 0;
+  let acceptsRetry: ((next: DesktopAutoRunState) => boolean) | null = null;
   const listeners = new Set<() => void>();
   function retire(start: AutoRunStartObservation) {
     localStart.current = null;
@@ -149,6 +153,8 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     }
     if (!sameAutoRunVersion(current, next) || input.kind === "reset") revision++;
     retired = retiredAutoRunOwners(retired, current, next);
+    if (input.kind === "reset" || (next && acceptsRetry && !acceptsRetry(next)))
+      acceptsRetry = null;
     summary = snapshot;
     for (const listener of listeners) listener();
     return "published";
@@ -181,6 +187,26 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           sameAutoRunOwner(owner, summary.state));
     },
     ownsStartView,
+    retryAuthority(
+      state: DesktopAutoRunState | null,
+      history: DesktopAutoRunRetrospectiveSummary | null
+    ) {
+      const matches = (next: DesktopAutoRunState) =>
+        sameAutoRunVersion(state, next) || sameRetrySnapshot(history, next);
+      acceptsRetry = !summary.state || matches(summary.state) ? matches : null;
+      return {
+        current(latest: DesktopAutoRunRetrospectiveSummary | null) {
+          if (acceptsRetry !== matches) return false;
+          if (!latest) return true;
+          return history
+            ? autoRunHistoryKey(latest) === autoRunHistoryKey(history)
+            : sameRetrySnapshot(latest, state);
+        },
+        release() {
+          if (acceptsRetry === matches) acceptsRetry = null;
+        }
+      };
+    },
     commandAuthority(
       command: "pause" | "resume" | "stop",
       owner: DesktopAutoRunState,

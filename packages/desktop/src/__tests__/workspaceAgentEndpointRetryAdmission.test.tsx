@@ -1,3 +1,5 @@
+import { coordinatorView } from "./helpers/workspaceExecutionConversationFixture";
+import { autoRunState } from "./helpers/autoRunControlHarness";
 import { readState, writeState } from "../../../runtime/src/state";
 import { writePersistedAutoRunState } from "../../../runtime/src/desktop/runStateRepository";
 import { join } from "node:path";
@@ -18,7 +20,13 @@ import {
   resolveOnDisk
 } from "./workspaceAgentEndpointBlockRetryFixture";
 import { act } from "@testing-library/react";
-import { resolveTaskCanvasWorkspace, type DesktopAutoRunState } from "@planweave-ai/runtime";
+import { writeReport } from "../../../runtime/src/__tests__/promptTestHelpers";
+import {
+  claimBlock,
+  submitBlockResult,
+  resolveTaskCanvasWorkspace,
+  type DesktopAutoRunState
+} from "@planweave-ai/runtime";
 import { expect, it } from "vitest";
 import {
   releaseRemoteAutoRunRetry,
@@ -654,4 +662,281 @@ it.each([
     explanation: { error: successor ? replacement : reason }
   });
   expect(await h.disk()).toBe(raw);
+});
+for (const reload of [false, true]) {
+  it.each([
+    "local",
+    "online"
+  ] as const)(`continues a %s historical retry when its live snapshot arrives before admission returns (reload=${reload})`, async (endpoint) => {
+    const h = await renderRetry(endpoint, "sibling", false, "canvas");
+    bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(h.summary);
+    await act(async () => h.rerender({ activeCanvas: canvasId }));
+    expect(h.current().autoRunState).toBeNull();
+    expect(h.current().autoRunRetrospective?.runId).toBe(h.summary.runId);
+    h.api.startWorkspaceExecution.mockRejectedValueOnce(new Error("Test remote refused"));
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const hold = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    if (endpoint === "local") {
+      const check = bridge.preflightAutoRunRetry.getMockImplementation();
+      if (!check) throw new Error("Missing Runtime preflight");
+      bridge.preflightAutoRunRetry.mockImplementationOnce(async (...args) => {
+        await check(...args);
+        await hold();
+      });
+    } else {
+      const unblock = bridge.unblockBlock.getMockImplementation();
+      if (!unblock) throw new Error("Missing Runtime unblock");
+      bridge.unblockBlock.mockImplementationOnce(async (...args) => {
+        const result = await unblock(...args);
+        await hold();
+        return result;
+      });
+    }
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = h.retry();
+      await entered.promise;
+    });
+    const latest = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+    expect(latest?.runId).toBe(h.summary.runId);
+    await act(async () => h.current().setAutoRunState(latest));
+    if (reload) {
+      const history = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+      expect(history?.nextAction.message).not.toBe(h.summary.nextAction.message);
+      expect(history?.retryBlockVersion).toBe(h.summary.retryBlockVersion);
+      bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(history);
+      await act(async () => h.current().setAutoRunState(null));
+      expect(h.current().autoRunRetrospective).toEqual(history);
+    }
+    await act(async () => {
+      release.resolve();
+      await pending;
+    });
+    expect(
+      endpoint === "local" ? bridge.preflightAutoRunRetry : bridge.unblockBlock
+    ).toHaveBeenCalledOnce();
+    if (endpoint === "local") h.expectStarted(sibling);
+    else {
+      expect(bridge.startAutoRun).not.toHaveBeenCalled();
+      expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
+      );
+    }
+    expect(await h.read()).toMatchObject({ status: "ready" });
+  });
+}
+
+it.each([
+  "local",
+  "online"
+] as const)("keeps a %s retry across repeated live and historical refreshes", async (endpoint) => {
+  const h = await renderRetry(endpoint, "sibling");
+  const gate = deferred<void>(),
+    entered = deferred<void>();
+  const capture = bridge.captureAutoRunRetry.getMockImplementation();
+  if (!capture) throw new Error("Missing Runtime capture");
+  bridge.captureAutoRunRetry.mockImplementationOnce(async (...args) => {
+    const token = await capture(...args);
+    entered.resolve();
+    await gate.promise;
+    return token;
+  });
+  h.api.startWorkspaceExecution.mockRejectedValueOnce(new Error("Test remote refused"));
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.retry();
+    await entered.promise;
+  });
+  const history = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+  if (!history) throw new Error("Missing history");
+  const current = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  for (const state of [null, current, structuredClone(current), null]) {
+    if (!state)
+      bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(structuredClone(history));
+    await act(async () => h.current().setAutoRunState(state));
+  }
+  expect(h.current().autoRunRetrospective).toMatchObject({ runId: history.runId });
+  await act(async () => {
+    gate.resolve();
+    await pending;
+  });
+  expect(bridge.captureAutoRunRetry).toHaveBeenCalledOnce();
+  if (endpoint === "local") h.expectStarted(sibling);
+  else {
+    expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+    expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
+    );
+  }
+  expect(await h.read()).toMatchObject({ status: "ready" });
+});
+
+it.each([
+  "owner",
+  "session",
+  "scope",
+  "path",
+  "version",
+  "stop",
+  "canvas"
+] as const)("retires a historical retry after %s changes even when the old history returns", async (mode) => {
+  const h = await renderRetry("online", "sibling", false, "canvas");
+  bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(h.summary);
+  await act(async () => h.rerender({ activeCanvas: canvasId }));
+  const gate = deferred<void>(),
+    entered = deferred<void>();
+  const capture = bridge.captureAutoRunRetry.getMockImplementation();
+  if (!capture) throw new Error("Missing Runtime capture");
+  bridge.captureAutoRunRetry.mockImplementationOnce(async (...args) => {
+    const token = await capture(...args);
+    entered.resolve();
+    await gate.promise;
+    return token;
+  });
+  const raw = await h.disk();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.retry();
+    await entered.promise;
+  });
+  const current = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  if (!current) throw new Error("Missing run");
+  if (mode === "stop") await act(h.stop);
+  else if (mode === "canvas") await act(async () => h.rerender({ activeCanvas: "elsewhere" }));
+  else {
+    const other = { ...current };
+    if (mode === "owner") other.runId = "DESKTOP-RUN-0002";
+    if (mode === "session") other.runSessionId = "SESSION-0002";
+    if (mode === "scope") other.scope = project;
+    if (mode === "path") other.statePath += "-other";
+    if (mode === "version") other.retryBlockVersion = "changed";
+    await act(async () => h.current().setAutoRunState(other));
+    bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(h.summary);
+    await act(async () => h.current().setAutoRunState(null));
+  }
+  await act(async () => {
+    gate.resolve();
+    await pending;
+  });
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(await h.disk()).toBe(raw);
+});
+
+it.each([
+  false,
+  true
+])("uses the effective historical retry after a no-work completion with resolved=%s", async (resolved) => {
+  const h = await renderRetry("local", "sibling");
+  const first = h.current().autoRunState;
+  if (!first) throw new Error("Missing blocked run");
+  const root = h.ref.projectRoot;
+  if (resolved) await unblockBlock({ projectRoot: root, ref: sibling.blockRef, reason: "Fixed" });
+  const workspace = await resolveTaskCanvasWorkspace(root, canvasId);
+  const runId = "DESKTOP-RUN-0001";
+  const dir = autoRunRoot(workspace, runId);
+  const next = autoRunState({
+    runId,
+    projectRoot: root,
+    canvasId,
+    phase: "completed",
+    stepCount: 0,
+    statePath: join(dir, "state.json"),
+    eventLogPath: join(dir, "events.ndjson"),
+    startedAt: "2026-05-24T00:00:00.000Z",
+    updatedAt: "2026-05-24T00:00:00.000Z"
+  });
+  await writePersistedAutoRunState(next);
+  const history = await getLatestAutoRunRetrospective(root, canvasId);
+  expect(history).toMatchObject({ runId: first.runId, retryBlock: { eligible: !resolved } });
+  bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(history);
+  await act(async () => h.current().setAutoRunState(next));
+  expect(h.current().autoRunNextAction).toMatchObject({ command: "retry_ref", enabled: !resolved });
+  await act(h.retry);
+  if (!resolved) h.expectStarted(sibling);
+  else {
+    expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  }
+});
+
+it("requires confirmed cancellation after a rejected remote retry before a manual restart", async () => {
+  const h = await renderRetry("online", "sibling");
+  const old = h.current().autoRunNextAction;
+  if (!old) throw new Error("Missing retry");
+  const start = h.api.startWorkspaceExecution;
+  const cancel = h.api.cancelWorkspaceExecutionStart;
+  start.mockRejectedValueOnce(new Error("Test remote refused"));
+  cancel.mockResolvedValueOnce({
+    version: "planweave.workspace-start-cancellation/v1",
+    confirmed: false
+  });
+  await act(h.retry);
+  expect(h.setError).toHaveBeenCalledWith(expect.stringContaining("Test remote refused"));
+  expect(h.current().endpointScopeRunPhase).toBe("cancel_failed");
+  expect(await h.read()).toMatchObject({ status: "ready" });
+  await act(() => h.run(sibling));
+  expect(start).toHaveBeenCalledOnce();
+  cancel.mockResolvedValueOnce({
+    version: "planweave.workspace-start-cancellation/v1",
+    confirmed: true
+  });
+  await act(h.stop);
+  expect(cancel.mock.calls[1]).toEqual(cancel.mock.calls[0]);
+  const latest = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  await act(async () => h.current().setAutoRunState(latest));
+  expect(h.current().autoRunNextAction).toMatchObject({ command: "retry_ref", enabled: false });
+  await act(() => h.current().handleAutoRunNextAction(old));
+  expect(start).toHaveBeenCalledOnce();
+  const view = coordinatorView(
+    "operation-1",
+    sibling.blockRef,
+    [
+      {
+        version: "planweave.execution-event/v1",
+        eventId: "terminal",
+        observedAt: "2026-08-30T00:00:01.000Z",
+        runSessionId: "SESSION-0001",
+        scope: sibling,
+        source: {
+          target: "remote",
+          operationId: "operation-1",
+          executionAttemptId: "attempt-1",
+          cursor: 1
+        },
+        type: "run_terminal",
+        data: { outcome: "completed" }
+      }
+    ],
+    { eventCursor: 1 }
+  );
+  start.mockImplementationOnce(async ({ blockRef }) => {
+    const projectRoot = h.ref.projectRoot;
+    await claimBlock({ projectRoot, ref: blockRef });
+    await submitBlockResult({
+      projectRoot,
+      ref: blockRef,
+      reportPath: await writeReport(projectRoot, "retry.md")
+    });
+    return {
+      ...view,
+      session: { ...view.session, phase: "completed", finishedAt: "2026-08-30T00:00:01.000Z" }
+    };
+  });
+  await act(() => h.run(sibling));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(start.mock.calls[1][0]).toMatchObject({
+    blockRef: sibling.blockRef,
+    agentEndpointId: "peer"
+  });
+  expect(h.current().endpointScopeRunPhase).toBe("completed");
+  expect(await h.read()).toMatchObject({ status: "completed" });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
 });

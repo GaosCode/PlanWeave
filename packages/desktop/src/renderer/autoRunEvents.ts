@@ -45,6 +45,8 @@ export function autoRunHistoryKey(summary: DesktopAutoRunRetrospectiveSummary) {
     summary.canvasId,
     summary.runId,
     summary.runSessionId,
+    summary.statePath,
+    summary.eventLogPath,
     summary.scope,
     summary.phase,
     summary.startedAt,
@@ -54,7 +56,10 @@ export function autoRunHistoryKey(summary: DesktopAutoRunRetrospectiveSummary) {
     summary.latestRecordPath,
     summary.blockedRef,
     summary.retryBlockVersion,
-    summary.nextAction
+    summary.nextAction.kind,
+    summary.nextAction.ref,
+    summary.nextAction.command,
+    summary.nextAction.targetPath
   ]);
 }
 
@@ -70,6 +75,8 @@ export function matchesAutoRunHistory(
     (!state ||
       (summary.runId === state.runId &&
         (summary.runSessionId ?? null) === (state.runSessionId ?? null) &&
+        (!summary.statePath || summary.statePath === state.statePath) &&
+        (!summary.eventLogPath || summary.eventLogPath === state.eventLogPath) &&
         summary.retryBlockVersion === state.retryBlockVersion &&
         sameAutoRunScope(summary.scope, state.scope)))
   );
@@ -80,17 +87,49 @@ export function missingAutoRunStateError(caught: unknown, runId: string): boolea
   return message.includes(`Auto Run '${runId}'`) && message.includes("auto_run_state_missing");
 }
 
-function autoRunRevision(state: DesktopAutoRunState) {
+function autoRunRevision(state: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary) {
   return JSON.stringify([
     state.startedAt,
     state.updatedAt,
     state.phase,
     state.stepCount,
-    state.currentRef,
+    "blockedRef" in state ? state.blockedRef : state.currentRef,
     state.latestRecordId,
     state.latestRecordPath,
     state.retryBlockVersion
   ]);
+}
+
+export function sameRetrySnapshot(
+  summary: DesktopAutoRunRetrospectiveSummary | null,
+  state: DesktopAutoRunState | null
+) {
+  if (!summary?.statePath || !summary.eventLogPath || !summary.retryBlockVersion || !state)
+    return false;
+  return (
+    sameAutoRunOwner(
+      { ...summary, statePath: summary.statePath, eventLogPath: summary.eventLogPath },
+      state
+    ) &&
+    autoRunRevision(summary) === autoRunRevision(state) &&
+    summary.nextAction.kind === state.explanation.nextAction.kind &&
+    summary.nextAction.ref === state.explanation.nextAction.ref
+  );
+}
+
+export function autoRunRetryOwner(
+  owner: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary | null
+) {
+  if (!owner) return null;
+  return {
+    ...(owner.retryBlockVersion ? { retryBlockVersion: owner.retryBlockVersion } : {}),
+    runId: owner.runId,
+    runSessionId: owner.runSessionId ?? null,
+    scope: owner.scope,
+    ...(owner.statePath && owner.eventLogPath
+      ? { statePath: owner.statePath, eventLogPath: owner.eventLogPath }
+      : {})
+  };
 }
 
 export function autoRunVersionKey(autoRunState: DesktopAutoRunState | null) {

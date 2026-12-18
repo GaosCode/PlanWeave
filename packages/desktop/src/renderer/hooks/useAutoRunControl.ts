@@ -19,7 +19,7 @@ import {
   matchesAutoRunHistory,
   missingAutoRunStateError,
   isActiveAutoRunState,
-  sameAutoRunVersion,
+  autoRunRetryOwner,
   autoRunHistoryKey,
   autoRunVersionKey
 } from "../autoRunEvents";
@@ -248,15 +248,16 @@ export function useAutoRunControl({
       : null;
   const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
   const source = useMemo(() => ({ historyOwner, historyKey }), [historyOwner, historyKey]);
-  const currentSource = useRef({ historyOwner, source });
+  const currentSource = useRef({ historyOwner, source, retryHistory });
   useLayoutEffect(() => {
-    currentSource.current = { historyOwner, source };
-  }, [historyOwner, source]);
+    currentSource.current = { historyOwner, source, retryHistory };
+  }, [historyOwner, source, retryHistory]);
 
   type PendingScope = AutoRunStartObservation & {
     local: boolean;
     preflightingRetry?: string;
     retryId?: string;
+    retryCurrent?: () => boolean;
     endpoint?: boolean;
   };
   const pendingScope = useRef<PendingScope | null>(null);
@@ -486,7 +487,7 @@ export function useAutoRunControl({
     noScopeReason: t("selectBlockFirst"),
     retrospective: autoRunRetrospective,
     selectedScopeReady: Boolean(selectedAutoRunScope()),
-    state: autoRunState
+    state: retryHistory ? null : autoRunState
   });
   const availableAction =
     baseAutoRunNextAction &&
@@ -508,26 +509,10 @@ export function useAutoRunControl({
         desktopCanvasReference(selectedProject, selectedCanvasId),
         scope,
         ref,
-        owner
-          ? {
-              ...(owner.retryBlockVersion ? { retryBlockVersion: owner.retryBlockVersion } : {}),
-              runId: owner.runId,
-              runSessionId: owner.runSessionId ?? null,
-              scope: owner.scope,
-              ...("statePath" in owner
-                ? { statePath: owner.statePath, eventLogPath: owner.eventLogPath }
-                : {})
-            }
-          : null
+        autoRunRetryOwner(owner)
       );
     },
     [retryHistory, autoRunState, selectedCanvasId, selectedProject, t]
-  );
-  const retryCurrent = useCallback(
-    () =>
-      currentSource.current.source === source &&
-      sameAutoRunVersion(published.current, autoRunState),
-    [autoRunState, published, source]
   );
   const releaseRemoteRetry = useCallback(
     async (retry: AutoRunRetry) => {
@@ -584,7 +569,7 @@ export function useAutoRunControl({
           const current = () =>
             request.isCurrent() &&
             !pending?.cancelled &&
-            retryCurrent() &&
+            pending?.retryCurrent?.() &&
             canRetryBlockedRef(scope, ref);
           if (!current()) return null;
           if (scope.kind === "block" || !startAutoRunScope) {
@@ -628,7 +613,10 @@ export function useAutoRunControl({
           caught.message.includes("auto_run_retry_aborted")
         )
           return null;
-        if (ownsStartView(observation) && (!retry || retryCurrent() || pending?.cancelled))
+        if (
+          ownsStartView(observation) &&
+          (!retry || pending?.retryCurrent?.() || pending?.cancelled)
+        )
           setError(caught instanceof Error ? caught.message : String(caught));
         return null;
       } finally {
@@ -650,7 +638,6 @@ export function useAutoRunControl({
       setError,
       tmuxMonitoringEnabled,
       canRetryBlockedRef,
-      retryCurrent,
       startAutoRunScope
     ]
   );
@@ -694,6 +681,9 @@ export function useAutoRunControl({
           cancelled: false,
           endpoint: Boolean(startAutoRunScope)
         };
+        const authority = ref ? published.retryAuthority(autoRunState, retryHistory) : null;
+        const retryCurrent = () => authority?.current(currentSource.current.retryHistory) === true;
+        request.retryCurrent = retryCurrent;
         const ownsSource = ref ? retryCurrent : published.captureVersion(selectedRun);
         const canStart = () => request.isCurrent() && !request.cancelled && ownsSource();
         pendingScope.current = request;
@@ -779,6 +769,7 @@ export function useAutoRunControl({
         } finally {
           if (startAutoRunScope && request.isCurrent() && !lifecycleReported)
             setEndpointScopeRunPhase(null);
+          authority?.release();
           if (pendingScope.current === request) pendingScope.current = null;
         }
         return;
@@ -796,8 +787,8 @@ export function useAutoRunControl({
       startLocalAutoRunWithScope,
       canRetryBlockedRef,
       captureRetry,
+      retryHistory,
       published,
-      retryCurrent,
       cancelRetry,
       releaseRemoteRetry,
       clearRun
