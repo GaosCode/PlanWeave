@@ -737,3 +737,74 @@ it("ignores the previous owner's late terminal event after its successor pauses"
   h.emit(h.stopped);
   expect(h.publish.mock.calls).toEqual([[h.stopped], [next]]);
 });
+
+it.each([
+  { runSessionId: "other" },
+  { scope: sibling },
+  { statePath: "/other/state.json" },
+  { eventLogPath: "/other/events.ndjson" },
+  { canvasId: "other" }
+])("retains the confirmed terminal owner behind a conflicting first event %o", async (patch) => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, phase: "failed", ...patch }, "run_failed");
+  h.emit(h.stopped, "run_stopped");
+  h.emit(h.stopped, "run_stopped");
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(h.publish.mock.calls.filter(([state]) => state.phase === "stopped")).toEqual([
+    [h.stopped]
+  ]);
+  expect(h.publish).not.toHaveBeenCalledWith(h.running);
+});
+
+it.each([
+  "manual",
+  "paused",
+  "pausing"
+] as const)("keeps a matching %s update even if another session emits first", async (phase) => {
+  const h = await prepare("start", "local");
+  const update = { ...h.running, phase };
+  h.emit({ ...h.stopped, phase: "failed", runSessionId: "other" }, "run_failed");
+  h.emit(update);
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(update);
+  expect(h.publish).not.toHaveBeenCalledWith(h.running);
+});
+
+it("does not stop an owner whose terminal event followed a conflicting event", async () => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, phase: "failed", runSessionId: "other" }, "run_failed");
+  h.emit(h.stopped, "run_stopped");
+  await h.stop();
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+});
+
+it("does not replay a newly confirmed candidate over a successor", async () => {
+  const h = await prepare("start", "local");
+  const next = autoRunState({
+    runId: "successor",
+    runSessionId: "session-next",
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+  h.emit({ ...h.stopped, phase: "failed", runSessionId: "other" }, "run_failed");
+  h.emit(h.stopped, "run_stopped");
+  h.emit(next, "run_started");
+  const publications = h.publish.mock.calls.length;
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(next);
+  expect(h.publish).toHaveBeenCalledTimes(publications);
+});
+
+it("clears provisional events after a rejected start", async () => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, phase: "failed", runSessionId: "other" }, "run_failed");
+  h.emit(h.stopped, "run_stopped");
+  await h.release("start failed");
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("start failed");
+  bridge.startAutoRun.mockResolvedValue(h.running);
+  await act(() => h.result.current.startAutoRunWithScope(target));
+  expect(h.result.current.autoRunState).toEqual(h.running);
+});

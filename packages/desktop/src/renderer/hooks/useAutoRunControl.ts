@@ -3,7 +3,6 @@ import {
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase,
   projectInstanceIdentity,
-  sameAutoRunOwner,
   sameAutoRunScope
 } from "@planweave-ai/runtime/browser";
 import {
@@ -24,7 +23,12 @@ import type {
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
 import {
+  acceptsRunEvent,
   autoRunEventMatchesProjectCanvas,
+  hasTerminalEvent,
+  isActiveAutoRunState,
+  matchingRunEvent,
+  recordStartCandidate,
   shouldRefreshGraphForAutoRunEvent
 } from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -97,40 +101,6 @@ type FloatingControlViewport = {
 };
 
 const floatingControlInset = 12;
-
-function acceptsRunEvent(
-  current: DesktopAutoRunState | null,
-  next: DesktopAutoRunState,
-  eventType: string
-) {
-  if (!current) return true;
-  const terminal = isResourceTerminalAutoRunPhase(current.phase);
-  if (current.runId !== next.runId) {
-    if (isActiveAutoRunState(current) || next.startedAt < current.startedAt) return false;
-    return (
-      next.startedAt > current.startedAt ||
-      eventType === "run_started" ||
-      (terminal && isNonTerminalAutoRunPhase(next.phase))
-    );
-  }
-  return (
-    sameAutoRunOwner(current, next) &&
-    eventType !== "run_started" &&
-    next.updatedAt >= current.updatedAt &&
-    (!terminal || isResourceTerminalAutoRunPhase(next.phase))
-  );
-}
-
-function terminalEvent(
-  events: readonly DesktopAutoRunState[] | undefined,
-  owner: DesktopAutoRunState
-) {
-  return events?.find((event) => sameAutoRunOwner(owner, event));
-}
-
-function isActiveAutoRunState(state: DesktopAutoRunState | null): boolean {
-  return state?.phase === "running" || state?.phase === "pausing";
-}
 
 function isValidControlPosition(
   position: FloatingControlPosition | null | undefined
@@ -310,7 +280,7 @@ export function useAutoRunControl({
     cancelled: boolean;
     unblockingRetry?: string;
     receivedRunEvent?: DesktopAutoRunState;
-    terminalEvents?: DesktopAutoRunState[];
+    candidates?: DesktopAutoRunState[];
   };
   const pendingScope = useRef<PendingScope | null>(null);
   const localStart = useRef<PendingScope | null>(null);
@@ -381,7 +351,7 @@ export function useAutoRunControl({
         if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
         assertAutoRunOwner(owner, current);
         if (cancelledStart) {
-          if (terminalEvent(cancelledStart.terminalEvents, owner)) return;
+          if (hasTerminalEvent(cancelledStart.candidates, owner)) return;
           if (isResourceTerminalAutoRunPhase(current.phase)) {
             if (request.isCurrent()) await applyAutoRunState(current);
             return;
@@ -398,7 +368,7 @@ export function useAutoRunControl({
         if (!request.isCurrent()) return;
         confirmed = undefined;
         assertAutoRunOwner(owner, next);
-        if (terminalEvent(cancelledStart?.terminalEvents, owner)) return;
+        if (hasTerminalEvent(cancelledStart?.candidates, owner)) return;
         await applyAutoRunState(next);
       } catch (caught) {
         if (request.isCurrent()) {
@@ -528,11 +498,15 @@ export function useAutoRunControl({
       if (
         event.runId !== event.state.runId ||
         event.phase !== event.state.phase ||
-        !request.matchesRun(event.state) ||
-        !acceptsRunEvent(published.current, event.state, event.eventType)
+        !request.matchesRun(event.state)
       )
         return;
       const pending = localStart.current;
+      if (pending?.isCurrent()) {
+        pending.candidates ??= [];
+        recordStartCandidate(pending.candidates, event);
+      }
+      if (!acceptsRunEvent(published.current, event.state, event.eventType)) return;
       if (pending?.isCurrent()) {
         const previous = pending.receivedRunEvent;
         if (
@@ -546,10 +520,6 @@ export function useAutoRunControl({
           setEndpointScopeRunPhase(null);
         }
         pending.receivedRunEvent = event.state;
-        if (isResourceTerminalAutoRunPhase(event.state.phase)) {
-          pending.terminalEvents ??= [];
-          pending.terminalEvents.unshift(event.state);
-        }
       }
       void applyAutoRunState(event.state, {
         refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
@@ -710,6 +680,14 @@ export function useAutoRunControl({
           options?.stepLimit ?? 20,
           { tmuxEnabled: tmuxMonitoringEnabled }
         );
+        const candidate = matchingRunEvent(observation.candidates, started);
+        const latest = observation.receivedRunEvent;
+        const canPublish =
+          request.isCurrent() &&
+          localStart.current === observation &&
+          (!latest ||
+            latest.runId === started.runId ||
+            (!candidate && latest.startedAt <= started.startedAt));
         if (pending?.cancelled) {
           if (
             !started.runId ||
@@ -719,16 +697,21 @@ export function useAutoRunControl({
             !sameAutoRunScope(scope, started.scope)
           )
             throw new Error("auto_run_scope_mismatch");
+          if (candidate && isResourceTerminalAutoRunPhase(candidate.phase)) {
+            if (canPublish && candidate !== latest)
+              await applyAutoRunState(candidate, { refreshDerivedState: true });
+            return null;
+          }
           await controlExistingAutoRun("stop", started, pending);
           return null;
         }
         if (!request.isCurrent()) return null;
-        const latest = observation.receivedRunEvent;
-        if (latest && sameAutoRunOwner(started, latest)) return latest;
-        const terminal = terminalEvent(observation.terminalEvents, started);
-        if (terminal) return terminal;
-        if (localStart.current !== observation || (latest && latest.startedAt > started.startedAt))
-          return started;
+        if (candidate) {
+          if (canPublish && candidate !== latest)
+            await applyAutoRunState(candidate, { refreshDerivedState: true });
+          return candidate;
+        }
+        if (!canPublish) return started;
         await applyAutoRunState(started);
         return started;
       } catch (caught) {
