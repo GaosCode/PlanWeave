@@ -41,6 +41,15 @@ export const stateSchemaDocument: SchemaDocument<"state"> = {
         activeFeedbackId: "string | null, optional",
         pendingFeedbackId: "string | null, optional",
         blockedReason: "string | null, optional",
+        blockedRecordId:
+          "optional UUID identifying one blocked occurrence. Replaced on each new block and removed on release. Legacy records may omit it.",
+        retryRelease: {
+          description:
+            "Optional remote retry receipt on a ready or planned block. Correlates a release with its run until claim, reset or a new block. Legacy records may omit it. It cannot authorize another release.",
+          owner: "SHA-256 digest of the releasing run snapshot",
+          version:
+            "UUID of the released blocked record or SHA-256 snapshot digest for a legacy record"
+        },
         divergenceReason: "string | null, optional",
         completionReason: ["passed", "max_cycles_reached", null],
         passedWorkRevision: "string | null, optional",

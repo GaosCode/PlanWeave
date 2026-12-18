@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Command } from "commander";
+import { describe, expect, it, vi } from "vitest";
 import {
   layoutSchemaDocument as runtimeLayoutSchemaDocument,
   manifestSchemaDocument as runtimeManifestSchemaDocument,
@@ -8,7 +9,7 @@ import {
   stateSchemaDocument as runtimeStateSchemaDocument
 } from "@planweave-ai/runtime";
 import { formatCliHelp, planweaveHelpTopics } from "../commands/help.js";
-import { formatSchemaHelp, schemaDocuments } from "../commands/schema.js";
+import { formatSchemaHelp, schemaDocuments, registerSchemaCommand } from "../commands/schema.js";
 
 describe("planweave CLI help and schema output", () => {
   it("prints PlanWeave-specific help topics for agent CLI workflows", () => {
@@ -145,4 +146,32 @@ describe("planweave CLI help and schema output", () => {
     expect(schemaDocuments.state).toBe(runtimeStateSchemaDocument);
     expect(schemaDocuments.layout).toBe(runtimeLayoutSchemaDocument);
   });
+});
+
+it.each([
+  "state",
+  "all"
+])("documents persisted retry identities in schema %s and JSON", async (topic) => {
+  const program = new Command();
+  registerSchemaCommand(program);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    await program.parseAsync(["schema", topic, "--json"], { from: "user" });
+    const output = JSON.parse(log.mock.calls[0][0]);
+    const state =
+      topic === "state"
+        ? output
+        : output.topics.find((entry: { name: string }) => entry.name === "state");
+    const block = state.schema.blocks["[blockRef]"];
+    expect(block.blockedRecordId).toMatch(/optional.*UUID.*legacy/i);
+    expect(block.retryRelease).toMatchObject({
+      description: expect.stringMatching(/optional.*remote.*(ready|planned)/i),
+      owner: expect.stringMatching(/SHA-256/i),
+      version: expect.stringMatching(/UUID.*SHA-256/i)
+    });
+    expect(formatSchemaHelp(topic)).toContain('"blockedRecordId"');
+    expect(formatSchemaHelp(topic)).toContain('"retryRelease"');
+  } finally {
+    log.mockRestore();
+  }
 });
