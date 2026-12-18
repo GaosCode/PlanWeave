@@ -64,6 +64,11 @@ export function useDesktopProjectSession({
     isCurrent: () => boolean;
     clear: () => void;
   } | null>(null);
+  const summarySelection = JSON.stringify([
+    projectState.selectedProject && projectInstanceIdentity(projectState.selectedProject),
+    projectState.selectedCanvasId
+  ]);
+  const [summaryOwner, setSummaryOwner] = useState(summarySelection);
   const [autoRunState, setAutoRunState] = useState<DesktopAutoRunState | null>(null);
   const [autoRunDiagnostics, setAutoRunDiagnostics] = useState<ValidationIssue[]>([]);
   const initialSelectionEffectSkipped = useRef(false);
@@ -512,10 +517,11 @@ export function useDesktopProjectSession({
   ]);
 
   useEffect(() => {
+    setSummaryOwner(summarySelection);
     setAutoRunState(null);
     setAutoRunDiagnostics(clearDiagnostics);
     void refreshLatestAutoRunSummary();
-  }, [refreshLatestAutoRunSummary]);
+  }, [refreshLatestAutoRunSummary, summarySelection]);
 
   useEffect(() => {
     if (!projectState.runtimeRefreshSnapshot || !projectState.isRuntimeAutoRunCurrent()) {
@@ -527,8 +533,8 @@ export function useDesktopProjectSession({
 
   return {
     ...projectState,
-    autoRunDiagnostics,
-    autoRunState,
+    autoRunDiagnostics: summaryOwner === summarySelection ? autoRunDiagnostics : [],
+    autoRunState: summaryOwner === summarySelection ? autoRunState : null,
     captureTaskPanelSelection,
     clearSelectionForCanvasChange,
     clearTaskPanelSelection,

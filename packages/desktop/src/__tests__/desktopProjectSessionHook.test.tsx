@@ -518,6 +518,44 @@ function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): Desk
 }
 
 describe("desktop project session hook", () => {
+  it("clears and reloads the run when a project instance replaces the same path", async () => {
+    const next = deferred<{ state: null; diagnostics: [] }>();
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce({ diagnostics: [], state: latestAutoRunState() })
+      .mockReturnValueOnce(next.promise);
+    vi.stubGlobal(
+      "planweave",
+      createDesktopBridgeMock({ getLatestAutoRunSummaryWithDiagnostics: load })
+    );
+    vi.resetModules();
+    const { useDesktopProjectSession } = await import("../renderer/hooks/useDesktopProjectSession");
+    const projectState = projectStateFixture();
+    const { result, rerender } = renderHook(
+      (selectedProject) =>
+        useDesktopProjectSession({
+          captureErrorClear: () => vi.fn(),
+          clearSelectedBlockRecords: vi.fn(),
+          language: "zh-CN",
+          projectState: { ...projectState, selectedProject },
+          selectBlock: vi.fn(),
+          setActiveView: vi.fn(),
+          setBlockInspectorOpen: vi.fn(),
+          setError: vi.fn(),
+          setSelectedBlock: vi.fn(),
+          setSelectedRunRecord: vi.fn()
+        }),
+      { initialProps: project }
+    );
+    await act(async () => undefined);
+    expect(result.current.autoRunState?.runId).toBe("RUN-001");
+    rerender({ ...project, createdAt: "2026-05-24T00:00:00.000Z" });
+    expect(result.current.autoRunState).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => next.resolve({ state: null, diagnostics: [] }));
+    expect(result.current.autoRunState).toBeNull();
+  });
+
   it("coordinates project/canvas switching through Desktop Project Session actions", async () => {
     const bridge = createDesktopBridgeMock({
       getLatestAutoRunSummaryWithDiagnostics: vi.fn().mockResolvedValue({

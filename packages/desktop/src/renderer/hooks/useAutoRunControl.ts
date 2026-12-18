@@ -6,7 +6,15 @@ import {
   sameAutoRunOwner,
   sameAutoRunScope
 } from "@planweave-ai/runtime/browser";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import type * as React from "react";
 import type {
   DesktopAutoRunRetrospectiveSummary,
@@ -184,6 +192,8 @@ function positionFromPointer(
   );
 }
 
+const actionOwner = Symbol("autoRunActionOwner");
+
 export function useAutoRunControl({
   autoRunState,
   captureErrorClear,
@@ -234,8 +244,6 @@ export function useAutoRunControl({
   const [autoRunControlElement, setAutoRunControlElement] = useState<HTMLDivElement | null>(null);
   const [autoRunControlViewport, setAutoRunControlViewport] =
     useState<FloatingControlViewport | null>(null);
-  const [autoRunRetrospective, setAutoRunRetrospective] =
-    useState<DesktopAutoRunRetrospectiveSummary | null>(null);
 
   const captureSelection = useAutoRunSelectionGuard(
     selectedProject?.rootPath ?? null,
@@ -246,6 +254,33 @@ export function useAutoRunControl({
       startAutoRunScope?.scopeIdentity
     ])
   );
+
+  const runKey =
+    autoRunState &&
+    JSON.stringify([
+      autoRunState.projectRoot,
+      autoRunState.canvasId,
+      autoRunState.runId,
+      autoRunState.runSessionId,
+      autoRunState.statePath,
+      autoRunState.eventLogPath,
+      autoRunState.scope,
+      autoRunState.phase,
+      autoRunState.stepCount,
+      autoRunState.currentRef,
+      autoRunState.updatedAt
+    ]);
+  const historyOwner = useMemo(() => ({ captureSelection, runKey }), [captureSelection, runKey]);
+  const [history, setAutoRunRetrospective] = useState<{
+    owner: typeof historyOwner;
+    summary: DesktopAutoRunRetrospectiveSummary;
+  } | null>(null);
+  const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
+  const source = autoRunRetrospective && !autoRunState ? history : historyOwner;
+  const currentSource = useRef({ historyOwner, source });
+  useLayoutEffect(() => {
+    currentSource.current = { historyOwner, source };
+  }, [historyOwner, source]);
 
   type PendingScope = ReturnType<typeof captureSelection> & {
     local: boolean;
@@ -386,12 +421,15 @@ export function useAutoRunControl({
     };
   }, [autoRunControlElement]);
 
-  useEffect(() => {
+  const loadHistory = useEffectEvent((owner: typeof historyOwner) => {
     if (!bridge || !selectedProject || selectedCanvasId === null || activeRunId) {
       setAutoRunRetrospective(null);
       return;
     }
     let cancelled = false;
+    const selection = owner.captureSelection();
+    const current = () =>
+      !cancelled && selection.isCurrent() && currentSource.current.historyOwner === owner;
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
     const publishErrorIfCurrent = captureErrorClear("background");
     const shouldUseLatestEffectiveRun =
@@ -402,12 +440,26 @@ export function useAutoRunControl({
         : bridge.getLatestAutoRunRetrospective(ref);
     void loadRetrospective
       .then((summary) => {
-        if (!cancelled) {
-          setAutoRunRetrospective(summary);
+        if (!current()) return;
+        if (
+          !summary ||
+          summary.projectRoot !== selectedProject.rootPath ||
+          summary.canvasId !== selectedCanvasId ||
+          (autoRunState &&
+            !shouldUseLatestEffectiveRun &&
+            (summary.runId !== autoRunState.runId ||
+              (summary.runSessionId ?? null) !== (autoRunState.runSessionId ?? null) ||
+              !sameAutoRunScope(summary.scope, autoRunState.scope)))
+        ) {
+          setAutoRunRetrospective(null);
+          return;
         }
+        setAutoRunRetrospective((previous) =>
+          previous?.owner === owner && previous.summary === summary ? previous : { owner, summary }
+        );
       })
       .catch((caught) => {
-        if (!cancelled) {
+        if (current()) {
           if (autoRunRunId && missingAutoRunStateError(caught, autoRunRunId)) {
             setAutoRunRetrospective(null);
             setAutoRunState(null);
@@ -422,17 +474,8 @@ export function useAutoRunControl({
     return () => {
       cancelled = true;
     };
-  }, [
-    activeRunId,
-    autoRunRunId,
-    autoRunState?.phase,
-    autoRunState?.stepCount,
-    captureErrorClear,
-    selectedCanvasId,
-    selectedProject,
-    setAutoRunState,
-    setError
-  ]);
+  });
+  useEffect(() => loadHistory(historyOwner), [historyOwner]);
 
   useEffect(() => {
     if (!bridge || !selectedProject) {
@@ -533,7 +576,7 @@ export function useAutoRunControl({
     selectedScopeReady: Boolean(selectedAutoRunScope()),
     state: autoRunState
   });
-  const autoRunNextAction =
+  const availableAction =
     baseAutoRunNextAction &&
     !runtimeStartAllowed &&
     ["start", "resume", "retry_ref"].includes(baseAutoRunNextAction.command)
@@ -543,6 +586,7 @@ export function useAutoRunControl({
           disabledReason: startDisabledReason
         }
       : baseAutoRunNextAction;
+  const autoRunNextAction = availableAction && { ...availableAction, [actionOwner]: source };
 
   const unblockRetry = useCallback(
     async (ref: string) => {
@@ -824,6 +868,11 @@ export function useAutoRunControl({
 
   const handleAutoRunNextAction = useCallback(
     async (action: AutoRunNextActionDescriptor) => {
+      if (
+        source !== currentSource.current.source ||
+        (actionOwner in action && action[actionOwner] !== source)
+      )
+        return;
       if (!action.enabled) {
         return;
       }
@@ -889,6 +938,7 @@ export function useAutoRunControl({
       autoRunState,
       openRecordOrRevealPath,
       scopeBusy,
+      source,
       selectedAutoRunScope,
       selectedProject,
       setError,

@@ -13,6 +13,7 @@ import {
   submitFeedback,
   submitReviewResult,
   unblockBlock,
+  type DesktopAutoRunRetrospectiveSummary,
   type DesktopAutoRunScope,
   type DesktopAutoRunState,
   type DesktopBridgeApi
@@ -35,8 +36,10 @@ import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunContro
 import { deferred } from "./helpers/desktopProjectFixtures";
 
 const bridge = vi.hoisted(() => ({
-  getLatestAutoRunRetrospective: vi.fn(async () => null),
-  getAutoRunRetrospective: vi.fn(async () => null),
+  getLatestAutoRunRetrospective: vi.fn<DesktopBridgeApi["getLatestAutoRunRetrospective"]>(
+    async () => null
+  ),
+  getAutoRunRetrospective: vi.fn<DesktopBridgeApi["getAutoRunRetrospective"]>(async () => null),
   onAutoRunChanged: vi.fn(() => () => undefined),
   getBlockDetail: vi.fn<DesktopBridgeApi["getBlockDetail"]>(),
   unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
@@ -70,7 +73,8 @@ const canvasId = "default";
 async function renderRetry(
   endpoint: "local" | "online" | "offline" | "unknown" | "incompatible",
   history: "review" | "sibling" | "target" | "other-task" | "other-project" | "other-canvas",
-  stale = false
+  stale = false,
+  origin?: "canvas" | "project" | "instance"
 ) {
   vi.stubEnv("PLANWEAVE_HOME", undefined);
   vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
@@ -184,9 +188,43 @@ async function renderRetry(
       phase: "completed"
     })
   );
+  const currentProject = selectedProject;
+  const oldProject =
+    origin === "project"
+      ? { ...selectedProject, rootPath: `${root}-old`, projectId: "old-project" }
+      : origin === "instance"
+        ? { ...selectedProject, createdAt: "2001-01-01T00:00:00.000Z" }
+        : selectedProject;
+  const oldCanvas = origin === "canvas" ? "other" : canvasId;
+  const summary: DesktopAutoRunRetrospectiveSummary = {
+    ...previous,
+    runSessionId: null,
+    completedBlockRefs: [],
+    blockedRef: currentRef,
+    failedReason: reason,
+    reviewVerdicts: [],
+    latestReportPath: null,
+    nextAction: previous.explanation.nextAction,
+    diagnostics: []
+  };
+  if (origin) {
+    bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce({
+      ...summary,
+      projectRoot: oldProject.rootPath,
+      canvasId: oldCanvas
+    });
+  }
   const hook = renderHook(
-    ({ activeCanvas }) => {
-      const [state, setAutoRunState] = useState<DesktopAutoRunState | null>(previous);
+    ({
+      activeCanvas,
+      selectedProject = currentProject
+    }: {
+      activeCanvas: string;
+      selectedProject?: typeof oldProject;
+    }) => {
+      const [state, setAutoRunState] = useState<DesktopAutoRunState | null>(
+        origin ? null : previous
+      );
       const key = (scope: Extract<DesktopAutoRunScope, { kind: "block" }>) =>
         agentEndpointPreferenceKey({ projectRoot: root, canvasId: activeCanvas, scope });
       const start = useWorkspaceAgentEndpointRun({
@@ -249,7 +287,7 @@ async function renderRetry(
         })
       );
     },
-    { initialProps: { activeCanvas: canvasId } }
+    { initialProps: { activeCanvas: oldCanvas, selectedProject: oldProject } }
   );
   await act(async () => undefined);
   const ref = {
@@ -283,12 +321,114 @@ async function renderRetry(
     ref,
     setError,
     expectStarted,
-    rerender: hook.rerender,
+    summary,
+    current: () => hook.result.current,
+    rerender: ({ activeCanvas }: { activeCanvas: string }) =>
+      hook.rerender({ activeCanvas, selectedProject }),
     previewClaimNext,
     api,
     stop: () => hook.result.current.stopAutoRunClick()
   };
 }
+
+it("ignores a retrospective for the same run id from a different session", async () => {
+  const gate = deferred<DesktopAutoRunRetrospectiveSummary>();
+  bridge.getAutoRunRetrospective.mockReturnValueOnce(gate.promise);
+  const h = await renderRetry("local", "sibling");
+  expect(bridge.getAutoRunRetrospective).toHaveBeenCalledOnce();
+  await act(async () => gate.resolve({ ...h.summary, runSessionId: "old-session" }));
+  expect(h.current().autoRunRetrospective).toBeNull();
+  await act(h.retry);
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  h.expectStarted(sibling);
+});
+
+it.each([
+  ["offline", "host_offline"],
+  ["unknown", "agent_endpoint_unknown"],
+  ["incompatible", "agent_endpoint_incompatible"]
+] as const)("preflights a newly loaded %s historical retry", async (endpoint, code) => {
+  const h = await renderRetry(endpoint, "sibling", false, "canvas");
+  const disk = await h.disk();
+  bridge.getLatestAutoRunRetrospective.mockResolvedValueOnce(h.summary);
+  h.rerender({ activeCanvas: canvasId });
+  await act(async () => undefined);
+  await act(h.retry);
+  expect(h.setError).toHaveBeenCalledWith(expect.stringContaining(code));
+  expect(await h.disk()).toBe(disk);
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+});
+
+for (const endpoint of ["local", "online"] as const) {
+  it.each([
+    "canvas",
+    "project",
+    "instance"
+  ] as const)(`retires ${endpoint} history while loading a new %s with the same ref`, async (origin) => {
+    const h = await renderRetry(endpoint, "sibling", false, origin);
+    const disk = await h.disk();
+    const old = h.current();
+    const action = old.autoRunNextAction!;
+    expect(action.command).toBe("retry_ref");
+    const gate = deferred<DesktopAutoRunRetrospectiveSummary>();
+    bridge.getLatestAutoRunRetrospective.mockReturnValueOnce(gate.promise);
+    h.rerender({ activeCanvas: canvasId });
+    const stale = h.current().autoRunNextAction;
+    if (stale) await act(() => h.current().handleAutoRunNextAction(stale));
+    await act(() => old.handleAutoRunNextAction(action));
+    await act(() => h.current().handleAutoRunNextAction(action));
+    expect(await h.disk()).toBe(disk);
+    expect(await h.read()).toMatchObject({ status: "blocked", exceptionReason: reason });
+    expect(stale).toBeNull();
+    expect(h.current().autoRunRetrospective).toBeNull();
+    await act(async () => gate.resolve(h.summary));
+    await act(() => h.current().handleAutoRunNextAction(action));
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+    if (endpoint === "online")
+      h.api.startWorkspaceExecution.mockRejectedValueOnce(new Error("Test remote refused"));
+    await act(h.retry);
+    expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+    if (endpoint === "local") h.expectStarted(sibling);
+    else {
+      expect(bridge.startAutoRun).not.toHaveBeenCalled();
+      expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
+      );
+    }
+  });
+}
+
+it.each(["resolve", "reject"])("ignores a late history %s on re-entry", async (reply) => {
+  const h = await renderRetry("local", "sibling", false, "canvas");
+  const disk = await h.disk();
+  const old = h.current();
+  const action = old.autoRunNextAction!;
+  const gate = deferred<DesktopAutoRunRetrospectiveSummary>();
+  const back = deferred<DesktopAutoRunRetrospectiveSummary>();
+  bridge.getLatestAutoRunRetrospective
+    .mockReturnValueOnce(gate.promise)
+    .mockReturnValueOnce(back.promise);
+  h.rerender({ activeCanvas: canvasId });
+  h.rerender({ activeCanvas: "other" });
+  expect(h.current().autoRunNextAction).toBeNull();
+  await act(async () => back.resolve({ ...h.summary, canvasId: "other", runId: "new" }));
+  await act(async () => {
+    if (reply === "resolve") gate.resolve(h.summary);
+    else gate.reject(new Error("Late failure"));
+  });
+  expect(h.current().autoRunRetrospective?.runId).toBe("new");
+  await act(() => old.handleAutoRunNextAction(action));
+  await act(() => h.current().handleAutoRunNextAction(action));
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(await h.disk()).toBe(disk);
+});
 
 for (const endpoint of ["online", "offline", "local"] as const) {
   it.each([
