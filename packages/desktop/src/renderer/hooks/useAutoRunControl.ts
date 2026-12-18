@@ -90,6 +90,13 @@ type FloatingControlViewport = {
 
 const floatingControlInset = 12;
 
+function terminalEvent(
+  events: readonly DesktopAutoRunState[] | undefined,
+  owner: DesktopAutoRunState
+) {
+  return events?.find((event) => sameAutoRunOwner(owner, event));
+}
+
 function isActiveAutoRunState(state: DesktopAutoRunState | null): boolean {
   return state?.phase === "running" || state?.phase === "pausing";
 }
@@ -245,6 +252,7 @@ export function useAutoRunControl({
     cancelled: boolean;
     unblockingRetry?: string;
     receivedRunEvent?: DesktopAutoRunState;
+    terminalEvents?: DesktopAutoRunState[];
   };
   const pendingScope = useRef<PendingScope | null>(null);
   const currentScopePhase = useRef(endpointScopeRunPhase);
@@ -313,13 +321,7 @@ export function useAutoRunControl({
             return;
           }
           if (!isNonTerminalAutoRunPhase(current.phase)) throw new Error("auto_run_scope_mismatch");
-          const received = cancelledStart.receivedRunEvent;
-          if (
-            received &&
-            sameAutoRunOwner(owner, received) &&
-            isResourceTerminalAutoRunPhase(received.phase)
-          )
-            return;
+          if (terminalEvent(cancelledStart.terminalEvents, owner)) return;
           confirmed = current;
         }
         const next =
@@ -458,8 +460,13 @@ export function useAutoRunControl({
         pending.isCurrent() &&
         event.runId === event.state.runId &&
         event.phase === event.state.phase
-      )
+      ) {
         pending.receivedRunEvent = event.state;
+        if (isResourceTerminalAutoRunPhase(event.state.phase)) {
+          pending.terminalEvents ??= [];
+          pending.terminalEvents.unshift(event.state);
+        }
+      }
       void applyAutoRunState(event.state, {
         refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
       });
@@ -615,6 +622,11 @@ export function useAutoRunControl({
           return null;
         }
         if (!request.isCurrent()) return null;
+        const terminal = pending && terminalEvent(pending.terminalEvents, started);
+        if (terminal && !isResourceTerminalAutoRunPhase(started.phase)) {
+          if (terminal !== pending.receivedRunEvent) await applyAutoRunState(terminal);
+          return terminal;
+        }
         await applyAutoRunState(started);
         return started;
       } catch (caught) {

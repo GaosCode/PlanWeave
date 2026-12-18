@@ -559,3 +559,59 @@ it.each([true, false])("matches a terminal event to the original session (%s)", 
   expect(h.result.current.autoRunState).toEqual(h.stopped);
   expect(h.setError).not.toHaveBeenCalled();
 });
+
+it.each([
+  "completed",
+  "stopped",
+  "failed",
+  "blocked"
+] as const)("keeps %s received before the normal start reply", async (phase) => {
+  const h = await prepare("start", "local");
+  const terminal = { ...h.running, phase };
+  h.emit(terminal);
+  expect(h.result.current.autoRunState).toEqual(terminal);
+  const publications = h.publish.mock.calls.length;
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(terminal);
+  expect(h.publish).toHaveBeenCalledTimes(publications);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  { runId: "other" },
+  { runSessionId: "other" },
+  { scope: sibling },
+  { statePath: "other" },
+  { eventLogPath: "other" }
+])("does not suppress a start for another owner %o", async (patch) => {
+  const h = await prepare("start", "local");
+  h.emit({ ...h.stopped, ...patch });
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.running);
+});
+
+it("publishes an ordinary start followed by a stop event", async () => {
+  const h = await prepare("start", "local");
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.running);
+  h.emit(h.stopped);
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it("discards an ordinary start after leaving and returning", async () => {
+  const h = await prepare("start", "local");
+  h.rerender({ ...context, canvasId: "other" });
+  h.rerender(context);
+  h.publish.mockClear();
+  await h.release();
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("retains the matching terminal event across an unrelated session event", async () => {
+  const h = await prepare("start", "local");
+  h.emit(h.stopped);
+  h.emit({ ...h.running, phase: "failed", runSessionId: "unrelated" });
+  await h.release();
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+});
