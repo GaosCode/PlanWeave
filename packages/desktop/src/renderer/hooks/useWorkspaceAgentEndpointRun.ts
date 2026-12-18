@@ -213,6 +213,7 @@ export type WorkspaceAgentEndpointScopeStarter = {
     lifecycle?: ScopeLifecycle
   ): Promise<void>;
   readonly scopeIdentity?: string;
+  readonly blockedTaskId?: (ref: string) => string | undefined;
 };
 
 export type WorkspaceAgentEndpointScopeController = WorkspaceAgentEndpointScopeStarter & {
@@ -976,7 +977,16 @@ export function useWorkspaceAgentEndpointRun(
   }, [abortRun, executionScopeIdentity, publishCancellation, recoverCancellation]);
 
   return useMemo(
-    () => Object.assign(startScope, { stop, cancellation, scopeIdentity: executionScopeIdentity }),
-    [startScope, stop, cancellation, executionScopeIdentity]
+    () =>
+      Object.assign(startScope, {
+        stop,
+        cancellation,
+        scopeIdentity: executionScopeIdentity,
+        blockedTaskId: (ref: string) =>
+          input.graph?.tasks.find((task) =>
+            task.blocks.some((block) => block.ref === ref && block.status === "blocked")
+          )?.taskId
+      }),
+    [startScope, stop, cancellation, executionScopeIdentity, input.graph]
   );
 }

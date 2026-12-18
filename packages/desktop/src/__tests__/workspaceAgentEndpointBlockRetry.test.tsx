@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   claimBlock,
@@ -90,7 +91,7 @@ async function renderRetry(
       { ...first.blocks[0], id: "B-002", prompt: "nodes/T-001/blocks/B-002.prompt.md" }
     ];
   }
-  const { root } = await createTestWorkspace(manifest, { trustPackageExecutors: false });
+  const { root, init } = await createTestWorkspace(manifest, { trustPackageExecutors: false });
   if (withFeedback) {
     await claimBlock({ projectRoot: root, ref: target.blockRef });
     await submitBlockResult({
@@ -271,6 +272,7 @@ async function renderRetry(
   };
   return {
     read,
+    disk: () => readFile(init.workspace.stateFile, "utf8"),
     run,
     retry: () => {
       const action = hook.result.current.autoRunNextAction;
@@ -599,4 +601,37 @@ it.each([
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
   expect(h.setError).toHaveBeenCalledOnce();
+});
+
+it.each([
+  "other-task",
+  "other-canvas",
+  "other-project"
+] as const)("keeps an unrelated blocked summary from %s untouched when starting a task", async (history) => {
+  const h = await renderRetry("local", history);
+  const before = await h.read();
+  if (history === "other-task")
+    expect(before).toMatchObject({
+      ref: "T-002#B-001",
+      status: "blocked",
+      exceptionReason: reason
+    });
+  const raw = await h.disk();
+  await act(() => h.run(task));
+  expect(await h.disk()).toBe(raw);
+  expect(await h.read()).toEqual(before);
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  h.expectStarted(task);
+});
+
+it.each([
+  task,
+  project
+])("does not unblock an already resolved summary for $kind", async (scope) => {
+  const h = await renderRetry("local", "sibling", true);
+  const raw = await h.disk();
+  await act(() => h.run(scope));
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(await h.disk()).toBe(raw);
+  h.expectStarted(scope);
 });

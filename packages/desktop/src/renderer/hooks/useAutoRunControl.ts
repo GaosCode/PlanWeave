@@ -549,6 +549,16 @@ export function useAutoRunControl({
     [selectedCanvasId, selectedProject, t]
   );
 
+  const canRetryBlockedRef = useCallback(
+    (scope: DesktopAutoRunScope, ref: string) => {
+      if (scope.kind === "block") return scope.blockRef === ref;
+      if (!startAutoRunScope) return scope.kind === "project";
+      const taskId = startAutoRunScope.blockedTaskId?.(ref);
+      return taskId !== undefined && (scope.kind === "project" || scope.taskId === taskId);
+    },
+    [startAutoRunScope]
+  );
+
   const startLocalAutoRunWithScope = useCallback(
     async (
       scope: DesktopAutoRunScope,
@@ -581,7 +591,7 @@ export function useAutoRunControl({
           autoRunState?.phase === "blocked" &&
           autoRunState.currentRef &&
           request.matchesRun(autoRunState) &&
-          (scope.kind !== "block" || scope.blockRef === autoRunState.currentRef)
+          canRetryBlockedRef(scope, autoRunState.currentRef)
         ) {
           await unblockRetry(autoRunState.currentRef);
         }
@@ -625,6 +635,7 @@ export function useAutoRunControl({
       runtimeUnavailableCode,
       setError,
       tmuxMonitoringEnabled,
+      canRetryBlockedRef,
       unblockRetry
     ]
   );
