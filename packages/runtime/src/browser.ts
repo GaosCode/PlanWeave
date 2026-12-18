@@ -22,6 +22,15 @@ export {
   projectTaskWorkspaceClockSnapshot,
   projectTaskWorkspaceLiveSnapshot
 } from "./desktop/taskWorkspaceLiveProjection.js";
+export {
+  assertAutoRunOwner,
+  sameAutoRunOwner,
+  sameAutoRunScope
+} from "./desktop/autoRunIdentity.js";
+export {
+  isNonTerminalAutoRunPhase,
+  isResourceTerminalAutoRunPhase
+} from "./desktop/autoRunPhasePolicy.js";
 export { composeTaskWorkspaceRuns } from "./desktop/taskWorkspaceCompose.js";
 export {
   mergeRemoteAcpReplayDiagnostics,

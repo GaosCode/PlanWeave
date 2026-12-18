@@ -26,7 +26,7 @@ import type { AutoRunScopeMode } from "../types";
 import type { EndpointScopeRunPhase } from "../hooks/useAutoRunControl";
 import type { RemoteRunLifecyclePhase } from "../collaboration/remoteRunViewModels";
 import { remoteRunLifecyclePhaseLabel } from "../collaboration/remoteRunLifecycleCopy";
-import { AutoRunMiniPanel } from "./AutoRunMiniPanel";
+import { AutoRunMiniPanel, endpointScopePhaseLabel } from "./AutoRunMiniPanel";
 import { AutoRunScopeContextMenu, AutoRunScopeControl } from "./AutoRunScopeControl";
 import { DesktopDiagnosticsPopover } from "./DesktopDiagnosticsPopover";
 import { FileSyncPopover } from "./FileSyncPopover";
@@ -154,6 +154,9 @@ export function FloatingAutoRunControl({
     (autoRunState
       ? ["running", "pausing", "paused", "manual"].includes(autoRunState.phase)
       : false);
+  const phaseLabel = endpointScopeRunPhase
+    ? endpointScopePhaseLabel(endpointScopeRunPhase, t, endpointScopeCancellation)
+    : (autoRunState?.phase ?? t("autoRunStopped"));
   const hasLocalProject = Boolean(selectedProject);
   const hasRunnableCanvas = hasLocalProject || workspaceCanvasSelected;
   const explanation = autoRunState?.explanation ?? null;
@@ -344,21 +347,11 @@ export function FloatingAutoRunControl({
         data-testid="auto-run-control-phase"
         data-remote-run-phase={selectedRemoteRunPhase ?? undefined}
       >
-        {endpointScopeRunPhase === "cancelling"
-          ? t("autoRunCancelling")
-          : endpointScopeRunPhase === "cancel_failed"
-            ? t("autoRunCancelFailed")
-            : selectedRemoteRunPhase
-              ? remoteRunLifecyclePhaseLabel(selectedRemoteRunPhase, t)
-              : endpointScopeRunPhase === "preparing"
-                ? t("remoteRunPreparingEnvironment")
-                : endpointScopeRunPhase === "running"
-                  ? t("remoteRunPhaseRunning")
-                  : endpointScopeRunPhase === "completed"
-                    ? t("remoteRunPhaseSucceeded")
-                    : endpointScopeRunPhase === "failed"
-                      ? t("remoteRunPhaseFailed")
-                      : (autoRunState?.phase ?? t("autoRunStopped"))}
+        {selectedRemoteRunPhase &&
+        endpointScopeRunPhase !== "cancelling" &&
+        endpointScopeRunPhase !== "cancel_failed"
+          ? remoteRunLifecyclePhaseLabel(selectedRemoteRunPhase, t)
+          : phaseLabel}
       </Badge>
     </div>
   );

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { desktopProjectPromptIdentitySchema } from "./desktopProjectRenameInputSchema.js";
 import { acpRunRecoveryExecutionSchema } from "../../autoRun/acpRunRecovery.js";
 
 export const desktopAutoRunScopeSchema = z.discriminatedUnion("kind", [
@@ -16,6 +17,20 @@ export const desktopAutoRunScopeSchema = z.discriminatedUnion("kind", [
     })
     .strict()
 ]);
+
+export const desktopAutoRunCancellationSchema = desktopProjectPromptIdentitySchema.safeExtend({
+  cancelledStart: z
+    .object({
+      canvasId: z.string().min(1).nullable(),
+      scope: desktopAutoRunScopeSchema,
+      runSessionId: z.string().min(1).nullish(),
+      statePath: z.string().min(1),
+      eventLogPath: z.string().min(1)
+    })
+    .strict()
+});
+
+export type DesktopAutoRunCancellation = z.infer<typeof desktopAutoRunCancellationSchema>;
 
 /**
  * Per-run options only. Defaults stay in runtime and never rewrite the Plan Package.

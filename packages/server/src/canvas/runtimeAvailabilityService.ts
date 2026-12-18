@@ -12,7 +12,10 @@ import type { ContentAuthorityStore } from "./contentAuthorityStore.js";
 import { authorizeCanvasContent } from "./policy.js";
 import type { CanvasRuntimeAuthorityAvailabilityPort } from "./runtimePort.js";
 import { readStableCanvasRuntimeEvidence } from "./contentFingerprint.js";
-import type { CanvasRuntimeStatusRepository } from "./runtimeStatusRepository.js";
+import {
+  onlyDispatchRestrictionsChanged,
+  type CanvasRuntimeStatusRepository
+} from "./runtimeStatusRepository.js";
 
 export type CanvasRuntimeAvailabilityServiceOptions = {
   access: ProjectAccessRepository;
@@ -59,7 +62,7 @@ export class CanvasRuntimeAvailabilityService {
     if (!contentEvidence) throw new Error("canvas_runtime_availability_content_unavailable");
     const contentFingerprint = contentEvidence.target.graphFingerprint;
     const stored = this.options.runtimeStatuses.read(scope);
-    const state =
+    let state =
       contentFingerprint && stored?.status.packageFingerprint === contentFingerprint
         ? {
             kind: "initialized" as const,
@@ -76,7 +79,7 @@ export class CanvasRuntimeAvailabilityService {
         contentEvidence
       )
     );
-    const execution =
+    let execution =
       contentFingerprint &&
       observed.kind === "available" &&
       sameScope(observed.status.scope, scope) &&
@@ -88,6 +91,32 @@ export class CanvasRuntimeAvailabilityService {
           ? executionContentOutOfSync()
           : observed;
 
+    if (
+      state.kind === "initialized" &&
+      execution.kind === "available" &&
+      onlyDispatchRestrictionsChanged(state.status, execution.status, "availability")
+    ) {
+      this.authorize(actor, input);
+      const latest = this.options.runtimeStatuses.read(scope);
+      const head = this.options.contentVersions.head(scope);
+      if (
+        !head ||
+        head.revision !== contentEvidence.target.revision ||
+        head.content.versionId !== contentEvidence.target.content.versionId ||
+        head.content.canonicalDigest !== contentEvidence.target.content.canonicalDigest
+      ) {
+        throw new Error("canvas_runtime_availability_content_head_mismatch");
+      }
+      if (latest?.runtimeRevision === state.runtimeRevision) {
+        state = { ...state, status: execution.status };
+      } else {
+        state =
+          latest?.status.packageFingerprint === contentFingerprint
+            ? { kind: "initialized", ...latest }
+            : { kind: "uninitialized" };
+        execution = executionContentOutOfSync();
+      }
+    }
     return canvasRuntimeAvailabilityV2Schema.parse({
       schemaVersion: "canvas-runtime-view/v2",
       authority: {

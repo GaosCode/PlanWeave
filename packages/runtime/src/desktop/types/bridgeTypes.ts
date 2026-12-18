@@ -1,3 +1,4 @@
+import type { DesktopAutoRunCancellation } from "./desktopRunInputSchemas.js";
 import type {
   DesktopAddBlockInput,
   DesktopAddTaskInput,
@@ -687,9 +688,12 @@ export type DesktopBridgeApi = {
   stopAutoRun(
     runId: string,
     expectedStatePath: string | undefined,
-    expectedIdentity: DesktopWriteOwner
+    owner: DesktopWriteOwner | DesktopAutoRunCancellation
   ): Promise<DesktopAutoRunState>;
-  getAutoRunState(runId: string): Promise<DesktopAutoRunState>;
+  getAutoRunState(
+    runId: string,
+    cancelledStart?: DesktopAutoRunCancellation
+  ): Promise<DesktopAutoRunState>;
   getLatestAutoRunSummary(ref: DesktopCanvasReference): Promise<DesktopAutoRunState | null>;
   listActiveAutoRunBlockRefs(ref: DesktopCanvasReference): Promise<string[]>;
   getAutoRunActivity(ref: DesktopCanvasReference): Promise<DesktopAutoRunActivity>;

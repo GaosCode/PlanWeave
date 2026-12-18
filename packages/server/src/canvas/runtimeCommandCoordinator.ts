@@ -1,4 +1,8 @@
-import { buildResetCanvasRuntimeStatusProjection } from "@planweave-ai/runtime";
+import {
+  buildResetCanvasRuntimeStatusProjection,
+  canvasProjectBlockedReason,
+  parseBlockRef
+} from "@planweave-ai/runtime";
 import {
   canvasRuntimeResetRejectedSchema,
   canvasRuntimeResetRequestSchema,
@@ -204,6 +208,23 @@ export class CanvasRuntimeCommandCoordinator {
           scope,
           packageFingerprint: evidence.target.graphFingerprint
         });
+        const previous = this.options.runtimeStatuses.read(scope)?.status;
+        if (previous?.packageFingerprint === status.packageFingerprint) {
+          const restricted = new Set(
+            previous.blocks
+              .filter(
+                (block) =>
+                  (block.status === "ready" || block.status === "planned") &&
+                  block.blockedReason === canvasProjectBlockedReason
+              )
+              .map((block) => parseBlockRef(block.ref).taskId)
+          );
+          for (const block of status.blocks) {
+            if (!restricted.has(parseBlockRef(block.ref).taskId)) continue;
+            block.blockedReason = canvasProjectBlockedReason;
+            block.dispatchable = false;
+          }
+        }
         const snapshot = this.options.runtimeStatuses.replaceFromExecution(status);
         const accepted: CanvasRuntimeResetAccepted = {
           type: "canvas.runtime.reset.accepted",

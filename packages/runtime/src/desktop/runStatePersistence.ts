@@ -342,7 +342,8 @@ export type RawPersistedAutoRunStateReadResult =
 
 export async function readRawPersistedAutoRunStateResult(
   workspace: ProjectWorkspace,
-  runId: string
+  runId: string,
+  options?: { requireStoredIdentity: boolean }
 ): Promise<RawPersistedAutoRunStateReadResult> {
   const runRoot = autoRunRoot(workspace, runId);
   const statePath = join(runRoot, "state.json");
@@ -386,6 +387,21 @@ export async function readRawPersistedAutoRunStateResult(
       )
     };
   }
+  if (
+    options?.requireStoredIdentity &&
+    (!isRecord(raw) ||
+      raw.statePath !== statePath ||
+      raw.eventLogPath !== eventLogPath ||
+      (raw.canvasId !== null && typeof raw.canvasId !== "string"))
+  )
+    return {
+      status: "unreadable",
+      diagnostic: autoRunStateDiagnostic(
+        "auto_run_scope_mismatch",
+        "auto_run_scope_mismatch",
+        statePath
+      )
+    };
   return { status: "ok", state };
 }
 

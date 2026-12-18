@@ -100,10 +100,14 @@ import {
 import {
   isInFlightAutoRunPhase,
   isNonTerminalAutoRunPhase,
-  isRecoverableAutoRunPhase
+  isRecoverableAutoRunPhase,
+  isResourceTerminalAutoRunPhase
 } from "./autoRunPhasePolicy.js";
 
 import { autoRunMemoryScope } from "./autoRunMemoryScope.js";
+import { cancelledAutoRunTerminal } from "./autoRunCancellation.js";
+import { assertAutoRunOwner } from "./autoRunIdentity.js";
+import type { DesktopAutoRunCancellation } from "./types/desktopRunInputSchemas.js";
 
 const runs = new Map<string, DesktopAutoRunState>();
 const runWorkspaces = new Map<string, ProjectWorkspace>();
@@ -170,7 +174,8 @@ async function setState(
   patch: Partial<DesktopAutoRunState>,
   eventType?: string,
   data: Record<string, unknown> = {},
-  shouldApply: (authority: DesktopAutoRunState) => boolean = () => true
+  shouldApply: (authority: DesktopAutoRunState) => boolean = () => true,
+  requireStoredIdentity = false
 ): Promise<DesktopAutoRunState> {
   const current = runs.get(runId);
   if (!current) {
@@ -186,6 +191,7 @@ async function setState(
       workspace,
       runId,
       memoryState: current,
+      requireStoredIdentity,
       eventType: eventType ?? "phase_change",
       data,
       buildSessionSummary: buildAutoRunSessionSummary,
@@ -917,8 +923,15 @@ export async function resumeAutoRun(
 
 export async function stopAutoRun(
   runId: string,
-  expectedStatePath?: string
+  expectedStatePath?: string,
+  cancellation?: DesktopAutoRunCancellation
 ): Promise<DesktopAutoRunState> {
+  if (cancellation) {
+    if (cancellation.cancelledStart.statePath !== expectedStatePath)
+      throw new Error("auto_run_scope_mismatch");
+    const terminal = cancelledAutoRunTerminal(runId, cancellation, runs.get(runId));
+    if (terminal) return terminal;
+  }
   if (expectedStatePath !== undefined) readOwnedAutoRunState(runId, expectedStatePath);
   const pendingStop = stopOperations.get(runId);
   if (pendingStop) {
@@ -969,18 +982,38 @@ export async function stopAutoRun(
     let stopped: DesktopAutoRunState | undefined;
     let terminalError: unknown;
     try {
-      stopped = await setState(runId, { phase: "stopped" }, "run_stopped", {
-        killedTmuxSessions: killed,
-        ...(agentCleanupWarning
-          ? {
-              agentCleanupWarning: {
-                alreadyCleaned: agentCleanupWarning.alreadyCleaned,
-                message: agentCleanupWarning.message,
-                failures: agentCleanupWarning.failures
-              }
-            }
-          : {})
-      });
+      const terminal =
+        cancellation && cancelledAutoRunTerminal(runId, cancellation, runs.get(runId));
+      stopped = await (terminal ??
+        setState(
+          runId,
+          { phase: "stopped" },
+          "run_stopped",
+          {
+            killedTmuxSessions: killed,
+            ...(agentCleanupWarning
+              ? {
+                  agentCleanupWarning: {
+                    alreadyCleaned: agentCleanupWarning.alreadyCleaned,
+                    message: agentCleanupWarning.message,
+                    failures: agentCleanupWarning.failures
+                  }
+                }
+              : {})
+          },
+          (authority) => {
+            if (!cancellation) return true;
+            assertAutoRunOwner(
+              { ...cancellation.cancelledStart, projectRoot: cancellation.rootPath, runId },
+              authority
+            );
+            if (isResourceTerminalAutoRunPhase(authority.phase)) return false;
+            if (!isNonTerminalAutoRunPhase(authority.phase))
+              throw new Error("auto_run_scope_mismatch");
+            return true;
+          },
+          cancellation !== undefined
+        ));
     } catch (error) {
       terminalError = error;
     }
@@ -1150,8 +1183,15 @@ export async function resetDesktopRuntimeState(
   }
 }
 
-export async function getAutoRunState(runId: string): Promise<DesktopAutoRunState> {
+export async function getAutoRunState(
+  runId: string,
+  cancelledStart?: DesktopAutoRunCancellation
+): Promise<DesktopAutoRunState> {
   const state = runs.get(runId);
+  if (cancelledStart) {
+    const terminal = cancelledAutoRunTerminal(runId, cancelledStart, state);
+    if (terminal) return terminal;
+  }
   if (!state) {
     throw new Error(`Auto Run '${runId}' does not exist.`);
   }

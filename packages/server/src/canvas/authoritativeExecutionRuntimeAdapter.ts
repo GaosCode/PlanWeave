@@ -10,6 +10,7 @@ import type {
   CanvasExecutionRuntimeRoutePort,
   RuntimeCanvasScope
 } from "./executionRuntimePort.js";
+import { onlyDispatchRestrictionsChanged } from "./runtimeStatusRepository.js";
 import type { CanvasRuntimeResetBaseline } from "./runtimeCommandReceipts.js";
 
 export type CanvasRuntimeStatusExecutionStore = {
@@ -130,7 +131,10 @@ export class AuthoritativeExecutionRuntimeAdapter implements CanvasExecutionRunt
       applied.operationId !== baseline.command.operationId ||
       applied.sourceRevision !== baseline.command.expectedSourceRevision ||
       applied.graphFingerprint !== baseline.command.expectedGraphFingerprint ||
-      !sameResetProjection(applied.status, baseline.status)
+      (!sameResetProjection(applied.status, baseline.status) &&
+        (!onlyDispatchRestrictionsChanged(baseline.status, applied.status, "reset") ||
+          !lease.readStatus ||
+          !sameResetProjection(await lease.readStatus(), applied.status)))
     ) {
       throw new Error("canvas_runtime_reset_baseline_result_mismatch");
     }

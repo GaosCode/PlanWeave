@@ -23,7 +23,10 @@ import {
 } from "./executionRuntimePort.js";
 import { authorizeCanvasCommand } from "./policy.js";
 import { CanvasRuntimeRpcError } from "./runtimeRpcBroker.js";
-import type { CanvasRuntimeStatusRepository } from "./runtimeStatusRepository.js";
+import {
+  onlyDispatchRestrictionsChanged,
+  type CanvasRuntimeStatusRepository
+} from "./runtimeStatusRepository.js";
 import type {
   CanvasRuntimeStatusProjection,
   CanvasRuntimeStatusSnapshot
@@ -163,7 +166,9 @@ export class CanvasRuntimeInitializationCoordinator {
 
     let lease: Awaited<ReturnType<CanvasExecutionRuntimeLeasePort["acquire"]>> | undefined;
     let status: CanvasRuntimeStatusProjection;
+    let previousRevision: number | undefined;
     try {
+      previousRevision = this.options.runtimeStatuses.read(scope)?.runtimeRevision;
       lease = await this.options.executionLeases.acquire(scope);
       if (!lease.readInitializationEvidence) throw new CanvasRuntimeUnavailableError();
       const evidence = await lease.readInitializationEvidence();
@@ -198,12 +203,19 @@ export class CanvasRuntimeInitializationCoordinator {
         if (!this.contentMatchesRequest(scope, request)) {
           throw new CanvasRuntimeInitializationContentSupersededError();
         }
-        const snapshot = persistCanvasRuntimeProjectionFromHostEvidence({
+        if (this.options.hasConflictingLease(scope))
+          return rejected(request.operationId, "active_lease");
+        const persisted = persistCanvasRuntimeProjectionFromHostEvidence({
           runtimeStatuses: this.options.runtimeStatuses,
           scope,
           expectedGraphFingerprint: request.expectedGraphFingerprint,
           status
         });
+        const snapshot =
+          persisted.runtimeRevision === previousRevision &&
+          onlyDispatchRestrictionsChanged(persisted.status, status, "initialize")
+            ? this.options.runtimeStatuses.replaceFromExecution(status)
+            : persisted;
         return canvasRuntimeInitializeAcceptedSchema.parse({
           type: "canvas.runtime.initialize.accepted",
           operationId: request.operationId,

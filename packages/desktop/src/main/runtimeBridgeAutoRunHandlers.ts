@@ -16,6 +16,7 @@ import {
   startAutoRun,
   stopAutoRun,
   unblockBlock,
+  desktopAutoRunCancellationSchema,
   desktopAutoRunOptionsSchema,
   desktopAutoRunScopeSchema,
   desktopAutoRunStepLimitSchema,
@@ -80,9 +81,16 @@ export const runtimeBridgeAutoRunHandlers = {
     pauseAutoRun(runId, expectedAutoRunStatePathSchema.parse(expectedStatePath)),
   resumeAutoRun: (_event, runId, expectedStatePath) =>
     resumeAutoRun(runId, expectedAutoRunStatePathSchema.parse(expectedStatePath)),
-  stopAutoRun: (_event, runId, expectedStatePath) =>
-    stopAutoRun(runId, expectedAutoRunStatePathSchema.parse(expectedStatePath)),
-  getAutoRunState: (_event, runId) => getAutoRunState(runId),
+  stopAutoRun: (_event, runId, expectedStatePath, owner) => {
+    const path = expectedAutoRunStatePathSchema.parse(expectedStatePath);
+    return owner && "cancelledStart" in owner
+      ? stopAutoRun(runId, path, desktopAutoRunCancellationSchema.parse(owner))
+      : stopAutoRun(runId, path);
+  },
+  getAutoRunState: (_event, runId, cancelledStart) =>
+    cancelledStart === undefined
+      ? getAutoRunState(runId)
+      : getAutoRunState(runId, desktopAutoRunCancellationSchema.parse(cancelledStart)),
   getLatestAutoRunSummary: (_event, ref) => getLatestAutoRunSummary(ref.projectRoot, ref.canvasId),
   listActiveAutoRunBlockRefs: (_event, ref) =>
     listActiveAutoRunBlockRefs(desktopCanvasReferenceSchema.parse(ref)),

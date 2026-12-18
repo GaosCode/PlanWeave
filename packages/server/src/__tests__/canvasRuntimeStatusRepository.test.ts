@@ -369,7 +369,7 @@ describe("CanvasRuntimeStatusRepository", () => {
       blocks: [
         { ref: "T-001#B-001", status: "completed", dispatchable: false },
         { ref: "T-001#R-001", status: "in_progress", dispatchable: false },
-        { ref: "T-002#B-001", status: "ready", dispatchable: true },
+        { ref: "T-002#B-001", status: "ready", dispatchable: false },
         {
           ref: "T-002#R-001",
           status: "planned",

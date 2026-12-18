@@ -202,6 +202,8 @@ export { validateAuthoritativeCanvasContent } from "./desktop/contentVersionVali
 export type { ValidatedAuthoritativeCanvasContent } from "./desktop/contentVersionValidation.js";
 export { buildResetCanvasRuntimeStatusProjection } from "./desktop/resetCanvasRuntimeStatus.js";
 export {
+  canvasProjectBlockedReason,
+  deriveSharedCanvasRuntimeStatus,
   readAuthorizedCanvasRuntimeStatus,
   type ReadAuthorizedCanvasRuntimeStatusInput
 } from "./desktop/canvasRuntimeStatus.js";
@@ -911,6 +913,7 @@ export {
   desktopReviewPipelinePackageDefaultsSchema,
   desktopReviewPipelineStepInputSchema,
   desktopUpdateReviewPipelineInputSchema,
+  desktopAutoRunCancellationSchema,
   desktopAutoRunOptionsSchema,
   desktopAutoRunScopeSchema,
   desktopAutoRunStepLimitSchema,

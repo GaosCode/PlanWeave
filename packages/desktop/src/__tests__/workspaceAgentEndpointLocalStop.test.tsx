@@ -1,0 +1,561 @@
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import type {
+  DesktopAutoRunScope,
+  DesktopAutoRunState,
+  DesktopBridgeApi,
+  DesktopGraphViewModel
+} from "@planweave-ai/runtime";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { useState } from "react";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { builtinEnvironments } from "vitest/runtime";
+import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
+import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
+import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
+import type { PlanWeaveWorkspaceExecutionApi } from "../shared/workspaceExecution";
+import {
+  autoRunEvent,
+  autoRunState,
+  createTranslator,
+  defaultAutoRunControlArgs,
+  project
+} from "./helpers/autoRunControlHarness";
+import { deferred } from "./helpers/desktopProjectFixtures";
+import { graph } from "./helpers/graphFixtures";
+
+const bridge = vi.hoisted(() => ({
+  getLatestAutoRunRetrospective: vi.fn(async () => null),
+  getAutoRunRetrospective: vi.fn(async () => null),
+  onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined),
+  getAutoRunState: vi.fn<DesktopBridgeApi["getAutoRunState"]>(),
+  unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
+  startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
+  stopAutoRun: vi.fn<DesktopBridgeApi["stopAutoRun"]>()
+}));
+vi.mock("../renderer/bridge", async (original) => ({
+  ...(await original<typeof import("../renderer/bridge")>()),
+  bridge
+}));
+
+beforeAll(async () => {
+  const environment = await builtinEnvironments.jsdom.setup(globalThis, {});
+  return () => environment.teardown(globalThis);
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+const target = { kind: "block", blockRef: "T-001#B-001" } as const;
+const sibling = { kind: "block", blockRef: "T-001#B-002" } as const;
+const task = { kind: "task", taskId: "T-001" } as const;
+const context = { canvasId: "canvas-main", selectedProject: project };
+const identity = projectInstanceIdentity(project);
+const canvas = {
+  projectRoot: project.rootPath,
+  canvasId: context.canvasId,
+  expectedIdentity: identity
+};
+function cancelledStart(state: DesktopAutoRunState) {
+  return {
+    ...identity,
+    cancelledStart: {
+      canvasId: state.canvasId,
+      runSessionId: state.runSessionId,
+      scope: state.scope,
+      statePath: state.statePath,
+      eventLogPath: state.eventLogPath
+    }
+  };
+}
+const agent = {
+  executorName: "qa-local",
+  displayName: "QA",
+  locationName: "",
+  capabilities: ["acp.qa-local"]
+};
+const local = { kind: "local", executorName: agent.executorName } as const;
+
+async function prepare(
+  stage: "unblock" | "start",
+  peer: "online" | "offline" | "local" = "offline",
+  scope: DesktopAutoRunScope = target
+) {
+  const gate = deferred<void>();
+  const running = autoRunState({ scope, runSessionId: "session-1" });
+  const stopped = { ...running, phase: "stopped" as const };
+  const initial =
+    stage === "unblock"
+      ? autoRunState({ phase: "blocked", runId: "previous", scope, currentRef: target.blockRef })
+      : null;
+  const graphView: DesktopGraphViewModel = {
+    ...graph,
+    tasks: [
+      {
+        ...graph.tasks[0],
+        taskId: task.taskId,
+        executor: agent.executorName,
+        executorLabel: agent.executorName,
+        blocks: [target, sibling].map(({ blockRef }, i) => ({
+          ref: blockRef,
+          blockId: blockRef.split("#")[1],
+          title: blockRef,
+          type: "implementation",
+          status: i ? "completed" : initial ? "blocked" : "ready",
+          executor: null,
+          requiredCapabilities: agent.capabilities,
+          promptMissing: false,
+          exceptionReason: null,
+          dispatchable: true,
+          remoteExecution: null
+        }))
+      }
+    ]
+  };
+  const api = {
+    recoverWorkspaceExecutionCancellations: vi
+      .fn<PlanWeaveWorkspaceExecutionApi["recoverWorkspaceExecutionCancellations"]>()
+      .mockResolvedValue({
+        version: "planweave.workspace-cancellation-recovery/v1",
+        starts: [],
+        sessions: []
+      }),
+    startWorkspaceExecution: vi.fn(),
+    followWorkspaceExecution: vi.fn(),
+    cancelWorkspaceExecution: vi.fn(),
+    cancelWorkspaceExecutionStart: vi.fn(),
+    respondWorkspaceExecution: vi.fn(),
+    remoteAcpConversation: vi.fn()
+  };
+  const setError = vi.fn();
+  const publish = vi.fn();
+  bridge.unblockBlock.mockImplementation(async () => {
+    if (stage === "unblock") await gate.promise;
+  });
+  bridge.startAutoRun.mockImplementation(async () => {
+    if (stage === "start") await gate.promise;
+    return running;
+  });
+  bridge.getAutoRunState.mockResolvedValue(running);
+  bridge.stopAutoRun.mockResolvedValue(stopped);
+  const hook = renderHook(
+    ({ canvasId, selectedProject }) => {
+      const [state, setState] = useState<DesktopAutoRunState | null>(initial);
+      const canvasLocator = {
+        kind: "local",
+        projectId: selectedProject.projectId,
+        canvasId
+      } as const;
+      const key = (block: typeof target | typeof sibling) =>
+        agentEndpointPreferenceKey({
+          projectRoot: selectedProject.rootPath,
+          canvasId,
+          scope: block
+        });
+      const start = useWorkspaceAgentEndpointRun({
+        activeProjectId: null,
+        canvasLocator,
+        agentEndpoints: [
+          {
+            ...agent,
+            id: "local:qa-local",
+            source: "local",
+            localExecutorName: agent.executorName,
+            available: true,
+            unavailableReason: null
+          },
+          {
+            ...agent,
+            id: "remote:peer",
+            source: "remote",
+            remoteEndpointId: "peer",
+            agentId: agent.executorName,
+            available: peer !== "offline",
+            unavailableReason: peer === "offline" ? "host_offline" : null
+          }
+        ],
+        collaborationController: null,
+        graph: graphView,
+        preferences: {
+          [key(target)]: local,
+          [key(sibling)]: peer === "local" ? local : { kind: "remote", remoteEndpointId: "peer" }
+        },
+        selectedProject,
+        selectedCanvasId: canvasId,
+        operatorProfileId: "qa",
+        humanPrincipalId: "qa-human",
+        runtimeAvailability: { kind: "not_applicable" },
+        setError,
+        api: null,
+        workspaceExecutionApi: api
+      });
+      return useAutoRunControl(
+        defaultAutoRunControlArgs({
+          selectedProject,
+          selectedCanvasId: canvasId,
+          canvasLocator,
+          autoRunState: state,
+          setAutoRunState: (next) => {
+            publish(next);
+            setState(next);
+          },
+          setError,
+          startAutoRunScope: start,
+          stopAutoRunScope: start.stop,
+          endpointScopeCancellation: start.cancellation
+        })
+      );
+    },
+    { initialProps: context }
+  );
+  await act(async () => undefined);
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = hook.result.current.startAutoRunWithScope(scope);
+  });
+  expect(hook.result.current.endpointScopeRunPhase).toBe("preparing");
+  expect(setError).not.toHaveBeenCalled();
+  if (stage === "unblock") {
+    expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
+      canvas,
+      target.blockRef,
+      "Retry requested from Auto Run."
+    );
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  } else {
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(canvas, scope, 20, {
+      tmuxEnabled: false
+    });
+  }
+  const stop = () => act(() => hook.result.current.stopAutoRunClick());
+  const release = (failure?: string) =>
+    act(async () => {
+      if (failure) gate.reject(new Error(failure));
+      else gate.resolve();
+      await pending;
+    });
+  const emit = (state: DesktopAutoRunState) =>
+    act(() => {
+      const listener = bridge.onAutoRunChanged.mock.calls.at(-1)?.[0];
+      if (!listener) throw new Error("Missing Auto Run event listener");
+      listener(autoRunEvent(state));
+    });
+  return { ...hook, api, publish, setError, stop, release, running, stopped, emit, gate, pending };
+}
+
+for (const peer of ["offline", "online", "local"] as const) {
+  it.each([
+    "unblock",
+    "start"
+  ] as const)(`cancels a local block during %s with a sibling marked ${peer}`, async (stage) => {
+    const h = await prepare(stage, peer);
+    await h.stop();
+    await h.stop();
+    expect(h.result.current.endpointScopeRunPhase).toBe("cancelling");
+    expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+    await h.release();
+    expect(h.result.current.endpointScopeRunPhase).toBeNull();
+    expect(h.api.recoverWorkspaceExecutionCancellations).toHaveBeenCalledOnce();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+    expect(h.api.cancelWorkspaceExecutionStart).not.toHaveBeenCalled();
+    expect(h.api.cancelWorkspaceExecution).not.toHaveBeenCalled();
+    expect(h.setError).not.toHaveBeenCalled();
+    if (stage === "unblock") {
+      expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+      expect(bridge.startAutoRun).not.toHaveBeenCalled();
+      expect(bridge.getAutoRunState).not.toHaveBeenCalled();
+      expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+      expect(h.publish).not.toHaveBeenCalled();
+    } else {
+      expect(bridge.getAutoRunState).toHaveBeenCalledExactlyOnceWith(
+        h.running.runId,
+        cancelledStart(h.running)
+      );
+      expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+        h.running.runId,
+        h.running.statePath,
+        cancelledStart(h.running)
+      );
+      expect(h.publish).toHaveBeenCalledExactlyOnceWith(h.stopped);
+    }
+  });
+
+  it.each([
+    "unblock",
+    "start"
+  ] as const)(`preserves an unstopped local block during %s with a sibling marked ${peer}`, async (stage) => {
+    const h = await prepare(stage, peer);
+    await h.release();
+    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(canvas, target, 20, {
+      tmuxEnabled: false
+    });
+    expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+    expect(h.publish).toHaveBeenCalledExactlyOnceWith(h.running);
+    expect(h.result.current.endpointScopeRunPhase).toBeNull();
+    expect(h.setError).not.toHaveBeenCalled();
+  });
+}
+
+it.each([
+  target,
+  task,
+  { kind: "project" } as const
+])("cancels an admitted local $kind start and allows a fresh run after settlement", async (scope) => {
+  const h = await prepare("start", "local", scope);
+  await h.stop();
+  await act(() => h.result.current.startAutoRunWithScope(target));
+  expect(bridge.startAutoRun).toHaveBeenCalledOnce();
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    h.running.runId,
+    h.running.statePath,
+    cancelledStart(h.running)
+  );
+  const next = autoRunState({ scope: target, runId: "next", statePath: "/next/state.json" });
+  bridge.startAutoRun.mockResolvedValue(next);
+  await act(() => h.result.current.startAutoRunWithScope(target));
+  expect(bridge.startAutoRun).toHaveBeenCalledTimes(2);
+  expect(h.result.current.autoRunState).toEqual(next);
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+});
+
+it.each([
+  "unblock",
+  "start"
+] as const)("reports a current %s rejection after Stop without inventing a run", async (stage) => {
+  const h = await prepare(stage);
+  await h.stop();
+  await h.release("request failed");
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("request failed");
+  expect(h.result.current.endpointScopeRunPhase).toBeNull();
+  expect(bridge.startAutoRun).toHaveBeenCalledTimes(stage === "unblock" ? 0 : 1);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it.each([
+  "unblock",
+  "start"
+] as const)("does not publish a superseded %s error after leaving and returning", async (stage) => {
+  const h = await prepare(stage);
+  await h.stop();
+  h.rerender({ ...context, canvasId: "other" });
+  h.rerender(context);
+  await h.release("old error");
+  expect(h.setError).not.toHaveBeenCalled();
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).toHaveBeenCalledTimes(stage === "unblock" ? 0 : 1);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  "project",
+  "canvas",
+  "return"
+] as const)("uses the original identity when a late receipt follows a %s switch", async (change) => {
+  const h = await prepare("start");
+  await h.stop();
+  h.rerender(
+    change === "project"
+      ? { ...context, selectedProject: { ...project, projectId: "P-002", rootPath: "/other" } }
+      : { ...context, canvasId: "other" }
+  );
+  if (change === "return") h.rerender(context);
+  const next = autoRunState({
+    scope: target,
+    projectRoot: change === "project" ? "/other" : project.rootPath,
+    canvasId: change === "canvas" ? "other" : context.canvasId,
+    runId: "next",
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+  bridge.startAutoRun.mockResolvedValue(next);
+  await act(() => h.result.current.startAutoRunWithScope(target));
+  expect(h.result.current.autoRunState).toEqual(next);
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    h.running.runId,
+    h.running.statePath,
+    cancelledStart(h.running)
+  );
+  expect(h.publish).toHaveBeenCalledExactlyOnceWith(next);
+  expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  { projectRoot: "/other" },
+  { canvasId: "other" },
+  { scope: sibling },
+  { runId: "other" },
+  { statePath: "/other/state.json" },
+  { eventLogPath: "/other/events.ndjson" },
+  { runSessionId: "session-2" }
+])("rejects a changed run owner %j before sending Stop", async (patch) => {
+  const h = await prepare("start");
+  await h.stop();
+  bridge.getAutoRunState.mockResolvedValue({ ...h.running, ...patch });
+  await h.release();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("auto_run_scope_mismatch");
+});
+
+it.each([
+  { projectRoot: "/other" },
+  { canvasId: "other" },
+  { scope: sibling },
+  { runId: "" },
+  { statePath: "" }
+])("does not adopt another start receipt %j as the cancelled request", async (patch) => {
+  const h = await prepare("start");
+  await h.stop();
+  Object.assign(h.running, patch);
+  await h.release();
+  expect(bridge.getAutoRunState).not.toHaveBeenCalled();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("auto_run_scope_mismatch");
+});
+
+it.each([
+  "completed",
+  "blocked",
+  "failed",
+  "stopped"
+] as const)("preserves %s before the start receipt", async (phase) => {
+  const h = await prepare("start");
+  await h.stop();
+  const completed = { ...h.running, phase };
+  bridge.getAutoRunState.mockResolvedValue(completed);
+  await h.release();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.publish).toHaveBeenCalledExactlyOnceWith(completed);
+});
+
+it("does not stop twice when the running event precedes the start receipt", async () => {
+  const h = await prepare("start");
+  h.emit(h.running);
+  await h.stop();
+  await h.stop();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    h.running.runId,
+    h.running.statePath,
+    cancelledStart(h.running)
+  );
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it("reports a failed Stop and leaves the confirmed owner available for retry", async () => {
+  const h = await prepare("start");
+  await h.stop();
+  bridge.stopAutoRun.mockRejectedValueOnce(new Error("stop failed"));
+  await h.release();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("stop failed");
+  expect(h.result.current.autoRunState).toEqual(h.running);
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledTimes(2);
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it.each([
+  ["zh-CN", "正在停止…"],
+  ["en", "Stopping…"]
+] as const)("keeps both %s controls local while Stop awaits the start receipt", async (language, label) => {
+  const h = await prepare("start");
+  await h.stop();
+  const { FloatingAutoRunControl } = await import("../renderer/run/FloatingAutoRunControl");
+  const t = createTranslator(language);
+  const view = render(
+    <FloatingAutoRunControl
+      {...h.result.current}
+      affectedTasks={[]}
+      diagnostics={[]}
+      projectDiagnostics={[]}
+      dirtyPromptCount={0}
+      dirtyPromptRefs={[]}
+      refreshedPromptCount={0}
+      refreshConcurrency={null}
+      autoRunPreflightExecutorHint={null}
+      handleRevealPathInFinder={vi.fn()}
+      refreshPackageFiles={vi.fn()}
+      onOpenFileSyncRef={vi.fn()}
+      selectedBlockPresent={false}
+      selectedProject={project}
+      selectedTaskPanelId={null}
+      selectedCanvasId={context.canvasId}
+      controlRef={null}
+      style={{}}
+      t={t}
+    />
+  );
+  expect(view.getByTestId("auto-run-control-phase").textContent).toBe(label);
+  expect(view.getByTestId("auto-run-mini-status").textContent).toBe(label);
+  for (const button of view.getAllByRole("button", { name: t("stop") }))
+    expect(button.hasAttribute("disabled")).toBe(true);
+  view.unmount();
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+});
+
+it("does not let late Stop failure replace a newer terminal event with the old running state", async () => {
+  const h = await prepare("start");
+  await h.stop();
+  const receipt = deferred<DesktopAutoRunState>();
+  bridge.stopAutoRun.mockReturnValueOnce(receipt.promise);
+  await act(async () => h.gate.resolve());
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  h.emit(h.stopped);
+  await act(async () => {
+    receipt.reject(new Error("late stop failure"));
+    await h.pending;
+  });
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("late stop failure");
+});
+
+it.each(["pausing", "paused", "manual"] as const)("stops a retained %s owner", async (phase) => {
+  const h = await prepare("start");
+  await h.stop();
+  bridge.getAutoRunState.mockResolvedValue({ ...h.running, phase });
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+    h.running.runId,
+    h.running.statePath,
+    cancelledStart(h.running)
+  );
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+});
+
+it("reports a failed lookup without sending an unverified Stop", async () => {
+  const h = await prepare("start");
+  await h.stop();
+  bridge.getAutoRunState.mockRejectedValueOnce(new Error("lookup failed"));
+  await h.release();
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("lookup failed");
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("does not publish another run's Stop receipt", async () => {
+  const h = await prepare("start");
+  await h.stop();
+  bridge.stopAutoRun.mockResolvedValueOnce({ ...h.stopped, statePath: "/other/state.json" });
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith("auto_run_scope_mismatch");
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("matches a terminal event to the original session (%s)", async (matches) => {
+  const h = await prepare("start");
+  await h.stop();
+  h.emit({ ...h.stopped, runSessionId: matches ? h.running.runSessionId : "other" });
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledTimes(matches ? 0 : 1);
+  expect(h.result.current.autoRunState).toEqual(h.stopped);
+  expect(h.setError).not.toHaveBeenCalled();
+});

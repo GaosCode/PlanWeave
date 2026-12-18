@@ -259,6 +259,7 @@ export const enCatalog = {
   blocked: "blocked",
   diverged: "diverged",
   needsChanges: "needs_changes",
+  autoRunStopping: "Stopping…",
   autoRunCancelling: "Cancelling; awaiting remote confirmation",
   autoRunCancelFailed: "Some cancellations remain unconfirmed",
   autoRunCancelRetry: "Retry cancellation",

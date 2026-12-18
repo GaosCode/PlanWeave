@@ -1,6 +1,32 @@
 import { CANVAS_RUNTIME_CAPABILITY } from "@planweave-ai/agent-host-protocol";
 import { describe, expect, it, vi } from "vitest";
-import { decodeCanvasReplicaDocument, projectCanvasReplicaDocument } from "@planweave-ai/runtime";
+import {
+  claimBlock,
+  createRemoteBlockRuntimePort,
+  decodeCanvasReplicaDocument,
+  projectCanvasReplicaDocument,
+  readAuthorizedCanvasRuntimeStatus,
+  resolveTaskCanvasWorkspace,
+  submitBlockResult,
+  submitReviewResult,
+  type PlanPackageManifest
+} from "@planweave-ai/runtime";
+import { runWorkspaceRemoteScopeFromAvailability } from "../../../desktop/src/renderer/collaboration/workspaceRemoteScopeScheduler.js";
+import {
+  basicManifest,
+  writeReport,
+  writeReviewResult
+} from "../../../runtime/src/__tests__/promptTestHelpers.js";
+import {
+  activeIdentity,
+  addProjectBlocker,
+  claimIdentity
+} from "../../../runtime/src/__tests__/remoteBlockTestHelpers.js";
+import { getGraphViewModel } from "../../../runtime/src/desktop/graph/readModel.js";
+import {
+  loadProjectGraphForWorkspace,
+  writeProjectGraph
+} from "../../../runtime/src/projectGraph/index.js";
 import {
   CanvasRuntimeAvailabilityService,
   type CanvasRuntimeAuthorityAvailabilityPort,
@@ -61,8 +87,11 @@ function availablePort(
   };
 }
 
-async function setup(runtimeAvailability?: CanvasRuntimeAvailabilityPort) {
-  const context = await fixture();
+async function setup(
+  runtimeAvailability?: CanvasRuntimeAvailabilityPort,
+  manifest?: PlanPackageManifest
+) {
+  const context = await fixture({ manifest });
   const head = context.contentVersions.head(scope);
   if (!head) throw new Error("test_content_head_missing");
   const authoritative = context.contentVersions.readVersion(scope, head.content);
@@ -415,5 +444,157 @@ describe("CanvasRuntimeAvailabilityService", () => {
       first.service.read(actor("viewer"), { projectId: "p", canvasId: "default" })
     ).rejects.toThrow("canvas_runtime_availability_forbidden");
     expect(first.readAvailability).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    false,
+    true
+  ])("rechecks cross-canvas restrictions for initialized scheduling without changing shared state, legacy: %s", async (legacy) => {
+    const manifest = basicManifest({ parallel: true, maxConcurrent: 2, includeSecondTask: true });
+    manifest.execution.defaultExecutor = "remoteFixture";
+    manifest.executors = {
+      remoteFixture: {
+        adapter: "agent",
+        agent: "test-agent",
+        runner: { transport: "acp", profileId: "test-acp" }
+      }
+    };
+    const test = await setup(undefined, manifest);
+    const {
+      root: projectRoot,
+      init: { workspace }
+    } = test.workspace;
+    const ref = "T-001#B-001";
+    const peer = "T-002#B-001";
+    const runtime = createRemoteBlockRuntimePort({ projectRoot });
+    const owner = () =>
+      readAuthorizedCanvasRuntimeStatus({
+        projectRoot,
+        canvasId: scope.canvasId,
+        scope,
+        expectedPackageDir: workspace.packageDir
+      });
+    const available = async () => ({
+      schemaVersion: "canvas-runtime-availability/v1" as const,
+      kind: "available" as const,
+      sourceRevision: test.authority.sourceRevision,
+      graphFingerprint: test.fingerprint,
+      status: await owner()
+    });
+    const read = () =>
+      test.service.read(actor("viewer"), { projectId: scope.projectId, canvasId: scope.canvasId });
+    test.readAvailability.mockImplementation(available);
+    const check = async (allowed: boolean) => {
+      const before = test.runtimeStatuses.read(scope);
+      const reads = vi.spyOn(test.contentVersions, "readVersion");
+      test.readAvailability.mockClear();
+      const execute = vi.fn(async (blockRef: string) => {
+        const candidate = await runtime.inspect({ ref: blockRef });
+        expect(candidate.blockRef).toBe(ref);
+        throw new Error("dispatch_confirmed");
+      });
+      await expect(
+        runWorkspaceRemoteScopeFromAvailability({
+          graph: await getGraphViewModel(projectRoot),
+          scope: { kind: "block", blockRef: ref },
+          binding: scope,
+          readAvailability: read,
+          execute
+        })
+      ).rejects.toThrow(
+        allowed ? "dispatch_confirmed" : "workspace_remote_scope_idle:no_dispatchable_blocks"
+      );
+      expect(execute.mock.calls).toEqual(allowed ? [[ref, undefined]] : []);
+      if (!allowed)
+        await expect(runtime.inspect({ ref })).rejects.toMatchObject({
+          code: "remote_block_not_dispatchable"
+        });
+      expect(test.readAvailability).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(
+        test.readAvailability.mock.calls.length * 2
+      );
+      reads.mockRestore();
+      expect(test.runtimeStatuses.read(scope)).toEqual(before);
+    };
+    await addProjectBlocker(workspace);
+    const restricted = await owner();
+    if (legacy) {
+      for (const block of restricted.blocks) block.blockedReason = null;
+    }
+    const before = test.runtimeStatuses.replaceFromExecution(restricted);
+    await check(false);
+    const project = await loadProjectGraphForWorkspace(workspace);
+    await writeProjectGraph(workspace, { ...project.manifest, crossTaskEdges: [] });
+    await check(true);
+    const ready = await available();
+    const polluted = structuredClone(ready);
+    polluted.status.blocks[1].status = "completed";
+    test.readAvailability.mockResolvedValueOnce(polluted);
+    await expect(read()).resolves.toMatchObject({ state: before });
+    test.readAvailability.mockResolvedValueOnce({
+      ...ready,
+      status: { ...ready.status, scope: { ...scope, workspaceId: "other" } }
+    });
+    await expect(read()).resolves.toMatchObject({
+      state: before,
+      execution: { reason: "content_out_of_sync" }
+    });
+    test.readAvailability.mockResolvedValueOnce({
+      ...ready,
+      sourceRevision: `snapshot:${"c".repeat(64)}`
+    });
+    await expect(read()).resolves.toMatchObject({
+      state: before,
+      execution: { reason: "content_out_of_sync" }
+    });
+    test.readAvailability.mockResolvedValueOnce({
+      schemaVersion: "canvas-runtime-availability/v1",
+      kind: "unavailable",
+      reason: "host_offline"
+    });
+    await expect(read()).resolves.toMatchObject({
+      state: before,
+      execution: { reason: "host_offline" }
+    });
+    test.readAvailability.mockImplementationOnce(async () => {
+      test.runtimeStatuses.replaceFromExecution(restricted);
+      return ready;
+    });
+    await expect(read()).resolves.toMatchObject({
+      state: { runtimeRevision: 2, status: restricted },
+      execution: { reason: "content_out_of_sync" }
+    });
+    await check(true);
+    const identity = activeIdentity(await runtime.inspect({ ref: peer }));
+    await runtime.claim({ ref: peer, ...claimIdentity(identity) });
+    await runtime.activate({ ref: peer, ...identity });
+    test.runtimeStatuses.mergeRemoteMutationFromExecution(await owner(), peer, manifest);
+    await check(true);
+    await runtime.fail({
+      ref: peer,
+      ...identity,
+      failure: { code: "execution_cancelled", message: "Synthetic", retryable: false }
+    });
+    test.runtimeStatuses.mergeRemoteMutationFromExecution(await owner(), peer, manifest);
+    await check(true);
+    test.runtimeStatuses.replaceFromExecution(await owner());
+    await writeProjectGraph(workspace, project.manifest);
+    await check(false);
+    test.runtimeStatuses.replaceFromExecution(await owner());
+    const upstream = await resolveTaskCanvasWorkspace(workspace, "upstream");
+    await claimBlock({ projectRoot: upstream, ref });
+    await submitBlockResult({
+      projectRoot: upstream,
+      ref,
+      reportPath: await writeReport(projectRoot, "upstream.md")
+    });
+    const review = "T-001#R-001";
+    await claimBlock({ projectRoot: upstream, ref: review });
+    await submitReviewResult({
+      projectRoot: upstream,
+      ref: review,
+      resultPath: await writeReviewResult(projectRoot, "passed", "Done")
+    });
+    await check(true);
   });
 });

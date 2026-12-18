@@ -1,4 +1,11 @@
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import {
+  assertAutoRunOwner,
+  isNonTerminalAutoRunPhase,
+  isResourceTerminalAutoRunPhase,
+  projectInstanceIdentity,
+  sameAutoRunOwner,
+  sameAutoRunScope
+} from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type {
@@ -22,6 +29,7 @@ import type { AutoRunScopeMode, FloatingControlDrag, FloatingControlPosition } f
 import { clamp } from "../viewHelpers";
 import type {
   EndpointScopeCancellationState,
+  LocalAutoRunScopeStarter,
   WorkspaceAgentEndpointScopeStarter
 } from "./useWorkspaceAgentEndpointRun";
 import type { CollaborationRuntimeAvailabilityView } from "../collaboration/runtimeAvailabilityView";
@@ -232,7 +240,12 @@ export function useAutoRunControl({
     ])
   );
 
-  const pendingScope = useRef<ReturnType<typeof captureSelection> | null>(null);
+  type PendingScope = ReturnType<typeof captureSelection> & {
+    local: boolean;
+    cancelled: boolean;
+    receivedRunEvent?: DesktopAutoRunState;
+  };
+  const pendingScope = useRef<PendingScope | null>(null);
   const currentScopePhase = useRef(endpointScopeRunPhase);
   useLayoutEffect(() => {
     currentScopePhase.current = endpointScopeRunPhase;
@@ -266,50 +279,66 @@ export function useAutoRunControl({
     [captureSelection, onAutoRunDerivedStateRefresh, setAutoRunState]
   );
   const controlExistingAutoRun = useCallback(
-    async (command: "pause" | "resume" | "stop", owner: DesktopAutoRunState) => {
-      const { runId, statePath, eventLogPath } = owner;
+    async (
+      command: "pause" | "resume" | "stop",
+      owner: DesktopAutoRunState,
+      cancelledStart?: PendingScope
+    ) => {
+      const { runId, statePath } = owner;
       if (!bridge || !selectedProject) return;
-      const request = captureSelection(command === "resume");
+      const request = cancelledStart ?? captureSelection(command === "resume");
+      let confirmed: DesktopAutoRunState | undefined;
       try {
-        const current = await bridge.getAutoRunState(runId);
-        if (!request.isCurrent()) return;
-        if (
-          current.runId !== runId ||
-          current.statePath !== statePath ||
-          current.eventLogPath !== eventLogPath ||
-          !request.matchesRun(current)
-        ) {
-          throw new Error("auto_run_scope_mismatch");
+        const identity = projectInstanceIdentity(selectedProject);
+        const cancellation = cancelledStart && {
+          ...identity,
+          cancelledStart: {
+            canvasId: owner.canvasId,
+            scope: owner.scope,
+            runSessionId: owner.runSessionId,
+            statePath,
+            eventLogPath: owner.eventLogPath
+          }
+        };
+        const current = cancellation
+          ? await bridge.getAutoRunState(runId, cancellation)
+          : await bridge.getAutoRunState(runId);
+        if (!cancelledStart && !request.isCurrent()) return;
+        if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
+        assertAutoRunOwner(owner, current);
+        if (cancelledStart) {
+          if (isResourceTerminalAutoRunPhase(current.phase)) {
+            if (request.isCurrent()) await applyAutoRunState(current);
+            return;
+          }
+          if (!isNonTerminalAutoRunPhase(current.phase)) throw new Error("auto_run_scope_mismatch");
+          const received = cancelledStart.receivedRunEvent;
+          if (
+            received &&
+            sameAutoRunOwner(owner, received) &&
+            isResourceTerminalAutoRunPhase(received.phase)
+          )
+            return;
+          confirmed = current;
         }
         const next =
           command === "pause"
-            ? await bridge.pauseAutoRun(runId, statePath, projectInstanceIdentity(selectedProject))
+            ? await bridge.pauseAutoRun(runId, statePath, identity)
             : command === "resume"
-              ? await bridge.resumeAutoRun(
-                  runId,
-                  statePath,
-                  projectInstanceIdentity(selectedProject)
-                )
-              : await bridge.stopAutoRun(
-                  runId,
-                  statePath,
-                  projectInstanceIdentity(selectedProject)
-                );
+              ? await bridge.resumeAutoRun(runId, statePath, identity)
+              : await bridge.stopAutoRun(runId, statePath, cancellation ?? identity);
         if (!request.isCurrent()) return;
-        if (
-          !request.matchesRun(next) ||
-          next.runId !== runId ||
-          next.statePath !== statePath ||
-          next.eventLogPath !== eventLogPath
-        )
-          throw new Error("auto_run_scope_mismatch");
+        confirmed = undefined;
+        assertAutoRunOwner(owner, next);
         await applyAutoRunState(next);
       } catch (caught) {
-        if (request.isCurrent())
+        if (request.isCurrent()) {
+          if (confirmed && !cancelledStart?.receivedRunEvent) setAutoRunState(confirmed);
           setError(caught instanceof Error ? caught.message : String(caught));
+        }
       }
     },
-    [applyAutoRunState, captureSelection, selectedProject, setError]
+    [applyAutoRunState, captureSelection, selectedProject, setAutoRunState, setError]
   );
   const autoRunRunId = autoRunState?.runId ?? null;
   const activeRunId = isActiveAutoRunState(autoRunState) ? autoRunRunId : null;
@@ -422,6 +451,14 @@ export function useAutoRunControl({
       if (activeRunId && event.runId !== activeRunId) {
         return;
       }
+      const pending = pendingScope.current;
+      if (
+        pending?.local &&
+        pending.isCurrent() &&
+        event.runId === event.state.runId &&
+        event.phase === event.state.phase
+      )
+        pending.receivedRunEvent = event.state;
       void applyAutoRunState(event.state, {
         refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
       });
@@ -500,7 +537,11 @@ export function useAutoRunControl({
       : baseAutoRunNextAction;
 
   const startLocalAutoRunWithScope = useCallback(
-    async (scope: DesktopAutoRunScope, options?: { stepLimit?: number }) => {
+    async (
+      scope: DesktopAutoRunScope,
+      options?: { stepLimit?: number },
+      pending?: PendingScope
+    ) => {
       if (endpointScopeCancellation || stopRequest.current) return;
       if (!runtimeStartAllowed) {
         setError(runtimeUnavailableCode ?? "collaboration_runtime_unavailable");
@@ -509,8 +550,9 @@ export function useAutoRunControl({
       if (!bridge || !selectedProject) {
         return null;
       }
-      const request = captureSelection();
-      if (!request.isCurrent()) return null;
+      const request = pending ?? captureSelection();
+      if (!request.isCurrent() || pending?.cancelled) return null;
+      if (pending) pending.local = true;
       try {
         setMiniRunPanelOpen(true);
         if (autoRunState && ["running", "pausing"].includes(autoRunState.phase)) {
@@ -528,13 +570,25 @@ export function useAutoRunControl({
             "Retry requested from Auto Run."
           );
         }
-        if (!request.isCurrent()) return null;
+        if (!request.isCurrent() || pending?.cancelled) return null;
         const started = await bridge.startAutoRun(
           desktopCanvasReference(selectedProject, selectedCanvasId),
           scope,
           options?.stepLimit ?? 20,
           { tmuxEnabled: tmuxMonitoringEnabled }
         );
+        if (pending?.cancelled) {
+          if (
+            !started.runId ||
+            !started.statePath ||
+            !started.eventLogPath ||
+            !request.matchesRun(started) ||
+            !sameAutoRunScope(scope, started.scope)
+          )
+            throw new Error("auto_run_scope_mismatch");
+          await controlExistingAutoRun("stop", started, pending);
+          return null;
+        }
         if (!request.isCurrent()) return null;
         await applyAutoRunState(started);
         return started;
@@ -547,6 +601,7 @@ export function useAutoRunControl({
     [
       applyAutoRunState,
       captureSelection,
+      controlExistingAutoRun,
       autoRunState,
       selectedCanvasId,
       selectedProject,
@@ -574,12 +629,14 @@ export function useAutoRunControl({
         return;
       }
       if (startAutoRunScope) {
-        const request = captureSelection(true);
+        const request = { ...captureSelection(true), local: false, cancelled: false };
         pendingScope.current = request;
         setEndpointScopeRunPhase("preparing");
         let lifecycleReported = false;
+        const startLocal: LocalAutoRunScopeStarter = (localScope, options) =>
+          startLocalAutoRunWithScope(localScope, options, lifecycleReported ? undefined : request);
         try {
-          await startAutoRunScope(scope, startLocalAutoRunWithScope, {
+          await startAutoRunScope(scope, startLocal, {
             onStarted: () => {
               if (!request.isCurrent()) return;
               lifecycleReported = true;
@@ -799,6 +856,15 @@ export function useAutoRunControl({
     if (!request.isCurrent()) return;
     if (scopeBusy()) {
       if (stopRequest.current || endpointScopeCancellation?.phase === "recovering") return;
+      const pending = pendingScope.current;
+      if (pending?.isCurrent()) {
+        pending.cancelled = true;
+        if (pending.local) {
+          setEndpointScopeRunPhase("cancelling");
+          setMiniRunPanelOpen(true);
+          return;
+        }
+      }
       if (!stopAutoRunScope) return;
       const owner = {};
       stopRequest.current = owner;

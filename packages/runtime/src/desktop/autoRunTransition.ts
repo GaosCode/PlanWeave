@@ -114,6 +114,7 @@ export type MutateAutoRunTransitionInput = {
   workspace: ProjectWorkspace;
   runId: string;
   memoryState: DesktopAutoRunState;
+  requireStoredIdentity?: boolean;
   eventType: string;
   data?: Record<string, unknown>;
   buildSessionSummary: SessionSummaryBuilder;
@@ -756,6 +757,7 @@ async function recoverAndReadAuthorityUnlocked(options: {
   buildSessionSummary: SessionSummaryBuilder;
   adapters?: TransitionPersistenceAdapters;
   memoryState?: DesktopAutoRunState;
+  requireStoredIdentity?: boolean;
 }): Promise<DesktopAutoRunState> {
   const existing = await readPendingTransitionIntentResult(options.workspace, options.runId);
   if (existing.status === "unreadable") throw new Error(existing.diagnostic.message);
@@ -778,10 +780,12 @@ async function recoverAndReadAuthorityUnlocked(options: {
       );
     }
   }
-  const raw = await readRawPersistedAutoRunStateResult(options.workspace, options.runId);
+  const raw = await readRawPersistedAutoRunStateResult(options.workspace, options.runId, {
+    requireStoredIdentity: options.requireStoredIdentity === true
+  });
   if (raw.status === "ok") return raw.state;
   if (raw.status === "unreadable") throw new Error(raw.diagnostic.message);
-  if (options.memoryState) return options.memoryState;
+  if (options.memoryState && !options.requireStoredIdentity) return options.memoryState;
   throw new Error(`Auto Run '${options.runId}' has no persisted authority state.`);
 }
 

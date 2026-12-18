@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   canvasRuntimeStatusProjectionSchema,
   canvasRuntimeStatusSnapshotSchema,
@@ -9,15 +10,15 @@ import {
   type CanvasScopeRef
 } from "@planweave-ai/collaboration-protocol/core/primitives";
 import {
+  canvasProjectBlockedReason,
   compileTaskGraph,
-  createEmptyState,
-  ensureStateForManifest,
+  deriveSharedCanvasRuntimeStatus,
   parseBlockRef,
-  remoteBlockDispatchReadiness,
-  type PlanPackageManifest,
-  type RuntimeState
+  type PlanPackageManifest
 } from "@planweave-ai/runtime";
 import { inWriteTransaction, type SqliteDatabase } from "../sqlite.js";
+
+const unconfirmedDispatchReason = "Execution authority confirmation required.";
 
 type CanvasRuntimeStatusCommittedListener = (snapshot: CanvasRuntimeStatusSnapshot) => void;
 type RuntimeStatusIdentityIndex = {
@@ -31,6 +32,59 @@ function sameScope(left: CanvasScopeRef, right: CanvasScopeRef): boolean {
     left.projectId === right.projectId &&
     left.canvasId === right.canvasId
   );
+}
+
+export function onlyDispatchRestrictionsChanged(
+  previous: CanvasRuntimeStatusProjection,
+  authorized: CanvasRuntimeStatusProjection,
+  source: "availability" | "initialize" | "reset"
+): boolean {
+  if (
+    previous.schemaVersion !== authorized.schemaVersion ||
+    !sameScope(previous.scope, authorized.scope) ||
+    previous.packageFingerprint !== authorized.packageFingerprint ||
+    previous.blocks.length !== authorized.blocks.length ||
+    !isDeepStrictEqual(previous.tasks, authorized.tasks)
+  ) {
+    return false;
+  }
+  let changed = false;
+  for (const [index, block] of previous.blocks.entries()) {
+    const fresh = authorized.blocks[index];
+    if (
+      block.ref !== fresh.ref ||
+      block.status !== fresh.status ||
+      block.completionReason !== fresh.completionReason ||
+      block.divergenceReason !== fresh.divergenceReason ||
+      (block.stopped === true) !== (fresh.stopped === true)
+    ) {
+      return false;
+    }
+    if (block.blockedReason === fresh.blockedReason && block.dispatchable === fresh.dispatchable) {
+      continue;
+    }
+    if (block.status !== "ready" && block.status !== "planned") return false;
+    const wasRestricted =
+      !block.dispatchable &&
+      (block.blockedReason === canvasProjectBlockedReason ||
+        (source !== "reset" && block.blockedReason === unconfirmedDispatchReason));
+    const added =
+      fresh.blockedReason === canvasProjectBlockedReason &&
+      !fresh.dispatchable &&
+      (block.blockedReason === null || wasRestricted);
+    const removed =
+      wasRestricted &&
+      fresh.blockedReason === null &&
+      (block.status === "ready" ? fresh.dispatchable : !fresh.dispatchable);
+    const liveReadiness =
+      source === "availability" &&
+      block.status === "ready" &&
+      block.blockedReason === null &&
+      fresh.blockedReason === null;
+    if (!added && !removed && !liveReadiness) return false;
+    changed = true;
+  }
+  return changed;
 }
 
 function parseSnapshot(
@@ -92,103 +146,31 @@ function mergeRemoteMutationStatus(
   ) {
     throw new Error("canvas_runtime_status_graph_identity_mismatch");
   }
-  const currentTasks = new Map(current.tasks.map((task) => [task.taskId, task]));
-  const selectedBlocks = current.blocks.map((block) => {
+  const targetBlock = requireCurrentEntry(graph.blocksByRef.get(blockRef));
+  const tasks = current.tasks.map((task) =>
+    targetBlock.type === "review" && task.taskId === taskId
+      ? requireCurrentEntry(identities.tasksById.get(taskId))
+      : task
+  );
+  const unexplained = (block: CanvasRuntimeStatusProjection["blocks"][number]) =>
+    block.ref !== blockRef &&
+    block.status === "ready" &&
+    !block.dispatchable &&
+    block.blockedReason === null;
+  const previous =
+    current.blocks.some(unexplained) && !current.tasks.some((task) => task.openFeedbackCount > 0)
+      ? deriveSharedCanvasRuntimeStatus(graph, manifest, current)
+      : undefined;
+  const blocks = current.blocks.map((block, index) => {
     if (block.ref === blockRef) return requireCurrentEntry(identities.blocksByRef.get(block.ref));
+    if (unexplained(block) && previous?.blocks[index].dispatchable) {
+      return { ...block, blockedReason: unconfirmedDispatchReason };
+    }
     return block;
   });
-  const targetBlock = requireCurrentEntry(graph.blocksByRef.get(blockRef));
-  const feedbackCounts = new Map(
-    current.tasks.map((task) => [task.taskId, task.openFeedbackCount])
-  );
-  if (targetBlock.type === "review") {
-    feedbackCounts.set(
-      taskId,
-      requireCurrentEntry(identities.tasksById.get(taskId)).openFeedbackCount
-    );
-  }
-  const feedbackTaskIds = new Set(
-    Array.from(feedbackCounts)
-      .filter(([, count]) => count > 0)
-      .map(([feedbackTaskId]) => feedbackTaskId)
-  );
-  const state: RuntimeState = {
-    ...createEmptyState(),
-    currentRefs: selectedBlocks
-      .filter((block) => {
-        if (block.status !== "in_progress") return false;
-        const blockType = graph.blocksByRef.get(block.ref)?.type;
-        const blockTaskId = graph.blockTaskByRef.get(block.ref);
-        return !(
-          blockType === "review" &&
-          blockTaskId !== undefined &&
-          feedbackTaskIds.has(blockTaskId)
-        );
-      })
-      .map((block) => block.ref),
-    currentReviewBlockRef:
-      selectedBlocks.find(
-        (block) =>
-          block.status === "in_progress" && graph.blocksByRef.get(block.ref)?.type === "review"
-      )?.ref ?? null,
-    tasks: Object.fromEntries(currentTasks),
-    blocks: Object.fromEntries(
-      selectedBlocks.map((block) => [
-        block.ref,
-        {
-          status: block.status,
-          lastRunId: null,
-          completionReason: block.completionReason,
-          blockedReason: block.blockedReason,
-          divergenceReason: block.divergenceReason
-        }
-      ])
-    )
-  };
-  for (const [feedbackTaskId, count] of feedbackCounts) {
-    if (count === 0) continue;
-    const reviewRef =
-      targetBlock.type === "review" && feedbackTaskId === taskId
-        ? blockRef
-        : graph.reviewBlocksByTask.get(feedbackTaskId)?.[0];
-    if (!reviewRef) throw new Error("canvas_runtime_status_feedback_source_missing");
-    const feedbackId = `projection:${feedbackTaskId}`;
-    state.feedback[feedbackId] = {
-      status: "open",
-      sourceReviewBlockRef: reviewRef,
-      latestSubmissionId: null,
-      content: ""
-    };
-    state.currentFeedbackId ??= feedbackId;
-  }
-  const derived = ensureStateForManifest(manifest, state);
   return canvasRuntimeStatusProjectionSchema.parse({
     ...incoming,
-    tasks: current.tasks.map((task) => {
-      const taskState = requireCurrentEntry(derived.tasks[task.taskId]);
-      const openFeedbackCount = feedbackCounts.get(task.taskId);
-      if (openFeedbackCount === undefined) {
-        throw new Error("canvas_runtime_status_identity_mismatch");
-      }
-      return {
-        taskId: task.taskId,
-        status: taskState.status,
-        openFeedbackCount
-      };
-    }),
-    blocks: selectedBlocks.map((selected) => {
-      const blockState = requireCurrentEntry(derived.blocks[selected.ref]);
-      return {
-        ...selected,
-        status: blockState.status,
-        dispatchable: remoteBlockDispatchReadiness({
-          graph,
-          manifest,
-          state: derived,
-          ref: selected.ref
-        }).dispatchable
-      };
-    })
+    ...deriveSharedCanvasRuntimeStatus(graph, manifest, { tasks, blocks })
   });
 }
 

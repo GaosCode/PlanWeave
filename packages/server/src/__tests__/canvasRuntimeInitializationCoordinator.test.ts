@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import type { RemoteBlockArtifactSource, RemoteBlockRuntimePort } from "@planweave-ai/runtime";
+import type { CanvasRuntimeStatusProjection } from "@planweave-ai/collaboration-protocol/canvas/status";
+import {
+  readAuthorizedCanvasRuntimeStatus,
+  type RemoteBlockArtifactSource,
+  type RemoteBlockRuntimePort
+} from "@planweave-ai/runtime";
+import {
+  loadProjectGraphForWorkspace,
+  writeProjectGraph
+} from "../../../runtime/src/projectGraph/index.js";
+import { addProjectBlocker } from "../../../runtime/src/__tests__/remoteBlockTestHelpers.js";
 import { WorkspaceIdentityRepository } from "../identity/workspaceRepository.js";
 import {
   CanvasRuntimeInitializationCoordinator,
@@ -36,7 +46,7 @@ async function setup(options: { activeLease?: boolean } = {}) {
   const fingerprint = readStableCanvasContentFingerprint(context.contentVersions, scope);
   const head = context.contentVersions.head(scope);
   if (!fingerprint || !head) throw new Error("test_content_authority_missing");
-  const status = {
+  const status: CanvasRuntimeStatusProjection = {
     schemaVersion: "canvas-runtime-status/v2" as const,
     scope,
     packageFingerprint: fingerprint,
@@ -83,7 +93,8 @@ async function setup(options: { activeLease?: boolean } = {}) {
     fingerprint,
     readInitializationEvidence,
     reset,
-    runtimeStatuses
+    runtimeStatuses,
+    workspace: context.workspace
   };
 }
 
@@ -213,6 +224,79 @@ describe("CanvasRuntimeInitializationCoordinator", () => {
       status: first.status
     });
     expect(second).toMatchObject({ runtimeRevision: 1 });
+    expect(test.reset).not.toHaveBeenCalled();
+  });
+
+  it("refreshes only confirmed project restrictions on explicit initialization and fences stale evidence", async () => {
+    const test = await setup();
+    const read = () =>
+      readAuthorizedCanvasRuntimeStatus({
+        projectRoot: test.workspace.root,
+        canvasId: scope.canvasId,
+        expectedPackageDir: test.workspace.init.workspace.packageDir,
+        scope
+      });
+    await addProjectBlocker(test.workspace.init.workspace);
+    const restricted = await read();
+    const { manifest } = await loadProjectGraphForWorkspace(test.workspace.init.workspace);
+    await writeProjectGraph(test.workspace.init.workspace, { ...manifest, crossTaskEdges: [] });
+    const ready = await read();
+    expect(ready.packageFingerprint).toBe(test.fingerprint);
+    expect(ready.blocks[0]).toMatchObject({ dispatchable: true, blockedReason: null });
+    expect(restricted.blocks[0]).toMatchObject({ status: "ready", dispatchable: false });
+    expect(restricted.blocks[0].blockedReason).toBeTruthy();
+    expect(JSON.stringify(restricted)).not.toContain("upstream");
+    const legacy = structuredClone(restricted);
+    for (const block of legacy.blocks) {
+      block.blockedReason = null;
+      delete block.stopped;
+    }
+    const initial = test.runtimeStatuses.replaceFromExecution(legacy);
+    const evidence = (status: CanvasRuntimeStatusProjection) => ({
+      sourceRevision,
+      graphFingerprint: test.fingerprint,
+      status
+    });
+    const initialize = (operationId: string, status: CanvasRuntimeStatusProjection) => {
+      test.readInitializationEvidence.mockResolvedValueOnce(evidence(status));
+      return test.coordinator.initialize(actor("owner"), {
+        projectId: scope.projectId,
+        canvasId: scope.canvasId,
+        body: test.body(operationId)
+      });
+    };
+    expect(await initialize("confirm", restricted)).toMatchObject({
+      runtimeRevision: initial.runtimeRevision + 1,
+      status: restricted
+    });
+    test.readInitializationEvidence.mockResolvedValueOnce(evidence(ready));
+    const prepared = await projectCanvasRuntimeFromAcquiredLease({
+      runtimeStatuses: test.runtimeStatuses,
+      commitTransaction: (action) => inWriteTransaction(test.database, action),
+      scope,
+      expectedGraphFingerprint: test.fingerprint,
+      lease: await test.acquire()
+    });
+    expect(prepared).toEqual({ runtimeRevision: 2, status: restricted });
+    const polluted = structuredClone(ready);
+    polluted.blocks[1].status = "completed";
+    expect(await initialize("foreign", polluted)).toMatchObject({
+      runtimeRevision: 2,
+      status: restricted
+    });
+    test.readInitializationEvidence.mockImplementationOnce(async () => {
+      test.runtimeStatuses.replaceFromExecution(restricted);
+      return evidence(ready);
+    });
+    expect(
+      await test.coordinator.initialize(actor("owner"), {
+        projectId: scope.projectId,
+        canvasId: scope.canvasId,
+        body: test.body("late")
+      })
+    ).toMatchObject({ runtimeRevision: 3, status: restricted });
+    expect(await initialize("clear", ready)).toMatchObject({ runtimeRevision: 4, status: ready });
+    expect(await initialize("again", ready)).toMatchObject({ runtimeRevision: 4, status: ready });
     expect(test.reset).not.toHaveBeenCalled();
   });
 });

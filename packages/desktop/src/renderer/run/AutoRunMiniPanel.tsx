@@ -63,13 +63,14 @@ function isLiveRun(state: DesktopAutoRunState | null): state is DesktopAutoRunSt
   return state?.phase === "running" || state?.phase === "pausing";
 }
 
-function endpointScopePhaseLabel(
+export function endpointScopePhaseLabel(
   phase: EndpointScopeRunPhase,
-  t: FloatingAutoRunTranslator
+  t: FloatingAutoRunTranslator,
+  cancellation: EndpointScopeCancellationState | null
 ): string {
   switch (phase) {
     case "cancelling":
-      return t("autoRunCancelling");
+      return t(cancellation ? "autoRunCancelling" : "autoRunStopping");
     case "cancel_failed":
       return t("autoRunCancelFailed");
     case "preparing":
@@ -381,7 +382,7 @@ export function AutoRunMiniPanel({
               }
             >
               {endpointScopeRunPhase
-                ? endpointScopePhaseLabel(endpointScopeRunPhase, t)
+                ? endpointScopePhaseLabel(endpointScopeRunPhase, t, endpointScopeCancellation)
                 : (autoRunState?.phase ?? t("miniPanelEmpty"))}
             </Badge>
           </div>

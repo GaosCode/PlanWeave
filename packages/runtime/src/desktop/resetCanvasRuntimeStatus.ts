@@ -5,6 +5,7 @@ import {
 import { compileTaskGraph } from "../graph/compileTaskGraph.js";
 import { createEmptyState, ensureStateForManifest } from "../state.js";
 import { remoteBlockDispatchReadiness } from "../taskManager/remoteBlockDispatchReadiness.js";
+import { remoteClaimReferenceIssues } from "../taskManager/selectors.js";
 import { validateAuthoritativeCanvasContent } from "./contentVersionValidation.js";
 
 /** Builds the deterministic empty Runtime projection for a Server-authoritative reset. */
@@ -17,6 +18,7 @@ export function buildResetCanvasRuntimeStatusProjection(input: {
   const { manifest } = validateAuthoritativeCanvasContent(input.content);
   const graph = compileTaskGraph(manifest);
   const state = ensureStateForManifest(manifest, createEmptyState());
+  const warnings = remoteClaimReferenceIssues(graph, state);
   return canvasRuntimeStatusProjectionSchema.parse({
     schemaVersion: "canvas-runtime-status/v2",
     scope: input.scope,
@@ -41,7 +43,8 @@ export function buildResetCanvasRuntimeStatusProjection(input: {
         completionReason: block.completionReason ?? null,
         blockedReason: block.blockedReason ?? null,
         divergenceReason: block.divergenceReason ?? null,
-        dispatchable: remoteBlockDispatchReadiness({ graph, manifest, state, ref }).dispatchable
+        dispatchable: remoteBlockDispatchReadiness({ graph, manifest, state, ref, warnings })
+          .dispatchable
       };
     })
   });

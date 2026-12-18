@@ -247,6 +247,7 @@ export const zhCnCatalog = {
   blocked: "blocked",
   diverged: "diverged",
   needsChanges: "needs_changes",
+  autoRunStopping: "正在停止…",
   autoRunCancelling: "取消中，等待远端确认",
   autoRunCancelFailed: "部分取消尚未确认",
   autoRunCancelRetry: "重试取消",

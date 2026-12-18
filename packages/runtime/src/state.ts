@@ -240,9 +240,18 @@ export function ensureStateForManifest(
     ...(state.lastResetReceipt ? { lastResetReceipt: state.lastResetReceipt } : {})
   };
 
+  return deriveRuntimeProgress(graph, next, state.blocks, terminalReceiptTypeDriftRefs);
+}
+
+export function deriveRuntimeProgress(
+  graph: CompiledExecutionGraph,
+  next: RuntimeState,
+  blocks: RuntimeState["blocks"],
+  terminalReceiptTypeDriftRefs?: ReadonlySet<string>
+): RuntimeState {
   for (const ref of graph.blockRefsInManifestOrder) {
     // Missing key = block newly added to the manifest (seed defaults).
-    const existing = terminalReceiptTypeDriftRefs.has(ref) ? undefined : state.blocks[ref];
+    const existing = terminalReceiptTypeDriftRefs?.has(ref) ? undefined : blocks[ref];
     const block = existing ?? { status: "planned", lastRunId: null };
     next.blocks[ref] = hasStartedBlock(block)
       ? block

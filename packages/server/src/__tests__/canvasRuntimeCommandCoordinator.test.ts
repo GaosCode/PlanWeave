@@ -4,7 +4,11 @@ import {
   CANVAS_RUNTIME_CAPABILITY,
   agentHostProtocolVersion
 } from "@planweave-ai/agent-host-protocol";
-import type { RemoteBlockArtifactSource, RemoteBlockRuntimePort } from "@planweave-ai/runtime";
+import {
+  canvasProjectBlockedReason,
+  type RemoteBlockArtifactSource,
+  type RemoteBlockRuntimePort
+} from "@planweave-ai/runtime";
 import { WorkspaceIdentityRepository } from "../identity/workspaceRepository.js";
 import {
   CanvasRuntimeCommandCoordinator,
@@ -184,6 +188,39 @@ async function setup(options?: {
 }
 
 describe("CanvasRuntimeCommandCoordinator", () => {
+  it("retains confirmed cross-canvas restrictions while clearing block failures on reset", async () => {
+    const test = await setup();
+    const reset = (operationId: string) =>
+      test.coordinator.reset(actor("owner"), {
+        projectId: scope.projectId,
+        canvasId: scope.canvasId,
+        body: test.body(operationId)
+      });
+    const initial = await reset("initial");
+    if (initial.type !== "canvas.runtime.reset.accepted") throw new Error("expected_reset");
+    const status = structuredClone(initial.status);
+    status.blocks[0].status = "blocked";
+    status.blocks[0].blockedReason = "Owner failure";
+    status.blocks[0].dispatchable = false;
+    status.blocks[1].blockedReason = canvasProjectBlockedReason;
+    test.runtimeStatuses.replaceFromExecution(status);
+    const resetStatus = await reset("retain");
+    expect(resetStatus).toMatchObject({
+      type: "canvas.runtime.reset.accepted",
+      runtimeRevision: 3,
+      status: {
+        blocks: [
+          { status: "ready", dispatchable: false, blockedReason: canvasProjectBlockedReason },
+          { status: "planned", dispatchable: false, blockedReason: canvasProjectBlockedReason }
+        ]
+      }
+    });
+    expect(await reset("retain")).toEqual(resetStatus);
+    expect(test.receipts.latestAcceptedBaseline(scope)?.status).toEqual(
+      test.runtimeStatuses.read(scope)?.status
+    );
+  });
+
   it("executes a completed operation once and returns its durable outcome on duplicate", async () => {
     const test = await setup();
 

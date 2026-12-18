@@ -49,6 +49,17 @@ export function invokeWorkspaceCommand<T>(
       : args.at(-1);
   if (rule === "run") {
     if (typeof first !== "string") throw new Error("Expected a run ID.");
+    if (
+      method === "stopAutoRun" &&
+      isRecord(expectedIdentity) &&
+      "cancelledStart" in expectedIdentity
+    ) {
+      const { cancelledStart, ...owner } = expectedIdentity;
+      return withDesktopWorkspaceWrite(
+        { expectedIdentity: owner, projectRoot: owner.rootPath, checkSession },
+        invoke
+      );
+    }
     return getAutoRunState(first).then((run) =>
       withDesktopWorkspaceWrite(
         { expectedIdentity, projectRoot: run.projectRoot, checkSession },
