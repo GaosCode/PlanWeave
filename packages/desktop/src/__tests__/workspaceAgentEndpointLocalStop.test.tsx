@@ -236,11 +236,11 @@ async function prepare(
       else gate.resolve();
       await pending;
     });
-  const emit = (state: DesktopAutoRunState) =>
+  const emit = (state: DesktopAutoRunState, eventType = "step_started") =>
     act(() => {
       const listener = bridge.onAutoRunChanged.mock.calls.at(-1)?.[0];
       if (!listener) throw new Error("Missing Auto Run event listener");
-      listener(autoRunEvent(state));
+      listener(autoRunEvent(state, { eventType }));
     });
   return { ...hook, api, publish, setError, stop, release, running, stopped, emit, gate, pending };
 }
@@ -615,4 +615,125 @@ it("retains the matching terminal event across an unrelated session event", asyn
   await h.release();
   expect(h.result.current.autoRunState).toEqual(h.stopped);
   expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  "manual",
+  "paused",
+  "pausing"
+] as const)("keeps a %s event ahead of the start receipt and accepts subsequent progress", async (phase) => {
+  const h = await prepare("start", "local");
+  const retained = { ...h.running, phase, updatedAt: "2026-05-23T00:00:01.000Z" };
+  h.emit(retained);
+  await h.release();
+  expect(h.publish.mock.calls).toEqual([[retained]]);
+  const resumed = { ...h.running, updatedAt: "2026-05-23T00:00:02.000Z" };
+  h.emit(resumed);
+  h.emit(retained);
+  expect(h.publish.mock.calls).toEqual([[retained], [resumed]]);
+  expect(h.result.current.autoRunState).toEqual(resumed);
+});
+
+it("does not replay the previous owner when a new run takes over before the reply", async () => {
+  const h = await prepare("start", "local");
+  const next = autoRunState({
+    runId: "next",
+    runSessionId: "session-next",
+    scope: sibling,
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+  h.emit(h.stopped);
+  h.emit(next);
+  expect(h.result.current.autoRunState).toEqual(next);
+  await h.release();
+  h.emit(h.stopped);
+  expect(h.publish.mock.calls).toEqual([[h.stopped], [next]]);
+  bridge.getAutoRunState.mockResolvedValue(next);
+  bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+});
+
+it.each([
+  { runSessionId: "other" },
+  { scope: sibling },
+  { statePath: "other" },
+  { eventLogPath: "other" }
+])("ignores conflicting owner events %o after an accepted run update", async (patch) => {
+  const h = await prepare("start", "local");
+  const paused = { ...h.running, phase: "paused" as const };
+  h.emit(paused);
+  h.emit({ ...h.running, ...patch });
+  await h.release();
+  expect(h.publish.mock.calls).toEqual([[paused]]);
+});
+
+it("keeps resumed progress when an earlier pause arrives before the reply", async () => {
+  const h = await prepare("start", "local");
+  const paused = { ...h.running, phase: "paused" as const };
+  const resumed = { ...h.running, stepCount: 1, updatedAt: "2026-05-23T00:00:01.000Z" };
+  h.emit(paused);
+  h.emit(resumed);
+  h.emit(paused);
+  await h.release();
+  expect(h.publish.mock.calls).toEqual([[paused], [resumed]]);
+});
+
+it("stops the successor while the previous start reply is still pending", async () => {
+  const h = await prepare("start", "local");
+  const next = autoRunState({
+    runId: "next",
+    runSessionId: "session-next",
+    scope: sibling,
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson"
+  });
+  const stopped = { ...next, phase: "stopped" as const };
+  h.emit(h.stopped);
+  h.emit(next);
+  bridge.getAutoRunState.mockResolvedValue(next);
+  bridge.stopAutoRun.mockResolvedValue(stopped);
+  await h.stop();
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  await h.release();
+  expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
+  expect(h.publish.mock.calls).toEqual([[h.stopped], [next], [stopped]]);
+});
+
+it("accepts a later explicit stop of a completed owner without reviving it", async () => {
+  const h = await prepare("start", "local");
+  const completed = { ...h.running, phase: "completed" as const };
+  const stopped = { ...h.stopped, updatedAt: "2026-05-23T00:00:01.000Z" };
+  h.emit(completed);
+  h.emit(stopped, "run_stopped");
+  await h.release();
+  h.emit(h.running, "run_started");
+  expect(h.publish.mock.calls).toEqual([[completed], [stopped]]);
+});
+
+it("does not let a same-tick run_started replay erase a pause or prevent resume", async () => {
+  const h = await prepare("start", "local");
+  const paused = { ...h.running, phase: "paused" as const };
+  h.emit(paused);
+  h.emit(h.running, "run_started");
+  await h.release();
+  h.emit(h.running, "run_resumed");
+  expect(h.publish.mock.calls).toEqual([[paused], [h.running]]);
+});
+
+it("ignores the previous owner's late terminal event after its successor pauses", async () => {
+  const h = await prepare("start", "local");
+  const next = autoRunState({
+    runId: "next",
+    runSessionId: "session-next",
+    statePath: "/next/state.json",
+    eventLogPath: "/next/events.ndjson",
+    phase: "paused"
+  });
+  h.emit(h.stopped);
+  h.emit(next);
+  await h.release();
+  h.emit(h.stopped);
+  expect(h.publish.mock.calls).toEqual([[h.stopped], [next]]);
 });

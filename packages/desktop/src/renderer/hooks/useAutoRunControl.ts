@@ -98,6 +98,29 @@ type FloatingControlViewport = {
 
 const floatingControlInset = 12;
 
+function acceptsRunEvent(
+  current: DesktopAutoRunState | null,
+  next: DesktopAutoRunState,
+  eventType: string
+) {
+  if (!current) return true;
+  const terminal = isResourceTerminalAutoRunPhase(current.phase);
+  if (current.runId !== next.runId) {
+    if (isActiveAutoRunState(current) || next.startedAt < current.startedAt) return false;
+    return (
+      next.startedAt > current.startedAt ||
+      eventType === "run_started" ||
+      (terminal && isNonTerminalAutoRunPhase(next.phase))
+    );
+  }
+  return (
+    sameAutoRunOwner(current, next) &&
+    eventType !== "run_started" &&
+    next.updatedAt >= current.updatedAt &&
+    (!terminal || isResourceTerminalAutoRunPhase(next.phase))
+  );
+}
+
 function terminalEvent(
   events: readonly DesktopAutoRunState[] | undefined,
   owner: DesktopAutoRunState
@@ -290,6 +313,12 @@ export function useAutoRunControl({
     terminalEvents?: DesktopAutoRunState[];
   };
   const pendingScope = useRef<PendingScope | null>(null);
+  const localStart = useRef<PendingScope | null>(null);
+  const published = useRef(autoRunState);
+  useLayoutEffect(() => {
+    published.current =
+      autoRunState && captureSelection().matchesRun(autoRunState) ? autoRunState : null;
+  }, [autoRunState, captureSelection]);
   const currentScopePhase = useRef(endpointScopeRunPhase);
   useLayoutEffect(() => {
     currentScopePhase.current = endpointScopeRunPhase;
@@ -315,6 +344,7 @@ export function useAutoRunControl({
     async (nextState: DesktopAutoRunState, options: { refreshDerivedState?: boolean } = {}) => {
       const request = captureSelection();
       if (!request.isCurrent() || !request.matchesRun(nextState)) return;
+      published.current = nextState;
       setAutoRunState(nextState);
       if (options.refreshDerivedState) {
         await onAutoRunDerivedStateRefresh?.();
@@ -351,12 +381,12 @@ export function useAutoRunControl({
         if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
         assertAutoRunOwner(owner, current);
         if (cancelledStart) {
+          if (terminalEvent(cancelledStart.terminalEvents, owner)) return;
           if (isResourceTerminalAutoRunPhase(current.phase)) {
             if (request.isCurrent()) await applyAutoRunState(current);
             return;
           }
           if (!isNonTerminalAutoRunPhase(current.phase)) throw new Error("auto_run_scope_mismatch");
-          if (terminalEvent(cancelledStart.terminalEvents, owner)) return;
           confirmed = current;
         }
         const next =
@@ -368,6 +398,7 @@ export function useAutoRunControl({
         if (!request.isCurrent()) return;
         confirmed = undefined;
         assertAutoRunOwner(owner, next);
+        if (terminalEvent(cancelledStart?.terminalEvents, owner)) return;
         await applyAutoRunState(next);
       } catch (caught) {
         if (request.isCurrent()) {
@@ -494,16 +525,26 @@ export function useAutoRunControl({
       ) {
         return;
       }
-      if (activeRunId && event.runId !== activeRunId) {
-        return;
-      }
-      const pending = pendingScope.current;
       if (
-        pending?.local &&
-        pending.isCurrent() &&
-        event.runId === event.state.runId &&
-        event.phase === event.state.phase
-      ) {
+        event.runId !== event.state.runId ||
+        event.phase !== event.state.phase ||
+        !request.matchesRun(event.state) ||
+        !acceptsRunEvent(published.current, event.state, event.eventType)
+      )
+        return;
+      const pending = localStart.current;
+      if (pending?.isCurrent()) {
+        const previous = pending.receivedRunEvent;
+        if (
+          previous &&
+          previous.runId !== event.runId &&
+          isResourceTerminalAutoRunPhase(previous.phase) &&
+          isNonTerminalAutoRunPhase(event.phase) &&
+          pendingScope.current === pending
+        ) {
+          pendingScope.current = null;
+          setEndpointScopeRunPhase(null);
+        }
         pending.receivedRunEvent = event.state;
         if (isResourceTerminalAutoRunPhase(event.state.phase)) {
           pending.terminalEvents ??= [];
@@ -514,7 +555,7 @@ export function useAutoRunControl({
         refreshDerivedState: shouldRefreshGraphForAutoRunEvent(event)
       });
     });
-  }, [activeRunId, applyAutoRunState, captureSelection, selectedCanvasId, selectedProject]);
+  }, [applyAutoRunState, captureSelection, selectedCanvasId, selectedProject]);
 
   const selectedAutoRunScope = useCallback((): DesktopAutoRunScope | null => {
     if (autoRunScopeMode === "project") {
@@ -629,6 +670,7 @@ export function useAutoRunControl({
       const request = pending ?? captureSelection(retry === "explicit");
       if (!request.isCurrent() || pending?.cancelled) return null;
       if (pending) pending.local = true;
+      const observation: PendingScope = pending ?? { ...request, local: true, cancelled: false };
       try {
         setMiniRunPanelOpen(true);
         if (autoRunState && ["running", "pausing"].includes(autoRunState.phase)) {
@@ -661,6 +703,7 @@ export function useAutoRunControl({
           }
         }
         if (!request.isCurrent() || pending?.cancelled) return null;
+        localStart.current = observation;
         const started = await bridge.startAutoRun(
           desktopCanvasReference(selectedProject, selectedCanvasId),
           scope,
@@ -680,17 +723,20 @@ export function useAutoRunControl({
           return null;
         }
         if (!request.isCurrent()) return null;
-        const terminal = pending && terminalEvent(pending.terminalEvents, started);
-        if (terminal && !isResourceTerminalAutoRunPhase(started.phase)) {
-          if (terminal !== pending.receivedRunEvent) await applyAutoRunState(terminal);
-          return terminal;
-        }
+        const latest = observation.receivedRunEvent;
+        if (latest && sameAutoRunOwner(started, latest)) return latest;
+        const terminal = terminalEvent(observation.terminalEvents, started);
+        if (terminal) return terminal;
+        if (localStart.current !== observation || (latest && latest.startedAt > started.startedAt))
+          return started;
         await applyAutoRunState(started);
         return started;
       } catch (caught) {
         if (request.isCurrent())
           setError(caught instanceof Error ? caught.message : String(caught));
         return null;
+      } finally {
+        if (localStart.current === observation) localStart.current = null;
       }
     },
     [
