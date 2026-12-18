@@ -15,7 +15,7 @@ import type {
   DesktopAutoRunScope,
   DesktopBlockDetail
 } from "@planweave-ai/runtime";
-import { isActiveAutoRunState, autoRunVersionKey } from "../autoRunEvents";
+import { isActiveAutoRunState, sameAutoRunVersion, autoRunVersionKey } from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import {
@@ -506,7 +506,9 @@ export function useAutoRunControl({
     [autoRunRetrospective, autoRunState, selectedCanvasId, selectedProject, t]
   );
   const retryCurrent = useCallback(
-    () => currentSource.current.source === source && published.current === autoRunState,
+    () =>
+      currentSource.current.source === source &&
+      sameAutoRunVersion(published.current, autoRunState),
     [autoRunState, published, source]
   );
   const unblockRetry = useCallback(

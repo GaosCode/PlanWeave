@@ -23,7 +23,7 @@ export function sameAutoRunOwner(owner: AutoRunOwner, observed: AutoRunOwner) {
     observed.eventLogPath === owner.eventLogPath &&
     observed.projectRoot === owner.projectRoot &&
     observed.canvasId === owner.canvasId &&
-    observed.runSessionId === owner.runSessionId &&
+    (observed.runSessionId ?? null) === (owner.runSessionId ?? null) &&
     sameAutoRunScope(owner.scope, observed.scope)
   );
 }

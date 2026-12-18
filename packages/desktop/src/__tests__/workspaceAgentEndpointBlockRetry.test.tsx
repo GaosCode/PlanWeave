@@ -29,6 +29,7 @@ import {
 } from "../../../runtime/src/__tests__/promptTestHelpers";
 import {
   authorizeAutoRunRetry,
+  getDesktopRuntimeRefresh,
   getAutoRunState,
   pauseAutoRun,
   shutdownDesktopAutoRuns,
@@ -1371,4 +1372,70 @@ it.each(["switch", "stop"])("cancels a pending retry admission on %s", async (mo
   expect(bridge.stopAutoRun).not.toHaveBeenCalled();
   expect(h.current().endpointScopeRunPhase).toBeNull();
   expect(h.setError).not.toHaveBeenCalled();
+});
+
+it.each([
+  task,
+  project
+])("continues $kind after an equivalent run refresh during detail lookup", async (scope) => {
+  const h = await renderRetry("local", "target");
+  const detail = await h.read();
+  const entered = deferred<void>();
+  const release = deferred<typeof detail>();
+  bridge.getBlockDetail.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.run(scope);
+    await entered.promise;
+  });
+  await act(async () => h.current().setAutoRunState(structuredClone(h.current().autoRunState)));
+  await act(async () => {
+    release.resolve(detail);
+    await pending;
+  });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  h.expectStarted(scope);
+  expect(await h.read()).toMatchObject({ status: "ready" });
+});
+
+it.each([
+  "local",
+  "online"
+] as const)("continues %s retry after a Runtime refresh before the unblock reply", async (endpoint) => {
+  const h = await renderRetry(endpoint, "sibling");
+  const unblock = bridge.unblockBlock.getMockImplementation();
+  if (!unblock) throw new Error("Missing Runtime unblock");
+  h.api.startWorkspaceExecution.mockRejectedValueOnce(new Error("Test remote refused"));
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  bridge.unblockBlock.mockImplementationOnce(async (...args) => {
+    const result = await unblock(...args);
+    entered.resolve();
+    await release.promise;
+    return result;
+  });
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.retry();
+    await entered.promise;
+  });
+  const latest = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  expect(latest?.runId).toBe(h.current().autoRunState?.runId);
+  await act(async () => h.current().setAutoRunState(latest));
+  await act(async () => {
+    release.resolve();
+    await pending;
+  });
+  expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+  if (endpoint === "local") h.expectStarted(sibling);
+  else {
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ blockRef: sibling.blockRef, agentEndpointId: "peer" })
+    );
+  }
+  expect(await h.read()).toMatchObject({ status: "ready" });
 });
