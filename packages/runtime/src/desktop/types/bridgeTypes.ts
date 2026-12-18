@@ -1,3 +1,4 @@
+import type { AutoRunRetry } from "../autoRunRetry.js";
 import type { DesktopAutoRunCancellation } from "./desktopRunInputSchemas.js";
 import type {
   DesktopAddBlockInput,
@@ -642,11 +643,19 @@ export type DesktopBridgeApi = {
     identity: DesktopAgentPromptTurnIdentity,
     expectedIdentity: DesktopWriteOwner | "inspector"
   ): Promise<DesktopAgentPromptTurnCancelResult>;
+  cancelPendingAutoRunRetry(requestId: string): Promise<void>;
+  captureAutoRunRetry(
+    ref: DesktopCanvasWriteReference,
+    scope: DesktopAutoRunScope,
+    blockRef: string,
+    owner: AutoRunRetry["owner"]
+  ): Promise<AutoRunRetry>;
   startAutoRun(
     ref: DesktopCanvasWriteReference,
     scope: DesktopAutoRunScope,
     stepLimit?: number,
-    options?: DesktopAutoRunOptions
+    options?: DesktopAutoRunOptions,
+    retry?: AutoRunRetry
   ): Promise<DesktopAutoRunState>;
   /**
    * Dry-run the next claim unit (same readiness as Auto Run claimNext).
@@ -664,7 +673,8 @@ export type DesktopBridgeApi = {
   unblockBlock(
     ref: DesktopCanvasWriteReference,
     blockRef: string,
-    reason: string
+    reason: string,
+    condition?: { retry: AutoRunRetry; remote: boolean }
   ): Promise<undefined | { kind: "already_ready"; message: string }>;
   /**
    * Mark an in-progress block blocked and remove it from currentRefs with a non-empty reason.

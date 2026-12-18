@@ -26,6 +26,17 @@ import { graph } from "./helpers/graphFixtures";
 import { coordinatorView } from "./helpers/workspaceExecutionConversationFixture";
 
 const bridge = vi.hoisted(() => ({
+  cancelPendingAutoRunRetry: vi.fn(async () => undefined),
+  captureAutoRunRetry: vi.fn<DesktopBridgeApi["captureAutoRunRetry"]>(
+    async (_ref, scope, blockRef, owner) => ({
+      scope,
+      blockRef,
+      owner,
+      requestId: "test",
+      version: "test",
+      runVersion: "test"
+    })
+  ),
   getBlockDetail: vi.fn(async () => ({ status: "ready" })),
   getLatestAutoRunRetrospective: vi.fn(async () => null),
   getAutoRunRetrospective: vi.fn(async () => null),

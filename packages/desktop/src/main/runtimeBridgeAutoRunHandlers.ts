@@ -13,6 +13,10 @@ import {
   previewClaimNext,
   resetDesktopRuntimeState,
   resumeAutoRun,
+  autoRunRetrySchema,
+  retryOwnerSchema,
+  captureAutoRunRetry,
+  authorizeAutoRunRetry,
   startAutoRun,
   stopAutoRun,
   unblockBlock,
@@ -23,21 +27,34 @@ import {
   desktopCanvasReferenceSchema,
   desktopRuntimeResetOptionsSchema
 } from "@planweave-ai/runtime";
+import { cancelRetryAdmission, retrySignal } from "./autoRunRetryAdmission.js";
 import { resolveDesktopCanvasReference } from "./runtimeBridgeCanvasReference.js";
 import type { RuntimeBridgeHandlerMap } from "./runtimeBridgeHandlerTypes.js";
 
 const expectedAutoRunStatePathSchema = z.string().min(1).optional();
 
 export const runtimeBridgeAutoRunHandlers = {
-  startAutoRun: async (_event, ref, scope, stepLimit, options) => {
+  cancelPendingAutoRunRetry: async (event, id) => cancelRetryAdmission(event.sender, id),
+  captureAutoRunRetry: async (_event, ref, scope, blockRef, owner) =>
+    captureAutoRunRetry(
+      await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
+      desktopAutoRunScopeSchema.parse(scope),
+      z.string().min(1).parse(blockRef),
+      retryOwnerSchema.parse(owner)
+    ),
+  startAutoRun: async (_event, ref, scope, stepLimit, options, retry) => {
     const parsedRef = desktopCanvasReferenceSchema.parse(ref);
-    return startAutoRun(
+    const grant = retry === undefined ? undefined : autoRunRetrySchema.parse(retry);
+    const args = [
       parsedRef.projectRoot,
       parsedRef.canvasId,
       desktopAutoRunScopeSchema.parse(scope),
       stepLimit === undefined ? undefined : desktopAutoRunStepLimitSchema.parse(stepLimit),
       options === undefined ? undefined : desktopAutoRunOptionsSchema.parse(options)
-    );
+    ] as const;
+    return grant
+      ? startAutoRun(...args, grant, retrySignal(_event.sender, grant.requestId))
+      : startAutoRun(...args);
   },
   previewClaimNext: async (_event, ref, scope, options) => {
     const parsedRef = desktopCanvasReferenceSchema.parse(ref);
@@ -56,7 +73,21 @@ export const runtimeBridgeAutoRunHandlers = {
       options === undefined ? undefined : desktopRuntimeResetOptionsSchema.parse(options)
     );
   },
-  unblockBlock: async (_event, ref, blockRef, reason) => {
+  unblockBlock: async (_event, ref, blockRef, reason, condition) => {
+    if (condition !== undefined) {
+      const { retry, remote } = z
+        .object({ retry: autoRunRetrySchema, remote: z.boolean() })
+        .strict()
+        .parse(condition);
+      if (blockRef !== retry.blockRef) throw new Error("auto_run_scope_mismatch");
+      await authorizeAutoRunRetry(
+        await resolveDesktopCanvasReference(ref),
+        retry,
+        remote,
+        retrySignal(_event.sender, retry.requestId)
+      );
+      return undefined;
+    }
     const result = await unblockBlock({
       projectRoot: await resolveDesktopCanvasReference(ref),
       ref: blockRef,

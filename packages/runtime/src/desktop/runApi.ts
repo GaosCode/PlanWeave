@@ -106,6 +106,7 @@ import {
 
 import { autoRunMemoryScope } from "./autoRunMemoryScope.js";
 import { cancelledAutoRunTerminal } from "./autoRunCancellation.js";
+import { checkAutoRunRetry, commitAutoRunRetry, type AutoRunRetry } from "./autoRunRetry.js";
 import { assertAutoRunOwner } from "./autoRunIdentity.js";
 import type { DesktopAutoRunCancellation } from "./types/desktopRunInputSchemas.js";
 
@@ -741,7 +742,9 @@ export async function initializeAutoRunUnderCanvasLock(
   canvasId: string | null | undefined,
   scope: DesktopAutoRunScope = { kind: "project" },
   stepLimit = 20,
-  options?: DesktopAutoRunOptions
+  options?: DesktopAutoRunOptions,
+  retry?: AutoRunRetry,
+  retrySignal?: AbortSignal
 ): Promise<DesktopAutoRunState> {
   if (runtimeResetStateFiles.has(resolve(workspace.stateFile))) {
     throw new Error("Cannot start Auto Run while runtime state reset is in progress.");
@@ -750,6 +753,8 @@ export async function initializeAutoRunUnderCanvasLock(
     throw new Error("Cannot start Auto Run while another Auto Run is active.");
   }
   const { manifest } = await loadPackage(workspace);
+  const releaseRetry = retry && (await checkAutoRunRetry(workspace, scope, retry));
+  retrySignal?.throwIfAborted();
   const previousPointer = await readLatestAutoRunStatePointer(workspace);
   const runId = await nextPersistedAutoRunId(workspace, {
     isReserved: memoryForWorkspace(workspace).isReserved
@@ -825,6 +830,9 @@ export async function initializeAutoRunUnderCanvasLock(
       scope,
       resetMaxCycleReviewRefs: reviewReset.refs
     });
+    retrySignal?.throwIfAborted();
+    if (retry && releaseRetry && !reviewReset.refs.includes(retry.blockRef))
+      await commitAutoRunRetry(workspace, retry);
     emitAutoRunChanged(state, "run_started", workspace);
     return cloneAutoRunState(state);
   } catch (error) {
@@ -850,16 +858,47 @@ export async function initializeAutoRunUnderCanvasLock(
   }
 }
 
+export async function authorizeAutoRunRetry(
+  workspace: ProjectWorkspace,
+  retry: AutoRunRetry,
+  remote: boolean,
+  signal?: AbortSignal
+) {
+  if (!remote) {
+    await checkAutoRunRetry(workspace, retry.scope, retry);
+    return;
+  }
+  if (retry.scope.kind !== "block") throw new Error("auto_run_scope_mismatch");
+  await withCurrentRunSessionStorage(workspace, async () => {
+    if (await hasAutoRunInWorkspace(workspace)) throw new Error("auto_run_retry_stale");
+    if (await checkAutoRunRetry(workspace, retry.scope, retry)) {
+      signal?.throwIfAborted();
+      await commitAutoRunRetry(workspace, retry);
+    }
+  });
+}
+
 export async function startAutoRun(
   projectRoot: string,
   canvasId: string | null | undefined,
   scope: DesktopAutoRunScope = { kind: "project" },
   stepLimit = 20,
-  options?: DesktopAutoRunOptions
+  options?: DesktopAutoRunOptions,
+  retry?: AutoRunRetry,
+  retrySignal?: AbortSignal
 ): Promise<DesktopAutoRunState> {
   const workspace = await resolveTaskCanvasWorkspace(projectRoot, canvasId);
   const state = await withCurrentRunSessionStorage(workspace, () =>
-    initializeAutoRunUnderCanvasLock(workspace, projectRoot, canvasId, scope, stepLimit, options)
+    initializeAutoRunUnderCanvasLock(
+      workspace,
+      projectRoot,
+      canvasId,
+      scope,
+      stepLimit,
+      options,
+      retry,
+      retrySignal
+    )
   );
   launchInitializedAutoRun(state.runId);
   return state;

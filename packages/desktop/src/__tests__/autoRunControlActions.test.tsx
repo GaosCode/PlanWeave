@@ -417,7 +417,16 @@ describe("auto run control hook actions", () => {
         canvasId: "canvas-main"
       },
       selectedBlock.ref,
-      "Retry requested from Auto Run."
+      "Retry requested from Auto Run.",
+      {
+        remote: false,
+        retry: expect.objectContaining({
+          scope: { kind: "project" },
+          blockRef: selectedBlock.ref,
+          version: "test",
+          runVersion: "test"
+        })
+      }
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
       {
@@ -427,7 +436,13 @@ describe("auto run control hook actions", () => {
       },
       { kind: "project" },
       20,
-      { tmuxEnabled: false }
+      { tmuxEnabled: false },
+      expect.objectContaining({
+        scope: { kind: "project" },
+        blockRef: selectedBlock.ref,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(calls).toEqual(["unblock", "start"]);
     expect(result.current.autoRunState).toEqual(runningState);
@@ -1136,7 +1151,16 @@ describe("auto run control hook actions", () => {
         canvasId: "canvas-main"
       },
       selectedBlock.ref,
-      "Retry requested from Auto Run."
+      "Retry requested from Auto Run.",
+      {
+        remote: false,
+        retry: expect.objectContaining({
+          scope: { kind: "block", blockRef: selectedBlock.ref },
+          blockRef: selectedBlock.ref,
+          version: "test",
+          runVersion: "test"
+        })
+      }
     );
     expect(bridge.startAutoRun).toHaveBeenCalledWith(
       {
@@ -1146,7 +1170,13 @@ describe("auto run control hook actions", () => {
       },
       { kind: "block", blockRef: selectedBlock.ref },
       20,
-      { tmuxEnabled: false }
+      { tmuxEnabled: false },
+      expect.objectContaining({
+        scope: { kind: "block", blockRef: selectedBlock.ref },
+        blockRef: selectedBlock.ref,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(calls).toEqual(["unblock", "start"]);
     expect(result.current.autoRunState).toEqual(runningState);

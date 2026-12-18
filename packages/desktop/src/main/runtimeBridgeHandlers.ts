@@ -1,3 +1,4 @@
+import { retryAdmissionId, withRetryAdmission } from "./autoRunRetryAdmission.js";
 import { needsWorkspaceOwner } from "../shared/workspaceWritePolicy.js";
 import { invokeWorkspaceCommand } from "./runtimeBridgeWorkspaceWrite.js";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
@@ -28,7 +29,9 @@ function registerRuntimeHandler<M extends DesktopBridgeMainInvokeMethod>(method:
   const handler = handlers[method];
   const admitted = (event: IpcMainInvokeEvent, ...args: Parameters<DesktopBridgeApi[M]>) => {
     assertDesktopInspectorHomeCurrent(event.sender);
-    return invokeWorkspaceCommand(method, event, args, () => handler(event, ...args));
+    const invoke = () => invokeWorkspaceCommand(method, event, args, () => handler(event, ...args));
+    const id = retryAdmissionId(method, args);
+    return id ? withRetryAdmission(event.sender, id, invoke) : invoke();
   };
   const channel = desktopBridgeInvokeChannels[method];
   if (desktopCommandChannels.has(channel)) {

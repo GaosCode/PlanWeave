@@ -253,6 +253,18 @@ export async function getAutoRunRetrospective(
   return buildAutoRunRetrospective(workspace, state);
 }
 
+export function effectiveAutoRunForCanvas(
+  candidate: DesktopAutoRunState,
+  projectRoot: string,
+  canvasId: string | null
+) {
+  return (
+    candidate.projectRoot === projectRoot &&
+    candidate.canvasId === canvasId &&
+    candidate.stepCount > 0
+  );
+}
+
 export async function getLatestAutoRunRetrospective(
   projectRoot: string,
   canvasId?: string | null
@@ -260,10 +272,7 @@ export async function getLatestAutoRunRetrospective(
   const workspace = await resolveTaskCanvasWorkspace(projectRoot, canvasId);
   const normalizedCanvasId = canvasId ?? null;
   const { state, diagnostics } = await readLatestPersistedAutoRunState(workspace, {
-    matches: (candidate) =>
-      candidate.projectRoot === projectRoot &&
-      candidate.canvasId === normalizedCanvasId &&
-      candidate.stepCount > 0
+    matches: (candidate) => effectiveAutoRunForCanvas(candidate, projectRoot, normalizedCanvasId)
   });
   return state ? buildAutoRunRetrospective(workspace, state, diagnostics) : null;
 }

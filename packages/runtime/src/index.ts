@@ -1,3 +1,10 @@
+export {
+  captureAutoRunRetry,
+  autoRunRetrySchema,
+  retryOwnerSchema,
+  type AutoRunRetry
+} from "./desktop/autoRunRetry.js";
+export { authorizeAutoRunRetry } from "./desktop/runApi.js";
 export { withDesktopWorkspaceWrite } from "./desktop/workspaceWrite.js";
 export { sameFileIdentity } from "./projectInstance.js";
 export { PlanWeaveWorkspaceNotInitializedError } from "./errors.js";

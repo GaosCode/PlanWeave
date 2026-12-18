@@ -24,6 +24,17 @@ import { deferred } from "./helpers/desktopProjectFixtures";
 import { graph } from "./helpers/graphFixtures";
 
 const bridge = vi.hoisted(() => ({
+  cancelPendingAutoRunRetry: vi.fn(async () => undefined),
+  captureAutoRunRetry: vi.fn<DesktopBridgeApi["captureAutoRunRetry"]>(
+    async (_ref, scope, blockRef, owner) => ({
+      scope,
+      blockRef,
+      owner,
+      requestId: "test",
+      version: "test",
+      runVersion: "test"
+    })
+  ),
   getLatestAutoRunRetrospective: vi.fn(async () => null),
   getAutoRunRetrospective: vi.fn(async () => null),
   onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined),
@@ -222,7 +233,16 @@ async function prepare(
     expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
       canvas,
       target.blockRef,
-      "Retry requested from Auto Run."
+      "Retry requested from Auto Run.",
+      {
+        retry: expect.objectContaining({
+          scope: target,
+          blockRef: target.blockRef,
+          version: "test",
+          runVersion: "test"
+        }),
+        remote: false
+      }
     );
     expect(bridge.startAutoRun).not.toHaveBeenCalled();
   } else {
@@ -290,9 +310,24 @@ for (const peer of ["offline", "online", "local"] as const) {
   ] as const)(`preserves an unstopped local block during %s with a sibling marked ${peer}`, async (stage) => {
     const h = await prepare(stage, peer);
     await h.release();
-    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(canvas, target, 20, {
-      tmuxEnabled: false
-    });
+    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(
+      canvas,
+      target,
+      20,
+      {
+        tmuxEnabled: false
+      },
+      ...(stage === "unblock"
+        ? [
+            expect.objectContaining({
+              scope: target,
+              blockRef: target.blockRef,
+              version: "test",
+              runVersion: "test"
+            })
+          ]
+        : [])
+    );
     expect(bridge.stopAutoRun).not.toHaveBeenCalled();
     expect(h.publish).toHaveBeenCalledExactlyOnceWith(h.running);
     expect(h.result.current.endpointScopeRunPhase).toBeNull();

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {
@@ -6,13 +7,11 @@ import {
   getBlockDetail,
   getGraphViewModel,
   getProjectOverview,
-  markBlockBlocked,
   previewClaimNext as previewRuntime,
   resolveTaskCanvasWorkspace,
   submitBlockResult,
   submitFeedback,
   submitReviewResult,
-  unblockBlock,
   type DesktopAutoRunRetrospectiveSummary,
   type DesktopAutoRunScope,
   type DesktopAutoRunState,
@@ -29,6 +28,7 @@ import {
   writeReviewResult
 } from "../../../runtime/src/__tests__/promptTestHelpers";
 import {
+  authorizeAutoRunRetry,
   getAutoRunState,
   pauseAutoRun,
   shutdownDesktopAutoRuns,
@@ -36,7 +36,20 @@ import {
   stopAutoRun,
   subscribeAutoRunEvents
 } from "../../../runtime/src/desktop/runApi";
+import { writePersistedAutoRunState } from "../../../runtime/src/desktop/runStateRepository";
+import { autoRunRoot } from "../../../runtime/src/desktop/runStateStore";
+import { captureAutoRunRetry } from "../../../runtime/src/desktop/autoRunRetry";
+import {
+  markBlockBlocked,
+  unblockBlock
+} from "../../../runtime/src/taskManager/blockStatusMutations";
 import { withCurrentRunSessionStorage } from "../../../runtime/src/runSessions/storageMutation";
+import {
+  cancelRetryAdmission,
+  retrySignal,
+  withRetryAdmission,
+  retryAdmissionId
+} from "../main/autoRunRetryAdmission";
 import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
 import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
 import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
@@ -52,6 +65,10 @@ const bridge = vi.hoisted(() => ({
   onAutoRunChanged: vi.fn<DesktopBridgeApi["onAutoRunChanged"]>((listener) =>
     subscribeAutoRunEvents(listener)
   ),
+  cancelPendingAutoRunRetry: vi.fn<DesktopBridgeApi["cancelPendingAutoRunRetry"]>(
+    async () => undefined
+  ),
+  captureAutoRunRetry: vi.fn<DesktopBridgeApi["captureAutoRunRetry"]>(),
   getBlockDetail: vi.fn<DesktopBridgeApi["getBlockDetail"]>(),
   unblockBlock: vi.fn<DesktopBridgeApi["unblockBlock"]>(),
   startAutoRun: vi.fn<DesktopBridgeApi["startAutoRun"]>(),
@@ -147,7 +164,12 @@ async function renderRetry(
   }
   const selectedProject = await getProjectOverview(root);
   let graph = earlyGraph ?? (await getGraphViewModel(root));
+  const previousRoot = autoRunRoot(init.workspace, "DESKTOP-RUN-0000");
   const previous = autoRunState({
+    statePath: join(previousRoot, "state.json"),
+    eventLogPath: join(previousRoot, "events.ndjson"),
+    stepCount: 1,
+    runId: "DESKTOP-RUN-0000",
     projectRoot: history === "other-project" ? `${root}-other` : root,
     canvasId: history === "other-canvas" ? "other" : canvasId,
     phase: "blocked",
@@ -162,6 +184,8 @@ async function renderRetry(
     targetPath: null,
     ref: currentRef
   };
+  if (history !== "other-project" && history !== "other-canvas")
+    await writePersistedAutoRunState(previous);
   if (endpoint === "incompatible") {
     const peer = graph.tasks[0].blocks.find((block) => block.ref === sibling.blockRef);
     if (!peer) throw new Error("Missing sibling");
@@ -196,24 +220,53 @@ async function renderRetry(
     respondWorkspaceExecution: vi.fn(),
     remoteAcpConversation: vi.fn()
   };
-  bridge.unblockBlock.mockImplementation(async (ref, blockRef, message) => {
-    const result = await unblockBlock({
-      projectRoot: await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
-      ref: blockRef,
-      reason: message,
-      allowAlreadyCompleted: true,
-      reportAlreadyReady: true
-    });
-    return result.alreadyReady;
+  let captured: Awaited<ReturnType<DesktopBridgeApi["captureAutoRunRetry"]>> | undefined;
+  bridge.captureAutoRunRetry.mockImplementation(async (ref, scope, blockRef, owner) => {
+    captured = await captureAutoRunRetry(
+      await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
+      scope,
+      blockRef,
+      owner
+    );
+    return captured;
   });
-  bridge.startAutoRun.mockImplementation(async (ref, scope) =>
-    autoRunState({
+  bridge.unblockBlock.mockImplementation(async (ref, blockRef, reason, condition) => {
+    if (
+      !condition ||
+      blockRef !== condition.retry.blockRef ||
+      reason !== "Retry requested from Auto Run."
+    )
+      throw new Error("Missing retry authorization");
+    await authorizeAutoRunRetry(
+      await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
+      condition.retry,
+      condition.remote
+    );
+    return undefined;
+  });
+  bridge.startAutoRun.mockImplementation(async (ref, scope, stepLimit, options, retry) => {
+    if (retry) {
+      const workspace = await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId);
+      const run = await withCurrentRunSessionStorage(workspace, () =>
+        initializeAutoRunUnderCanvasLock(
+          workspace,
+          ref.projectRoot,
+          ref.canvasId,
+          scope,
+          stepLimit,
+          { ...options, executorOverride: "manual" },
+          retry
+        )
+      );
+      return stopAutoRun(run.runId, run.statePath);
+    }
+    return autoRunState({
       projectRoot: ref.projectRoot,
       canvasId: ref.canvasId ?? null,
       scope,
       phase: "completed"
-    })
-  );
+    });
+  });
   const currentProject = selectedProject;
   const oldProject =
     origin === "project"
@@ -324,9 +377,15 @@ async function renderRetry(
   const read = () => getBlockDetail(root, currentRef);
   const run = (scope: DesktopAutoRunScope) => hook.result.current.startAutoRunWithScope(scope);
   const expectStarted = (scope: DesktopAutoRunScope) => {
-    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(ref, scope, 20, {
-      tmuxEnabled: false
-    });
+    expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(
+      ref,
+      scope,
+      20,
+      {
+        tmuxEnabled: false
+      },
+      ...(captured ? [captured] : [])
+    );
     expect(bridge.stopAutoRun).not.toHaveBeenCalled();
     expect(previewClaimNext).not.toHaveBeenCalled();
     expect(api.startWorkspaceExecution).not.toHaveBeenCalled();
@@ -336,6 +395,7 @@ async function renderRetry(
   };
   return {
     read,
+    captured: () => captured,
     removeCurrentFromGraph: () => {
       graph = {
         ...graph,
@@ -513,7 +573,8 @@ it.each([
   expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
     h.ref,
     before.ref,
-    "Retry requested from Auto Run."
+    "Retry requested from Auto Run.",
+    { retry: h.captured(), remote: false }
   );
   expect(bridge.unblockBlock).toHaveBeenCalledBefore(bridge.startAutoRun);
   expect(await h.read()).toMatchObject({ status: "ready", exceptionReason: null });
@@ -547,11 +608,15 @@ it.each([
 ])("ignores a late unblock %s after a canvas round trip", async (reply) => {
   const h = await renderRetry("online", "target");
   const gate = deferred<undefined>();
-  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  const waiting = deferred<void>();
+  bridge.unblockBlock.mockImplementationOnce(() => {
+    waiting.resolve();
+    return gate.promise;
+  });
   let pending!: Promise<void>;
   await act(async () => {
     pending = h.run(target);
-    await Promise.resolve();
+    await waiting.promise;
   });
   expect(bridge.unblockBlock).toHaveBeenCalledOnce();
   h.rerender({ activeCanvas: "other" });
@@ -681,7 +746,8 @@ it("dispatches only the selected remote retry after unblocking once", async () =
   expect(bridge.unblockBlock).toHaveBeenCalledExactlyOnceWith(
     h.ref,
     sibling.blockRef,
-    "Retry requested from Auto Run."
+    "Retry requested from Auto Run.",
+    { retry: h.captured(), remote: true }
   );
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.api.startWorkspaceExecution).toHaveBeenCalledExactlyOnceWith(
@@ -704,10 +770,15 @@ it.each([
 ] as const)("owns a pending mini-panel retry through %s", async (mode) => {
   const h = await renderRetry("local", "sibling");
   const gate = deferred<undefined>();
-  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  const waiting = deferred<void>();
+  bridge.unblockBlock.mockImplementationOnce(() => {
+    waiting.resolve();
+    return gate.promise;
+  });
   let pending!: Promise<void>;
   await act(async () => {
     pending = h.retry();
+    await waiting.promise;
   });
   expect(bridge.unblockBlock).toHaveBeenCalledOnce();
   if (mode === "stop") await act(h.stop);
@@ -746,10 +817,15 @@ it.each([
 ] as const)("does not dispatch a remote retry after %s during unblock", async (mode) => {
   const h = await renderRetry("online", "sibling");
   const gate = deferred<undefined>();
-  bridge.unblockBlock.mockReturnValueOnce(gate.promise);
+  const waiting = deferred<void>();
+  bridge.unblockBlock.mockImplementationOnce(() => {
+    waiting.resolve();
+    return gate.promise;
+  });
   let pending!: Promise<void>;
   await act(async () => {
     pending = h.retry();
+    await waiting.promise;
   });
   await act(h.retry);
   expect(bridge.unblockBlock).toHaveBeenCalledOnce();
@@ -870,11 +946,15 @@ it.each([
   const h = await renderRetry("local", "target");
   const detail = await h.read();
   const gate = deferred<typeof detail>();
-  bridge.getBlockDetail.mockReturnValueOnce(gate.promise);
+  const waiting = deferred<void>();
+  bridge.getBlockDetail.mockImplementationOnce(() => {
+    waiting.resolve();
+    return gate.promise;
+  });
   let pending!: Promise<void>;
   await act(async () => {
     pending = h.run(task);
-    await Promise.resolve();
+    await waiting.promise;
   });
   expect(bridge.getBlockDetail).toHaveBeenCalledOnce();
   if (mode === "stop") await act(h.stop);
@@ -928,6 +1008,94 @@ it("surfaces unrelated errors during implicit unblock", async () => {
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
 });
+
+for (const scope of [task, project]) {
+  it.each([
+    reason,
+    "NEW dependency missing"
+  ])(`preserves a replacement block before the ${scope.kind} retry writes (%s)`, async (nextReason) => {
+    const h = await renderRetry("local", "target");
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const write = bridge.unblockBlock.getMockImplementation();
+    if (!write) throw new Error("Missing Runtime unblock");
+    bridge.unblockBlock.mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return write(...args);
+    });
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = h.run(scope);
+      await entered.promise;
+    });
+    await resolveOnDisk(h.ref.projectRoot, false);
+    await markBlockBlocked({
+      projectRoot: h.ref.projectRoot,
+      ref: target.blockRef,
+      reason: nextReason
+    });
+    const raw = await h.disk();
+    await act(async () => {
+      release.resolve();
+      await pending;
+    });
+    expect(await h.disk()).toBe(raw);
+    expect(await h.read()).toMatchObject({ status: "blocked", exceptionReason: nextReason });
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  });
+
+  it(`does not release a ${scope.kind} block after another run takes over a pending read`, async () => {
+    const h = await renderRetry("local", "target");
+    const root = h.ref.projectRoot;
+    const workspace = await resolveTaskCanvasWorkspace(root, canvasId);
+    const detail = await h.read();
+    const entered = deferred<void>();
+    const gate = deferred<typeof detail>();
+    bridge.getBlockDetail.mockImplementationOnce(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = h.run(scope);
+      await entered.promise;
+    });
+    let owner!: DesktopAutoRunState;
+    await act(async () => {
+      owner = await withCurrentRunSessionStorage(workspace, () =>
+        initializeAutoRunUnderCanvasLock(workspace, root, canvasId, sibling, 1, {
+          executorOverride: "manual",
+          tmuxEnabled: false
+        })
+      );
+    });
+    try {
+      expect(h.current().autoRunState).toMatchObject({
+        runId: owner.runId,
+        runSessionId: owner.runSessionId,
+        phase: "running"
+      });
+      const raw = await h.disk();
+      await act(async () => {
+        gate.resolve(detail);
+        await pending;
+      });
+      expect(await h.disk()).toBe(raw);
+      expect(await h.read()).toEqual(detail);
+      expect(bridge.unblockBlock).not.toHaveBeenCalled();
+      expect(bridge.startAutoRun).not.toHaveBeenCalled();
+      expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+      expect(h.current().autoRunState?.runId).toBe(owner.runId);
+    } finally {
+      await act(async () => {
+        await stopAutoRun(owner.runId, owner.statePath);
+      });
+    }
+  });
+}
 
 it.each([
   "pause",
@@ -1028,4 +1196,151 @@ it.each([
     await shutdownDesktopAutoRuns();
     vi.unstubAllEnvs();
   }
+});
+
+for (const remote of [false, true]) {
+  it.each([
+    "replace",
+    "stop",
+    "owner"
+  ] as const)(`fences ${remote ? "remote" : "local"} retry on %s while admission waits for the canvas`, async (mode) => {
+    const h = await renderRetry("local", "target");
+    const root = h.ref.projectRoot;
+    const workspace = await resolveTaskCanvasWorkspace(root, canvasId);
+    const retry = await captureAutoRunRetry(workspace, target, target.blockRef, {
+      runId: h.summary.runId,
+      runSessionId: h.summary.runSessionId,
+      scope: h.summary.scope
+    });
+    const sender = {};
+    const id = retry.requestId;
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let owner: DesktopAutoRunState | undefined;
+    const blocker = withCurrentRunSessionStorage(workspace, async () => {
+      entered.resolve();
+      await release.promise;
+      if (mode === "replace") {
+        await unblockBlock({
+          projectRoot: workspace,
+          ref: target.blockRef,
+          reason: "Resolved elsewhere"
+        });
+        await markBlockBlocked({ projectRoot: workspace, ref: target.blockRef, reason });
+      }
+      if (mode === "owner") {
+        owner = await initializeAutoRunUnderCanvasLock(workspace, root, canvasId, sibling, 1, {
+          tmuxEnabled: false,
+          executorOverride: "manual"
+        });
+      }
+      return h.disk();
+    });
+    await entered.promise;
+    const key = remote
+      ? retryAdmissionId("unblockBlock", [h.ref, target.blockRef, reason, { retry, remote }])
+      : retryAdmissionId("startAutoRun", [h.ref, target, 1, {}, retry]);
+    expect(key).toBe(id);
+    const pending = withRetryAdmission(sender, id, async () => {
+      const signal = retrySignal(sender, id);
+      return remote
+        ? authorizeAutoRunRetry(workspace, retry, true, signal)
+        : withCurrentRunSessionStorage(workspace, () =>
+            initializeAutoRunUnderCanvasLock(
+              workspace,
+              root,
+              canvasId,
+              target,
+              1,
+              { tmuxEnabled: false, executorOverride: "manual" },
+              retry,
+              signal
+            )
+          );
+    });
+    const rejected = expect(pending).rejects.toThrow(
+      mode === "replace"
+        ? "auto_run_retry_stale"
+        : mode === "owner"
+          ? remote
+            ? "auto_run_retry_stale"
+            : "another Auto Run is active"
+          : /abort/i
+    );
+    cancelRetryAdmission({}, id);
+    expect(retrySignal(sender, id)?.aborted).toBe(false);
+    if (mode === "stop") cancelRetryAdmission(sender, id);
+    let raw!: string;
+    try {
+      await act(async () => {
+        release.resolve();
+        raw = await blocker;
+        await rejected;
+      });
+      expect(retrySignal(sender, id)).toBeUndefined();
+      expect(await h.disk()).toBe(raw);
+      expect(await h.read()).toMatchObject({ status: "blocked", exceptionReason: reason });
+      if (owner) {
+        expect(await getAutoRunState(owner.runId)).toMatchObject({
+          runSessionId: owner.runSessionId,
+          phase: "running"
+        });
+      }
+      expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+    } finally {
+      if (owner) {
+        const run = owner;
+        await act(async () => {
+          await stopAutoRun(run.runId, run.statePath);
+        });
+      }
+    }
+  });
+}
+
+it.each(["switch", "stop"])("cancels a pending retry admission on %s", async (mode) => {
+  const h = await renderRetry("local", "target");
+  const raw = await h.disk();
+  const sender = {};
+  const entered = deferred<void>();
+  const gate = deferred<void>();
+  bridge.cancelPendingAutoRunRetry.mockImplementationOnce(async (id) =>
+    cancelRetryAdmission(sender, id)
+  );
+  bridge.startAutoRun.mockImplementationOnce(async (ref, scope, limit, options, retry) => {
+    if (!retry) throw new Error("Missing retry");
+    return withRetryAdmission(sender, retry.requestId, async () => {
+      const workspace = await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId);
+      entered.resolve();
+      await gate.promise;
+      return withCurrentRunSessionStorage(workspace, () =>
+        initializeAutoRunUnderCanvasLock(
+          workspace,
+          ref.projectRoot,
+          ref.canvasId,
+          scope,
+          limit,
+          { ...options, executorOverride: "manual" },
+          retry,
+          retrySignal(sender, retry.requestId)
+        )
+      );
+    });
+  });
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = h.run(task);
+    await entered.promise;
+  });
+  if (mode === "stop") await act(h.stop);
+  else h.rerender({ activeCanvas: "other" });
+  await act(async () => {
+    gate.resolve();
+    await pending;
+  });
+  expect(bridge.cancelPendingAutoRunRetry).toHaveBeenCalledExactlyOnceWith(h.captured()?.requestId);
+  expect(await h.disk()).toBe(raw);
+  expect(bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(h.current().endpointScopeRunPhase).toBeNull();
+  expect(h.setError).not.toHaveBeenCalled();
 });

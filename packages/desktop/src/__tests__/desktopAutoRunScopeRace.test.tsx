@@ -607,7 +607,13 @@ describe("Desktop runtime mutation continuations", () => {
       },
       { kind: "block", blockRef: retryAction.ref },
       20,
-      { tmuxEnabled: false }
+      { tmuxEnabled: false },
+      expect.objectContaining({
+        scope: { kind: "block", blockRef: retryAction.ref },
+        blockRef: retryAction.ref,
+        version: "test",
+        runVersion: "test"
+      })
     );
     expect(h.setAutoRunState).toHaveBeenCalledWith(
       expect.objectContaining({ canvasId: "canvas-a" })

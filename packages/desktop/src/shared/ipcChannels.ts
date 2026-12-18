@@ -127,6 +127,8 @@ export const desktopBridgeInvokeChannels = {
   searchProject: "planweave:searchProject",
   searchProjectWithDiagnostics: "planweave:searchProjectWithDiagnostics",
   selectTaskCanvas: "planweave:selectTaskCanvas",
+  cancelPendingAutoRunRetry: "planweave:cancelPendingAutoRunRetry",
+  captureAutoRunRetry: "planweave:captureAutoRunRetry",
   startAutoRun: "planweave:startAutoRun",
   previewClaimNext: "planweave:previewClaimNext",
   stopAutoRun: "planweave:stopAutoRun",

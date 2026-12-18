@@ -15,6 +15,7 @@ import {
 } from "react";
 import type * as React from "react";
 import type {
+  AutoRunRetry,
   DesktopAutoRunRetrospectiveSummary,
   DesktopAutoRunScope,
   DesktopBlockDetail
@@ -275,8 +276,28 @@ export function useAutoRunControl({
     local: boolean;
     cancelled: boolean;
     unblockingRetry?: string;
+    retryId?: string;
+    endpoint?: boolean;
   };
   const pendingScope = useRef<PendingScope | null>(null);
+  const cancelRetry = useCallback(
+    (pending: PendingScope | null) => {
+      if (!pending?.retryId || !bridge) return;
+      const id = pending.retryId;
+      pending.retryId = undefined;
+      void bridge.cancelPendingAutoRunRetry(id).catch((error: unknown) => {
+        if (pending.isCurrent()) setError(error instanceof Error ? error.message : String(error));
+      });
+    },
+    [setError]
+  );
+  const cancelRetryOnLeave = useEffectEvent(() => cancelRetry(pendingScope.current));
+  useLayoutEffect(() => {
+    const selection = captureSelection();
+    return () => {
+      if (!selection.isCurrent()) cancelRetryOnLeave();
+    };
+  }, [captureSelection]);
   const { applyAutoRunState, controlExistingAutoRun, localStart, ownsStartView, published } =
     useAutoRunPublication({
       autoRunState,
@@ -297,7 +318,9 @@ export function useAutoRunControl({
       phase === "preparing" ||
       phase === "cancelling" ||
       phase === "cancel_failed" ||
-      Boolean(stopRequest.current || pendingScope.current?.isCurrent())
+      Boolean(
+        stopRequest.current || (pendingScope.current?.endpoint && pendingScope.current.isCurrent())
+      )
     );
   }, []);
 
@@ -536,15 +559,46 @@ export function useAutoRunControl({
       : baseAutoRunNextAction;
   const autoRunNextAction = availableAction && { ...availableAction, [actionOwner]: source };
 
+  const captureRetry = useCallback(
+    async (scope: DesktopAutoRunScope, ref: string) => {
+      if (!bridge || !selectedProject) throw new Error(t("bridgeUnavailable"));
+      const owner =
+        autoRunState?.phase === "completed" && autoRunState.stepCount === 0
+          ? (autoRunRetrospective ?? autoRunState)
+          : (autoRunState ?? autoRunRetrospective);
+      return bridge.captureAutoRunRetry(
+        desktopCanvasReference(selectedProject, selectedCanvasId),
+        scope,
+        ref,
+        owner
+          ? {
+              runId: owner.runId,
+              runSessionId: owner.runSessionId ?? null,
+              scope: owner.scope,
+              ...("statePath" in owner
+                ? { statePath: owner.statePath, eventLogPath: owner.eventLogPath }
+                : {})
+            }
+          : null
+      );
+    },
+    [autoRunRetrospective, autoRunState, selectedCanvasId, selectedProject, t]
+  );
+  const retryCurrent = useCallback(
+    () => currentSource.current.source === source && published.current === autoRunState,
+    [autoRunState, published, source]
+  );
   const unblockRetry = useCallback(
-    async (ref: string, allowAlreadyReady = false) => {
+    async (retry: AutoRunRetry, remote: boolean) => {
       if (!bridge || !selectedProject) throw new Error(t("bridgeUnavailable"));
       const result = await bridge.unblockBlock(
         desktopCanvasReference(selectedProject, selectedCanvasId),
-        ref,
-        "Retry requested from Auto Run."
+        retry.blockRef,
+        "Retry requested from Auto Run.",
+        { retry, remote }
       );
-      if (result?.kind === "already_ready" && !allowAlreadyReady) throw new Error(result.message);
+      if (result?.kind === "already_ready" && retry.scope.kind === "block")
+        throw new Error(result.message);
     },
     [selectedCanvasId, selectedProject, t]
   );
@@ -564,7 +618,8 @@ export function useAutoRunControl({
       scope: DesktopAutoRunScope,
       options?: { stepLimit?: number },
       pending?: PendingScope,
-      retry: "implicit" | "explicit" | "already_unblocked" = "implicit"
+      retry?: AutoRunRetry,
+      explicit = false
     ) => {
       if (endpointScopeCancellation || stopRequest.current) return;
       if (!runtimeStartAllowed) {
@@ -574,7 +629,7 @@ export function useAutoRunControl({
       if (!bridge || !selectedProject) {
         return null;
       }
-      const request = pending ?? captureSelection(retry === "explicit");
+      const request = pending ?? captureSelection(explicit);
       if (!request.isCurrent() || pending?.cancelled) return null;
       if (pending) pending.local = true;
       const observation: PendingScope = pending ?? { ...request, local: true, cancelled: false };
@@ -583,31 +638,29 @@ export function useAutoRunControl({
         if (autoRunState && ["running", "pausing"].includes(autoRunState.phase)) {
           return null;
         }
-        if (retry === "explicit" && scope.kind === "block") {
-          if (pending) pending.unblockingRetry = scope.blockRef;
-          await unblockRetry(scope.blockRef);
-          if (pending) pending.unblockingRetry = undefined;
-        } else if (
-          retry === "implicit" &&
-          autoRunState?.phase === "blocked" &&
-          autoRunState.currentRef &&
-          request.matchesRun(autoRunState) &&
-          canRetryBlockedRef(scope, autoRunState.currentRef)
-        ) {
-          const ref = autoRunState.currentRef;
+        if (retry) {
+          const ref = retry.blockRef;
+          const current = () =>
+            request.isCurrent() &&
+            !pending?.cancelled &&
+            retryCurrent() &&
+            canRetryBlockedRef(scope, ref);
+          if (!current()) return null;
           if (scope.kind === "block" || !startAutoRunScope) {
-            await unblockRetry(ref, scope.kind !== "block");
+            if (pending && explicit) pending.unblockingRetry = ref;
+            await unblockRetry(retry, false);
+            if (pending) pending.unblockingRetry = undefined;
           } else {
             const detail = await bridge.getBlockDetail(
               desktopCanvasReference(selectedProject, selectedCanvasId),
               ref
             );
-            if (!request.isCurrent() || pending?.cancelled || !canRetryBlockedRef(scope, ref))
-              return null;
+            if (!current()) return null;
             if (detail.ref !== ref || (scope.kind === "task" && detail.taskId !== scope.taskId))
               throw new Error("auto_run_scope_mismatch");
-            if (detail.status === "blocked") await unblockRetry(ref, true);
+            if (detail.status === "blocked") await unblockRetry(retry, false);
           }
+          if (!current()) return null;
         }
         if (!request.isCurrent() || pending?.cancelled) return null;
         observation.beforeStart = published.current;
@@ -616,7 +669,8 @@ export function useAutoRunControl({
           desktopCanvasReference(selectedProject, selectedCanvasId),
           scope,
           options?.stepLimit ?? 20,
-          { tmuxEnabled: tmuxMonitoringEnabled }
+          { tmuxEnabled: tmuxMonitoringEnabled },
+          ...(retry ? [retry] : [])
         );
         const candidate = matchingRunEvent(observation.candidates, started);
         const latest = observation.receivedRunEvent;
@@ -652,7 +706,14 @@ export function useAutoRunControl({
         await applyAutoRunState(started);
         return started;
       } catch (caught) {
-        if (ownsStartView(observation))
+        if (
+          retry &&
+          pending?.cancelled &&
+          caught instanceof Error &&
+          caught.message.includes("auto_run_retry_aborted")
+        )
+          return null;
+        if (ownsStartView(observation) && (!retry || retryCurrent() || pending?.cancelled))
           setError(caught instanceof Error ? caught.message : String(caught));
         return null;
       } finally {
@@ -675,6 +736,7 @@ export function useAutoRunControl({
       setError,
       tmuxMonitoringEnabled,
       canRetryBlockedRef,
+      retryCurrent,
       startAutoRunScope,
       unblockRetry
     ]
@@ -703,26 +765,65 @@ export function useAutoRunControl({
         setError(runtimeUnavailableCode ?? "collaboration_runtime_unavailable");
         return;
       }
-      if (startAutoRunScope) {
-        const request = { ...captureSelection(true), local: false, cancelled: false };
+      const ref =
+        retry && scope.kind === "block"
+          ? scope.blockRef
+          : autoRunState?.phase === "blocked" &&
+              autoRunState.currentRef &&
+              selection.matchesRun(autoRunState) &&
+              canRetryBlockedRef(scope, autoRunState.currentRef)
+            ? autoRunState.currentRef
+            : null;
+      cancelRetry(pending);
+      if (startAutoRunScope || ref) {
+        const request: PendingScope = {
+          ...captureSelection(true),
+          local: Boolean(ref),
+          cancelled: false,
+          endpoint: Boolean(startAutoRunScope)
+        };
         pendingScope.current = request;
-        setEndpointScopeRunPhase("preparing");
+        if (startAutoRunScope) setEndpointScopeRunPhase("preparing");
         let lifecycleReported = false;
+        let authorization: AutoRunRetry | undefined;
         const startLocal: LocalAutoRunScopeStarter = (localScope, options) =>
           startLocalAutoRunWithScope(
             localScope,
             options,
             lifecycleReported ? undefined : request,
-            retry ? (lifecycleReported ? "already_unblocked" : "explicit") : "implicit"
+            lifecycleReported ? undefined : authorization,
+            retry
           );
         try {
+          if (ref) {
+            try {
+              authorization = await captureRetry(scope, ref);
+              request.retryId = authorization.requestId;
+            } catch (caught) {
+              if (request.isCurrent() && !request.cancelled && retryCurrent())
+                setError(caught instanceof Error ? caught.message : String(caught));
+              return;
+            }
+            if (!request.isCurrent() || request.cancelled || !retryCurrent()) return;
+          }
+          if (!startAutoRunScope) {
+            await startLocal(scope);
+            return;
+          }
+          request.local = false;
           await startAutoRunScope(scope, startLocal, {
             beforeRemoteRetry:
               retry && scope.kind === "block"
                 ? async () => {
-                    if (!request.isCurrent() || request.cancelled) return false;
-                    await unblockRetry(scope.blockRef);
-                    return request.isCurrent() && !request.cancelled;
+                    if (
+                      !authorization ||
+                      !request.isCurrent() ||
+                      request.cancelled ||
+                      !retryCurrent()
+                    )
+                      return false;
+                    await unblockRetry(authorization, true);
+                    return request.isCurrent() && !request.cancelled && retryCurrent();
                   }
                 : undefined,
             onStarted: () => {
@@ -753,23 +854,20 @@ export function useAutoRunControl({
               setEndpointScopeRunPhase(null);
             }
           });
-          if (request.isCurrent() && !lifecycleReported) setEndpointScopeRunPhase(null);
         } catch (caught) {
           if (request.isCurrent()) {
+            lifecycleReported = true;
             setEndpointScopeRunPhase("failed");
             throw caught;
           }
         } finally {
+          if (startAutoRunScope && request.isCurrent() && !lifecycleReported)
+            setEndpointScopeRunPhase(null);
           if (pendingScope.current === request) pendingScope.current = null;
         }
         return;
       }
-      await startLocalAutoRunWithScope(
-        scope,
-        undefined,
-        undefined,
-        retry ? "explicit" : "implicit"
-      );
+      await startLocalAutoRunWithScope(scope);
     },
     [
       autoRunState,
@@ -780,6 +878,10 @@ export function useAutoRunControl({
       startAutoRunScope,
       captureSelection,
       startLocalAutoRunWithScope,
+      canRetryBlockedRef,
+      captureRetry,
+      retryCurrent,
+      cancelRetry,
       unblockRetry,
       setAutoRunState
     ]
@@ -944,6 +1046,7 @@ export function useAutoRunControl({
       const pending = pendingScope.current;
       if (pending?.isCurrent()) {
         pending.cancelled = true;
+        cancelRetry(pending);
         if (pending.local) {
           setEndpointScopeRunPhase("cancelling");
           setMiniRunPanelOpen(true);
@@ -980,6 +1083,7 @@ export function useAutoRunControl({
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, [
+    cancelRetry,
     controlExistingAutoRun,
     autoRunState,
     scopeBusy,
@@ -1011,6 +1115,7 @@ export function useAutoRunControl({
     const request = captureSelection(true);
     if (!request.isCurrent()) return;
     try {
+      cancelRetry(pendingScope.current);
       setMiniRunPanelOpen(true);
       if (workspaceReset) {
         await resetWorkspaceRuntime?.();
@@ -1031,6 +1136,7 @@ export function useAutoRunControl({
       if (request.isCurrent()) setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, [
+    cancelRetry,
     captureSelection,
     autoRunState,
     canvasLocator,

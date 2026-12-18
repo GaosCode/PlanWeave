@@ -6,6 +6,17 @@ export function createDesktopBridgeMock(
   overrides: Partial<DesktopBridgeApi> = {}
 ): DesktopBridgeApi {
   const defaults: Partial<DesktopBridgeApi> = {
+    cancelPendingAutoRunRetry: vi.fn(async () => undefined),
+    captureAutoRunRetry: vi.fn<DesktopBridgeApi["captureAutoRunRetry"]>(
+      async (_ref, scope, blockRef, owner) => ({
+        scope,
+        blockRef,
+        owner,
+        requestId: "test",
+        version: "test",
+        runVersion: "test"
+      })
+    ),
     readProjectPrompt: vi.fn().mockResolvedValue(""),
     refreshPackageFileChanges: vi.fn().mockResolvedValue(successfulFileSync),
     detectAgentTools: vi.fn().mockResolvedValue([]),
