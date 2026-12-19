@@ -1,17 +1,22 @@
 import type {
   DesktopAutoRunEvent,
+  DesktopAutoRunScope,
   DesktopAutoRunRetrospectiveSummary,
   DesktopAutoRunState,
   DesktopLatestAutoRunSummary
 } from "@planweave-ai/runtime";
 import {
   acceptsAutoRunCommand,
+  assertAutoRunOwner,
+  sameAutoRunScope,
   isNonTerminalAutoRunPhase,
   isResourceTerminalAutoRunPhase,
   sameAutoRunOwner
 } from "@planweave-ai/runtime/browser";
 import {
   acceptsAutoRunSnapshot,
+  autoRunEventMatchesProjectCanvas,
+  hasTerminalEvent,
   acceptsRunEvent,
   matchingRunEvent,
   recordStartCandidate,
@@ -33,10 +38,42 @@ export type AutoRunStartObservation = {
   onRetire?: () => void;
 };
 
+type Verification = {
+  previous: DesktopAutoRunState;
+  target: DesktopAutoRunState;
+  candidates: DesktopAutoRunState[];
+  checking: boolean;
+  retried: boolean;
+};
+
+type Request = Pick<AutoRunStartObservation, "isCurrent" | "matchesRun">;
+
+type PublicationDecision = "ignored" | "published" | { verify: Verification } | { error: unknown };
+
 type Publication =
-  | { kind: "summary" | "verified"; summary: DesktopLatestAutoRunSummary }
-  | { kind: "event"; event: DesktopAutoRunEvent }
-  | { kind: "command" | "start"; state: DesktopAutoRunState }
+  | {
+      kind: "confirmation";
+      check: Verification;
+      request: Request;
+      summary: DesktopLatestAutoRunSummary;
+    }
+  | {
+      kind: "failure";
+      check: Verification;
+      request: Request & { isLatestOperation: () => boolean };
+      error: unknown;
+    }
+  | { kind: "summary"; summary: DesktopLatestAutoRunSummary; current?: () => boolean }
+  | { kind: "verified"; summary: DesktopLatestAutoRunSummary }
+  | { kind: "summaryError"; current: () => boolean; error: unknown }
+  | {
+      kind: "event";
+      event: DesktopAutoRunEvent;
+      request: Request;
+      project: { rootPath: string; workspaceRoot: string };
+      canvasId: string;
+    }
+  | { kind: "command" | "start"; state: DesktopAutoRunState; request: Request }
   | { kind: "reset" };
 
 function startHandoff(
@@ -61,7 +98,8 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
   let retired: readonly DesktopAutoRunState[] = [];
   const localStart: { current: AutoRunStartObservation | null } = { current: null };
   let revision = 0;
-  let verification = 0;
+  let verification: Verification | undefined;
+  let stopping: { owner: DesktopAutoRunState; request: Request } | undefined;
   let acceptsRetry: ((next: DesktopAutoRunState) => boolean) | null = null;
   const listeners = new Set<() => void>();
   function retire(start: AutoRunStartObservation) {
@@ -81,10 +119,47 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         sameAutoRunVersion(summary.state, start.receivedRunEvent))
     );
   }
-  function publish(input: Publication) {
+  function publish(input: Publication): PublicationDecision {
     const current = summary.state;
+    if (input.kind === "event") {
+      const { event, request, project, canvasId } = input;
+      if (
+        !request.isCurrent() ||
+        !request.matchesRun(event.state) ||
+        !autoRunEventMatchesProjectCanvas(
+          event,
+          project.rootPath,
+          canvasId,
+          project.workspaceRoot
+        ) ||
+        event.runId !== event.state.runId ||
+        event.phase !== event.state.phase
+      )
+        return "ignored";
+    }
+    if ("state" in input && (!input.request.isCurrent() || !input.request.matchesRun(input.state)))
+      return "ignored";
+    if (input.kind === "summaryError") return input.current() ? { error: input.error } : "ignored";
+    if (input.kind === "summary" && input.current?.() === false) return "ignored";
+    if (input.kind === "failure" || input.kind === "confirmation") {
+      if (input.check !== verification || !input.check.checking || !input.request.isCurrent())
+        return "ignored";
+      input.check.checking = false;
+      if (input.kind === "failure")
+        return input.request.isLatestOperation() ? { error: input.error } : "ignored";
+      const owner = input.summary.state;
+      if (
+        !owner ||
+        owner.runId !== input.check.target.runId ||
+        !matchingRunEvent(input.check.candidates, owner)
+      ) {
+        if (input.check.retried) return "ignored";
+        verification = { ...input.check, checking: true, retried: true };
+        return { verify: verification };
+      }
+    }
     const pending = localStart.current?.isCurrent() ? localStart.current : null;
-    const snapshot =
+    let snapshot =
       "summary" in input
         ? input.summary
         : {
@@ -96,12 +171,34 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
                   : input.state,
             diagnostics: []
           };
+    const observed = snapshot.state;
+    const buffered = observed && matchingRunEvent(verification?.candidates, observed);
+    if (
+      buffered &&
+      observed &&
+      "summary" in input &&
+      (!acceptsAutoRunSnapshot(buffered, observed) ||
+        (observed.updatedAt === buffered.updatedAt &&
+          !sameAutoRunVersion(buffered, observed) &&
+          !isResourceTerminalAutoRunPhase(observed.phase)))
+    ) {
+      snapshot = { ...snapshot, state: buffered };
+    }
     const next = snapshot.state;
     if (next && matchingRunEvent(retired, next)) return "ignored";
     let handoff = false;
     if (input.kind === "event") {
       const { event } = input;
       const candidate = event.state;
+      if (
+        verification?.checking &&
+        candidate.runId !== current?.runId &&
+        candidate.runId !== verification.target.runId &&
+        (buffered || candidate.startedAt < verification.target.startedAt)
+      ) {
+        if (buffered) recordStartCandidate(verification.candidates, event);
+        return "ignored";
+      }
       const successor =
         pending &&
         startHandoff(pending, candidate, event.eventType === "run_started" ? "start" : "progress");
@@ -113,11 +210,29 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         !successor &&
         current &&
         current.runId !== candidate.runId &&
-        isNonTerminalAutoRunPhase(current.phase) &&
-        isNonTerminalAutoRunPhase(candidate.phase) &&
+        (isNonTerminalAutoRunPhase(current.phase) ||
+          verification?.target.runId === candidate.runId) &&
         candidate.startedAt >= current.startedAt
-      )
-        return "verify";
+      ) {
+        const first = verification?.target;
+        if (first && first.startedAt > candidate.startedAt && first.runId !== candidate.runId)
+          return "ignored";
+        if (!verification || first?.runId !== candidate.runId) {
+          verification = {
+            previous: current,
+            target: candidate,
+            candidates:
+              verification?.candidates.filter((owner) => owner.startedAt === candidate.startedAt) ??
+              [],
+            checking: false,
+            retried: false
+          };
+        }
+        recordStartCandidate(verification.candidates, event);
+        if (verification.checking) return "ignored";
+        verification = { ...verification, checking: true, retried: false };
+        return { verify: verification };
+      }
       if (
         successor === false ||
         (!successor && !acceptsRunEvent(current, candidate, event.eventType))
@@ -128,7 +243,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       if (!pending || !ownsStartView(pending, input.state)) return "ignored";
     } else if (input.kind !== "reset") {
       const confirmedHandoff =
-        input.kind === "verified" &&
+        (input.kind === "verified" || input.kind === "confirmation" || buffered) &&
         current &&
         next &&
         current.runId !== next.runId &&
@@ -137,11 +252,19 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       handoff = Boolean(next && pending && startHandoff(pending, next, "summary"));
     }
     if (input.kind !== "summary" && !canCommit()) return "ignored";
+    retired = retiredAutoRunOwners(retired, current, next);
+    if (verification && (!next || !sameAutoRunOwner(verification.previous, next))) {
+      for (const candidate of verification.candidates) {
+        if (candidate.startedAt === next?.startedAt)
+          retired = retiredAutoRunOwners(retired, candidate, next);
+      }
+      verification = undefined;
+    }
     if (pending && (handoff || input.kind === "reset")) retire(pending);
     else if (
       pending &&
       next &&
-      (input.kind === "event" || input.kind === "summary" || input.kind === "verified") &&
+      (input.kind === "event" || "summary" in input) &&
       (!pending.beforeStart || !sameAutoRunOwner(next, pending.beforeStart))
     ) {
       if (input.kind !== "event" && !pending.receivedRunEvent) pending.summaryOwner = next;
@@ -152,7 +275,6 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       }
     }
     if (!sameAutoRunVersion(current, next) || input.kind === "reset") revision++;
-    retired = retiredAutoRunOwners(retired, current, next);
     if (input.kind === "reset" || (next && acceptsRetry && !acceptsRetry(next)))
       acceptsRetry = null;
     summary = snapshot;
@@ -164,6 +286,23 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       return summary.state;
     },
     localStart,
+    beginStart(observation: AutoRunStartObservation, onRetire: () => void) {
+      observation.beforeStart = summary.state;
+      observation.onRetire = onRetire;
+      localStart.current = observation;
+    },
+    syncSelection(state: DesktopAutoRunState | null, request: Request) {
+      if (!request.isCurrent() || (state && !request.matchesRun(state))) return;
+      const before = summary.state?.retryBlock;
+      const after = state?.retryBlock;
+      if (
+        !sameAutoRunVersion(summary.state, state) ||
+        before?.ref !== after?.ref ||
+        before?.reason !== after?.reason ||
+        before?.eligible !== after?.eligible
+      )
+        publish({ kind: "verified", summary: { state, diagnostics: [] } });
+    },
     publish,
     snapshot: () => summary,
     subscribe(listener: () => void) {
@@ -171,11 +310,6 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       return () => {
         listeners.delete(listener);
       };
-    },
-    verify() {
-      const token = ++verification;
-      const version = revision;
-      return () => verification === token && revision === version;
     },
     captureVersion(owner: DesktopAutoRunState | null, allowStopped = false) {
       const version = revision;
@@ -210,6 +344,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     commandAuthority(
       command: "pause" | "resume" | "stop",
       owner: DesktopAutoRunState,
+      beginRequest: () => Request,
       cancelledStart?: AutoRunStartObservation
     ) {
       const ownsView = () => summary.state !== null && sameAutoRunOwner(owner, summary.state);
@@ -220,10 +355,49 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       const stillCurrent = (request: { isCurrent: () => boolean }) =>
         request.isCurrent() &&
         (ownsView() || (cancelledStart && ownsStartView(cancelledStart, owner)));
+      const ordinaryStop = command === "stop" && !cancelledStart;
+      if (!cancelledStart && !validCommand()) return null;
+      if (ordinaryStop && stopping?.request.isCurrent() && sameAutoRunOwner(owner, stopping.owner))
+        return null;
+      const request = cancelledStart ?? beginRequest();
+      if (ordinaryStop) stopping = { owner, request };
+      let confirmed: DesktopAutoRunState | undefined;
+      let atDispatch: DesktopAutoRunState | null = null;
       return {
-        validCommand,
-        stillCurrent,
-        acceptsReceipt(next: DesktopAutoRunState, atDispatch: DesktopAutoRunState | null) {
+        release() {
+          if (stopping?.request === request) stopping = undefined;
+        },
+        failure() {
+          if (!stillCurrent(request) || (!cancelledStart && !validCommand())) return null;
+          return { restore: cancelledStart?.receivedRunEvent ? undefined : confirmed };
+        },
+        prepare(current: DesktopAutoRunState) {
+          if (!cancelledStart && (!stillCurrent(request) || !validCommand())) return "ignore";
+          if (!request.matchesRun(current)) throw new Error("auto_run_scope_mismatch");
+          assertAutoRunOwner(owner, current);
+          if (cancelledStart) {
+            if (cancelledStart.retired || hasTerminalEvent(cancelledStart.candidates, owner))
+              return "ignore";
+            if (isResourceTerminalAutoRunPhase(current.phase))
+              return stillCurrent(request) ? "publish" : "ignore";
+            if (!isNonTerminalAutoRunPhase(current.phase))
+              throw new Error("auto_run_scope_mismatch");
+            confirmed = current;
+          } else if (!acceptsAutoRunCommand(command, current.phase, owner.phase)) {
+            return acceptsAutoRunSnapshot(summary.state, current) &&
+              (sameAutoRunVersion(owner, summary.state) ||
+                isResourceTerminalAutoRunPhase(current.phase))
+              ? "publish"
+              : "ignore";
+          }
+          atDispatch = summary.state;
+          return "dispatch";
+        },
+        acceptsReceipt(next: DesktopAutoRunState) {
+          if (!stillCurrent(request)) return false;
+          confirmed = undefined;
+          assertAutoRunOwner(owner, next);
+          if (hasTerminalEvent(cancelledStart?.candidates, owner)) return false;
           const latest = summary.state;
           if (!latest || !sameAutoRunOwner(latest, owner)) return true;
           return (
@@ -236,7 +410,12 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         }
       };
     },
-    resolveStart(start: AutoRunStartObservation, started: DesktopAutoRunState) {
+    resolveStart(
+      start: AutoRunStartObservation,
+      started: DesktopAutoRunState,
+      scope: DesktopAutoRunScope
+    ) {
+      if (start.retired || (!start.cancelled && !start.isCurrent())) return null;
       const candidate = matchingRunEvent(start.candidates, started);
       const latest = start.receivedRunEvent;
       const canPublish =
@@ -244,7 +423,28 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         (!latest ||
           latest.runId === started.runId ||
           (!candidate && latest.startedAt <= started.startedAt));
-      return { candidate, canPublish };
+      if (start.cancelled) {
+        if (
+          !started.runId ||
+          !started.statePath ||
+          !started.eventLogPath ||
+          !start.matchesRun(started) ||
+          !sameAutoRunScope(scope, started.scope)
+        )
+          throw new Error("auto_run_scope_mismatch");
+        if (!candidate || !isResourceTerminalAutoRunPhase(candidate.phase))
+          return { compensate: true, result: null, publish: undefined };
+      }
+      const resolved = candidate ?? started;
+      return {
+        compensate: false,
+        result: start.cancelled ? null : resolved,
+        publish:
+          canPublish && (!candidate || !sameAutoRunVersion(candidate, summary.state))
+            ? resolved
+            : undefined,
+        refresh: Boolean(candidate)
+      };
     }
   };
 }

@@ -2,6 +2,7 @@
 
 import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
+import { createAutoRunCoordinator } from "../renderer/run/autoRunCoordinator";
 import type { DesktopAutoRunEvent, DesktopAutoRunState } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -354,4 +355,187 @@ it.each([
   expect(bridge.resumeAutoRun).not.toHaveBeenCalled();
   expect(bridge.stopAutoRun).not.toHaveBeenCalled();
   expect(setError).toHaveBeenCalledWith("auto_run_scope_mismatch");
+});
+
+function handoff(previous: DesktopAutoRunState["phase"] = "running") {
+  const coordinator = createAutoRunCoordinator();
+  const a = autoRunState({ runId: "A", phase: previous });
+  const b = autoRunState({
+    runId: "B",
+    runSessionId: "B",
+    statePath: "/B",
+    eventLogPath: "/B/log"
+  });
+  const c = autoRunState({
+    runId: "C",
+    runSessionId: "C",
+    statePath: "/C",
+    eventLogPath: "/C/log"
+  });
+  const publish = coordinator.publish;
+  const summary = (state: DesktopAutoRunState | null) => ({ state, diagnostics: [] });
+  const event = (state: DesktopAutoRunState, eventType = "phase_change") =>
+    publish({
+      kind: "event",
+      event: autoRunEvent(state, { eventType }),
+      project,
+      canvasId: "canvas-main",
+      request
+    });
+  publish({ kind: "summary", summary: summary(a) });
+  const trace: (DesktopAutoRunState | null)[] = [];
+  coordinator.subscribe(() => trace.push(coordinator.current));
+  const request = { isCurrent: () => true, matchesRun: () => true, isLatestOperation: () => true };
+  const verify = (state: DesktopAutoRunState, type: string) => {
+    const result = event(state, type);
+    if (typeof result !== "object" || !("verify" in result))
+      throw new Error("missing verification");
+    const check = result.verify;
+    return {
+      resolve: (next: DesktopAutoRunState | null) =>
+        publish({ kind: "confirmation", check, request, summary: summary(next) }),
+      reject: () => publish({ kind: "failure", check, request, error: "failed" })
+    };
+  };
+  return { a, b, c, coordinator, trace, event, verify, publish, summary };
+}
+
+describe("auto run ownership confirmation", () => {
+  for (const phase of ["running", "pausing", "paused", "manual"] as const) {
+    it.each([
+      "running",
+      "paused",
+      "manual",
+      "stopped",
+      "completed",
+      "failed",
+      "blocked"
+    ] as const)(`merges ${phase} with a successor's %s event only once`, (observed) => {
+      const h = handoff(phase);
+      const pending = h.verify(h.b, "run_started");
+      const latest = { ...h.b, phase: observed, stepCount: 2 };
+      expect(h.event(latest)).toBe("ignored");
+      expect(h.event(latest)).toBe("ignored");
+      expect(h.event(h.b, "run_started")).toBe("ignored");
+      expect(h.trace).toEqual([]);
+      const ended = { ...h.a, phase: "stopped" as const };
+      h.event(ended);
+      pending.resolve(h.b);
+      expect(h.trace).toEqual([ended, latest]);
+      expect(h.event(h.a, "run_started")).toBe("ignored");
+      expect(h.coordinator.current).toEqual(latest);
+    });
+  }
+  it.each([
+    "reset",
+    "session",
+    "new-event"
+  ] as const)("retires pending confirmation on %s", (mode) => {
+    const h = handoff();
+    const old = h.verify(h.b, "run_started");
+    if (mode === "reset") h.publish({ kind: "reset" });
+    if (mode === "session") h.publish({ kind: "summary", summary: h.summary(h.c) });
+    if (mode === "new-event") h.verify(h.c, "run_started").resolve(h.c);
+    expect(old.resolve(h.b)).toBe("ignored");
+    expect(old.reject()).toBe("ignored");
+    expect(h.trace).toEqual([mode === "reset" ? null : h.c]);
+  });
+  it.each([
+    { runSessionId: "invalid" },
+    { statePath: "/wrong" },
+    { eventLogPath: "/wrong" },
+    { scope: { kind: "task" as const, taskId: "T-001" } }
+  ])("isolates a conflicting identity %j", (patch) => {
+    const h = handoff();
+    const pending = h.verify(h.b, "run_started");
+    h.event({ ...h.b, ...patch, phase: "failed" });
+    const real = { ...h.b, phase: "blocked" as const };
+    h.event(real);
+    h.publish({ kind: "summary", summary: h.summary(h.b) });
+    expect(pending.reject()).toBe("ignored");
+    expect(h.trace).toEqual([real]);
+  });
+  it("rechecks on a fresh event after failure and never replays the rejected query", () => {
+    const h = handoff();
+    const failed = h.verify(h.b, "run_started");
+    expect(failed.reject()).toEqual({ error: "failed" });
+    const ended = { ...h.b, phase: "completed" as const };
+    const retry = h.verify(ended, "run_completed");
+    expect(failed.resolve(h.b)).toBe("ignored");
+    retry.resolve(h.b);
+    expect(h.trace).toEqual([ended]);
+  });
+  it("admits a verified terminal even when the start event was lost", () => {
+    const h = handoff();
+    const ended = { ...h.b, phase: "stopped" as const };
+    const pending = h.verify(ended, "run_stopped");
+    pending.resolve(h.b);
+    expect(h.trace).toEqual([ended]);
+  });
+});
+
+it.each([
+  "null",
+  "conflict",
+  "previous"
+] as const)("reconfirms a %s response at most once", (mode) => {
+  const h = handoff();
+  const query = h.verify(h.b, "run_started");
+  const unexpected =
+    mode === "null" ? null : mode === "previous" ? h.a : { ...h.b, runSessionId: "unexpected" };
+  const retry = query.resolve(unexpected);
+  if (typeof retry !== "object" || !("verify" in retry)) throw new Error("missing recheck");
+  expect(query.resolve(h.b)).toBe("ignored");
+  const request = { isCurrent: () => true, matchesRun: () => true, isLatestOperation: () => true };
+  expect(
+    h.publish({
+      kind: "confirmation",
+      check: retry.verify,
+      request,
+      summary: h.summary(unexpected)
+    })
+  ).toBe("ignored");
+  expect(h.trace).toEqual([]);
+  const latest = { ...h.b, phase: "manual" as const };
+  h.verify(latest, "phase_change").resolve(h.b);
+  expect(h.trace).toEqual([latest]);
+});
+
+it("keeps authorization of an admitted retry separate from a same-version eligibility refresh", () => {
+  const h = handoff();
+  const request = { isCurrent: () => true, matchesRun: () => true };
+  const granted = {
+    ...h.b,
+    phase: "blocked" as const,
+    retryBlockVersion: "one",
+    retryBlock: { ref: "T-001#B-001", eligible: true, reason: "pending" }
+  };
+  const released = { ...granted, retryBlock: { ...granted.retryBlock, eligible: false } };
+  const query = h.verify(granted, "run_blocked");
+  query.resolve(released);
+  expect(h.coordinator.current).toEqual(released);
+  h.coordinator.syncSelection(granted, request);
+  const retry = h.coordinator.retryAuthority(granted, null);
+  h.coordinator.syncSelection(released, request);
+  expect(h.coordinator.current).toEqual(released);
+  expect(retry.current(null)).toBe(true);
+  retry.release();
+});
+
+it.each([
+  "progress",
+  "terminal"
+] as const)("keeps C's confirmation across a displaced same-tick B %s", (mode) => {
+  const h = handoff();
+  const b = h.verify(h.b, "run_started");
+  const c = h.verify(h.c, "run_started");
+  if (mode === "terminal") h.event({ ...h.a, phase: "stopped" });
+  const stale = { ...h.b, phase: mode === "progress" ? ("paused" as const) : ("stopped" as const) };
+  expect(h.event(stale)).toBe("ignored");
+  expect(b.resolve(h.b)).toBe("ignored");
+  expect(c.resolve(h.c)).toBe("published");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.event(stale)).toBe("ignored");
+  expect(h.coordinator.current).toEqual(h.c);
+  expect(h.trace).toEqual(mode === "progress" ? [h.c] : [{ ...h.a, phase: "stopped" }, h.c]);
 });

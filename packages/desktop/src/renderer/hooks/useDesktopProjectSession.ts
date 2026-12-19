@@ -90,9 +90,8 @@ export function useDesktopProjectSession({
     autoRunCoordinator.snapshot
   );
   const publishSummary = useCallback(
-    (summary: DesktopLatestAutoRunSummary) => {
-      autoRunCoordinator.publish({ kind: "summary", summary });
-    },
+    (summary: DesktopLatestAutoRunSummary, current?: () => boolean) =>
+      autoRunCoordinator.publish({ kind: "summary", summary, current }),
     [autoRunCoordinator]
   );
   const initialSelectionEffectSkipped = useRef(false);
@@ -157,23 +156,24 @@ export function useDesktopProjectSession({
         return null;
       }
       const request = projectState.beginProjectRequest({ projectRoot, canvasId }, "autoRun");
-      if (!request.isCurrent() || !isOwnerCurrent()) return null;
+      const current = () => request.isCurrent() && isOwnerCurrent();
+      if (!current()) return null;
       try {
         const summary = await bridge.getLatestAutoRunSummaryWithDiagnostics({
           projectRoot,
           canvasId
         });
-        if (!request.isCurrent() || !isOwnerCurrent()) return null;
-        publishSummary(summary);
-        return summary.state;
-      } catch (caught) {
-        if (request.isCurrent() && isOwnerCurrent())
-          reportError(caught instanceof Error ? caught.message : String(caught));
+        return publishSummary(summary, current) === "published" ? autoRunCoordinator.current : null;
+      } catch (error) {
+        const result = autoRunCoordinator.publish({ kind: "summaryError", current, error });
+        if (typeof result === "object" && "error" in result)
+          reportError(result.error instanceof Error ? result.error.message : String(result.error));
         return null;
       }
     },
     [
       publishSummary,
+      autoRunCoordinator,
       projectState.beginProjectRequest,
       projectState.selectedCanvasId,
       projectState.selectedProject?.rootPath
@@ -536,13 +536,16 @@ export function useDesktopProjectSession({
   }, [refreshLatestAutoRunSummary]);
 
   useEffect(() => {
-    if (!projectState.runtimeRefreshSnapshot || !projectState.isRuntimeAutoRunCurrent()) {
+    if (!projectState.runtimeRefreshSnapshot) {
       return;
     }
-    publishSummary({
-      state: projectState.runtimeRefreshSnapshot.latestAutoRun,
-      diagnostics: projectState.runtimeRefreshSnapshot.diagnostics
-    });
+    publishSummary(
+      {
+        state: projectState.runtimeRefreshSnapshot.latestAutoRun,
+        diagnostics: projectState.runtimeRefreshSnapshot.diagnostics
+      },
+      projectState.isRuntimeAutoRunCurrent
+    );
   }, [projectState.runtimeRefreshSnapshot, projectState.isRuntimeAutoRunCurrent, publishSummary]);
 
   return {
