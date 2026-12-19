@@ -39,6 +39,10 @@ export function isAutoRunSettledPhase(phase: DesktopAutoRunPhase): boolean {
   return phase !== "running" && phase !== "pausing";
 }
 
+export function usesEffectiveHistory(state: DesktopAutoRunState | null) {
+  return !state || (state.phase === "completed" && state.stepCount === 0);
+}
+
 export function autoRunHistoryKey(summary: DesktopAutoRunRetrospectiveSummary) {
   return JSON.stringify([
     summary.projectRoot,
@@ -174,6 +178,10 @@ export function sameAutoRunVersion(
   return sameAutoRunOwner(current, next) && autoRunRevision(current) === autoRunRevision(next);
 }
 
+export function sameExecution(a: DesktopAutoRunState, b: DesktopAutoRunState) {
+  return a.startedAt === b.startedAt && sameAutoRunOwner(a, b);
+}
+
 export function compareRunProgress(current: DesktopAutoRunState, next: DesktopAutoRunState) {
   if (isResourceTerminalAutoRunPhase(current.phase) && !isResourceTerminalAutoRunPhase(next.phase))
     return "older";
@@ -206,7 +214,7 @@ export function acceptsAutoRunSnapshot(
         !(isNonTerminalAutoRunPhase(current.phase) && isResourceTerminalAutoRunPhase(next.phase)))
     );
   }
-  return sameAutoRunOwner(current, next) && compareRunProgress(current, next) !== "older";
+  return sameExecution(current, next) && compareRunProgress(current, next) !== "older";
 }
 
 export function acceptsRunEvent(
@@ -247,7 +255,7 @@ export function matchingRunEvent(
   events: readonly DesktopAutoRunState[] | undefined,
   owner: DesktopAutoRunState
 ) {
-  return events?.find((event) => sameAutoRunOwner(owner, event));
+  return events?.find((event) => sameExecution(owner, event));
 }
 
 export function isActiveAutoRunState(state: DesktopAutoRunState | null): boolean {
@@ -258,7 +266,7 @@ export function recordStartCandidate(
   candidates: DesktopAutoRunState[],
   event: Pick<DesktopAutoRunEvent, "state" | "eventType">
 ) {
-  const index = candidates.findIndex((candidate) => sameAutoRunOwner(candidate, event.state));
+  const index = candidates.findIndex((candidate) => sameExecution(candidate, event.state));
   if (index < 0) candidates.push(event.state);
   else if (acceptsRunEvent(candidates[index], event.state, event.eventType)) {
     candidates[index] = event.state;

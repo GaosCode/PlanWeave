@@ -12,7 +12,12 @@ import {
   replaceBlockedRecord,
   resolveOnDisk
 } from "./workspaceAgentEndpointBlockRetryFixture";
-import { verifyRetryRefresh, verifyEndpointAfterRefresh } from "./helpers/autoRunRetryRefresh";
+import {
+  verifyRetryRefresh,
+  verifyEndpointAfterRefresh,
+  registerNoWorkHistoryRefresh,
+  verifyRetryDuringLookup
+} from "./helpers/autoRunRetryRefresh";
 import { readFile } from "node:fs/promises";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
@@ -1058,3 +1063,18 @@ it.each(["local", "online"] as const)(
   "dispatches only the newest eligibility after reordered reads (%s)",
   verifyEndpointAfterRefresh
 );
+
+it.each(["local", "online", "released", "reblocked"] as const)(
+  "separates new clicks from admitted retries during eligibility verification (%s)",
+  verifyRetryDuringLookup
+);
+
+registerNoWorkHistoryRefresh();
+
+for (const reset of ["before", "during", "after"] as const) {
+  it.each([
+    "resolve",
+    "reject"
+  ] as const)(`keeps a real external reset ${reset} replacement Q2 despite obsolete Q1 %s`, (late) =>
+    verifyRetryRefresh({ reset, late }));
+}

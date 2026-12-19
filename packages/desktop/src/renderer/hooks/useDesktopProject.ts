@@ -414,7 +414,7 @@ export function useDesktopProject({
 
   type CaptureSummary = AutoRunCoordinator["captureSummaryRead"];
   const runtimeSummaryReader = useRef<CaptureSummary | null>(null);
-  const runtimeAutoRunOwner = useRef<() => boolean>(() => false);
+  const runtimeAutoRunOwner = useRef<ReturnType<CaptureSummary>>(() => false);
   const bindRuntimeSummaryReader = useCallback((capture: CaptureSummary) => {
     runtimeSummaryReader.current = capture;
     return () => {
@@ -437,16 +437,19 @@ export function useDesktopProject({
     const current = () =>
       capture === runtimeSummaryReader.current && request.isCurrent() && request.isAutoRunCurrent();
     if (!current()) return;
-    let accepts: ReturnType<CaptureSummary> = capture?.(current) ?? current;
+    const accepts: ReturnType<CaptureSummary> = capture?.(current) ?? current;
     try {
       const snapshot = await bridge.getDesktopRuntimeRefresh(canvasRef);
       const { latestAutoRun } = snapshot;
       if (!accepts(latestAutoRun)) return;
-      if (!accepts() && capture) accepts = capture(current);
       runtimeAutoRunOwner.current = () => accepts(latestAutoRun);
+      const graphCurrent = !accepts() && capture ? capture(current) : accepts;
       const errors = applyRuntimeRefreshSnapshot(snapshot);
-      await refreshDesktopGraphDiagnostics(canvasRef, () => accepts() && request.isGraphCurrent());
-      if (accepts() && errors.length > 0) reportError(errors.join("\n"));
+      await refreshDesktopGraphDiagnostics(
+        canvasRef,
+        () => graphCurrent() && request.isGraphCurrent()
+      );
+      if (graphCurrent() && errors.length > 0) reportError(errors.join("\n"));
     } catch (caught) {
       if (accepts()) throw caught;
     }

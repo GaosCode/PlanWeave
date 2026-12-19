@@ -87,26 +87,24 @@ export function useAutoRunPublication({
     if (!api || !selectedProject || selectedCanvasId === null) return;
     const selection = captureSelection();
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
-    const verify = async (result: ReturnType<typeof commit>) => {
+    const unbind = published.bindVerifier(selection, async (check) => {
       const request = captureSelection();
-      while (typeof result === "object" && "verify" in result) {
-        const check = result.verify;
-        let summary: Awaited<ReturnType<typeof api.getLatestAutoRunSummaryWithDiagnostics>>;
-        try {
-          summary = await api.getLatestAutoRunSummaryWithDiagnostics(ref);
-        } catch (error) {
-          const failure = commit({ kind: "failure", check, request, error });
-          if (typeof failure === "object" && "error" in failure)
-            setError(
-              failure.error instanceof Error ? failure.error.message : String(failure.error)
-            );
-          return;
-        }
-        result = commit({ kind: "confirmation", check, request, summary });
-        if (result === "published") void onAutoRunDerivedStateRefresh?.();
+      let summary: Awaited<ReturnType<typeof api.getLatestAutoRunSummaryWithDiagnostics>>;
+      try {
+        summary =
+          check.purpose === "active"
+            ? { state: await api.getAutoRunState(check.target.runId), diagnostics: [] }
+            : await api.getLatestAutoRunSummaryWithDiagnostics(ref);
+      } catch (error) {
+        const failure = commit({ kind: "failure", check, request, error });
+        if (typeof failure === "object" && "error" in failure)
+          setError(failure.error instanceof Error ? failure.error.message : String(failure.error));
+        return;
       }
-    };
-    return api.onAutoRunChanged((event) => {
+      const result = commit({ kind: "confirmation", check, request, summary });
+      if (result === "published") void onAutoRunDerivedStateRefresh?.();
+    });
+    const unsubscribe = api.onAutoRunChanged((event) => {
       const result = commit({
         kind: "event",
         event,
@@ -116,11 +114,15 @@ export function useAutoRunPublication({
       });
       if (result === "published" && shouldRefreshGraphForAutoRunEvent(event))
         void onAutoRunDerivedStateRefresh?.();
-      if (typeof result === "object") void verify(result);
     });
+    return () => {
+      unbind();
+      unsubscribe();
+    };
   }, [
     captureSelection,
     commit,
+    published,
     onAutoRunDerivedStateRefresh,
     selectedCanvasId,
     selectedProject,

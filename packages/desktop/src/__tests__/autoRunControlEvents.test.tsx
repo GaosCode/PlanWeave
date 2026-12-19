@@ -4,7 +4,16 @@ import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { deferred } from "./helpers/desktopProjectFixtures";
 import { defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
-import { createAutoRunCoordinator } from "../renderer/run/autoRunCoordinator";
+import {
+  handoff,
+  sequentialRuns,
+  verifyConflictingIdentity,
+  verifyConflictAfterStop,
+  verifyDisplacedReply,
+  verifyHiddenTerminal,
+  verifyLongHandoff,
+  verifyDisplacedRuns
+} from "./helpers/autoRunHandoff";
 import type { DesktopAutoRunEvent, DesktopAutoRunState } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -359,49 +368,6 @@ it.each([
   expect(setError).toHaveBeenCalledWith("auto_run_scope_mismatch");
 });
 
-function handoff(previous: DesktopAutoRunState["phase"] = "running") {
-  const coordinator = createAutoRunCoordinator();
-  const a = autoRunState({ runId: "A", phase: previous });
-  const b = autoRunState({
-    runId: "B",
-    runSessionId: "B",
-    statePath: "/B",
-    eventLogPath: "/B/log"
-  });
-  const c = autoRunState({
-    runId: "C",
-    runSessionId: "C",
-    statePath: "/C",
-    eventLogPath: "/C/log"
-  });
-  const publish = coordinator.publish;
-  const summary = (state: DesktopAutoRunState | null) => ({ state, diagnostics: [] });
-  const event = (state: DesktopAutoRunState, eventType = "phase_change") =>
-    publish({
-      kind: "event",
-      event: autoRunEvent(state, { eventType }),
-      project,
-      canvasId: "canvas-main",
-      request
-    });
-  publish({ kind: "summary", summary: summary(a) });
-  const trace: (DesktopAutoRunState | null)[] = [];
-  coordinator.subscribe(() => trace.push(coordinator.current));
-  const request = { isCurrent: () => true, matchesRun: () => true, isLatestOperation: () => true };
-  const verify = (state: DesktopAutoRunState, type: string) => {
-    const result = event(state, type);
-    if (typeof result !== "object" || !("verify" in result))
-      throw new Error("missing verification");
-    const check = result.verify;
-    return {
-      resolve: (next: DesktopAutoRunState | null) =>
-        publish({ kind: "confirmation", check, request, summary: summary(next) }),
-      reject: () => publish({ kind: "failure", check, request, error: "failed" })
-    };
-  };
-  return { a, b, c, coordinator, trace, event, verify, publish, summary };
-}
-
 describe("auto run ownership confirmation", () => {
   for (const phase of ["running", "pausing", "paused", "manual"] as const) {
     it.each([
@@ -745,20 +711,6 @@ function permutations(order: string): string[] {
   );
 }
 
-function sequentialRuns() {
-  const h = handoff();
-  function later(state: DesktopAutoRunState, n: number) {
-    const at = `2026-05-23T00:00:0${n}.000Z`;
-    return { ...state, startedAt: at, updatedAt: at };
-  }
-  return {
-    ...h,
-    b: later(h.b, 1),
-    c: later(h.c, 2),
-    request: { isCurrent: () => true, matchesRun: () => true }
-  };
-}
-
 it("accepts a strictly newer C from a summary read started before B verification", () => {
   const h = sequentialRuns();
   const current = h.coordinator.captureSummaryRead(() => true);
@@ -1057,3 +1009,66 @@ it.each([
   expect(h.event(h.b, "run_started")).toBe("ignored");
   expect(h.trace).toEqual([ended]);
 });
+
+const identityChanges = [
+  { runSessionId: "foreign" },
+  { statePath: "/foreign/state" },
+  { eventLogPath: "/foreign/events" },
+  { scope: { kind: "task" as const, taskId: "T-003" } },
+  { startedAt: "2026-05-23T00:00:00.500Z" },
+  { startedAt: "2026-05-23T00:00:01.500Z", updatedAt: "2026-05-23T00:00:01.500Z" }
+];
+
+it("retires a captured summary with its expired scope even if the project is current", () => {
+  const h = sequentialRuns();
+  const old = h.verify(h.b, "run_started");
+  const current = h.coordinator.captureSummaryRead(() => true);
+  h.leave();
+  expect(h.publish({ kind: "summary", current, summary: h.summary(h.b) })).toBe("ignored");
+  expect(old.resolve(h.b)).toBe("ignored");
+  expect(old.reject()).toBe("ignored");
+  expect(h.coordinator.current).toEqual(h.a);
+  expect(h.trace).toEqual([]);
+  const fresh = h.coordinator.captureSummaryRead(() => true);
+  h.publish({ kind: "summary", current: fresh, summary: h.summary(h.c) });
+  expect(h.trace).toEqual([h.c]);
+});
+
+for (const order of ["B-first", "C-first"] as const) {
+  it.each([
+    "reject",
+    "confirm",
+    "reset",
+    "leave"
+  ] as const)(`retains a displaced B confirmation only in its valid context (${order}, %s)`, (mode) =>
+    verifyDisplacedReply(mode, order));
+}
+
+for (const order of ["repeat", "single", "reverse"] as const) {
+  it.each(identityChanges)(`rejects unverified B after A stopped (${order}) %j`, (patch) =>
+    verifyConflictAfterStop(patch, order));
+}
+
+for (const order of ["wrong-first", "real-first"] as const) {
+  for (const outcome of ["reject", "empty", "previous", "direct"] as const) {
+    it.each(identityChanges)(`keeps the real B terminal across ${order} ${outcome} %j`, (patch) =>
+      verifyConflictingIdentity(patch, order, outcome));
+  }
+}
+
+for (const source of ["missing-start", "second-reply", "ordinary", "later-owner"] as const) {
+  it.each([
+    "stopped",
+    "completed",
+    "failed",
+    "blocked"
+  ] as const)(`retains the ${source} terminal %s without prematurely granting ownership`, (phase) =>
+    verifyHiddenTerminal(source, phase));
+}
+
+it("recovers each confirmed terminal after multiple handoff replacements", verifyDisplacedRuns);
+
+it.each(["terminal", "successor"] as const)(
+  "retains safety through 35 unconfirmed runs and recovers a confirmed %s",
+  verifyLongHandoff
+);

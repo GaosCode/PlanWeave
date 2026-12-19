@@ -1,4 +1,4 @@
-import { matchesLegacyRetry, sameRetrySnapshot } from "../autoRunEvents";
+import { matchesLegacyRetry, sameRetrySnapshot, usesEffectiveHistory } from "../autoRunEvents";
 import type {
   AutoRunNextAction,
   DesktopAutoRunRetrospectiveSummary,
@@ -42,6 +42,7 @@ type AutoRunNextActionContext = {
   noCommandReason: string;
   noRecordReason: string;
   noRefReason: string;
+  retryReady?: boolean;
   noRunReason: string;
   noScopeReason: string;
   selectedScopeReady: boolean;
@@ -65,7 +66,7 @@ export function retryProjection(
   state: DesktopAutoRunState | null,
   history: DesktopAutoRunRetrospectiveSummary | null
 ) {
-  const historical = !state || (state.phase === "completed" && state.stepCount === 0);
+  const historical = usesEffectiveHistory(state);
   const owner = historical ? history : state;
   const unknown = {
     kind: "unknown",
@@ -175,6 +176,7 @@ export function buildAutoRunNextActionDescriptor(
         ...base,
         command: "retry_ref",
         enabled:
+          context.retryReady !== false &&
           Boolean(ref) &&
           retryProjection(context.state, context.retrospective).authorizedRef === ref,
         disabledReason: context.noRefReason,

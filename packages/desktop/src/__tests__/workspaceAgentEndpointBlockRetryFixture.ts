@@ -42,6 +42,7 @@ import {
 import { withCurrentRunSessionStorage } from "../../../runtime/src/runSessions/storageMutation";
 import { agentEndpointPreferenceKey } from "../renderer/collaboration/agentEndpointPreferences";
 import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
+import type { AutoRunCoordinator } from "../renderer/run/autoRunCoordinator";
 import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
 import type { PlanWeaveWorkspaceExecutionApi } from "../shared/workspaceExecution";
 import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
@@ -103,7 +104,8 @@ async function renderRetry(
     | "other-project"
     | "other-canvas",
   stale = false,
-  origin?: "canvas" | "project" | "instance"
+  origin?: "canvas" | "project" | "instance",
+  autoRunCoordinator?: AutoRunCoordinator
 ) {
   vi.stubEnv("PLANWEAVE_HOME", undefined);
   vi.stubEnv("PLANWEAVE_DESKTOP_SETTINGS_FILE", undefined);
@@ -360,6 +362,7 @@ async function renderRetry(
       return useAutoRunControl(
         defaultAutoRunControlArgs({
           autoRunState: state,
+          autoRunCoordinator,
           setAutoRunState,
           setError,
           selectedProject,

@@ -1,5 +1,5 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import { createAutoRunCoordinator } from "../run/autoRunCoordinator";
+import { type AutoRunSummaryRead, createAutoRunCoordinator } from "../run/autoRunCoordinator";
 import { useCurrentCanvasReload } from "./useCurrentCanvasReload";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import {
@@ -94,7 +94,7 @@ export function useDesktopProjectSession({
     autoRunCoordinator.snapshot
   );
   const publishSummary = useCallback(
-    (summary: DesktopLatestAutoRunSummary, current?: () => boolean) =>
+    (summary: DesktopLatestAutoRunSummary, current?: AutoRunSummaryRead) =>
       autoRunCoordinator.publish({ kind: "summary", summary, current }),
     [autoRunCoordinator]
   );

@@ -1,34 +1,12 @@
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore
-} from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type * as React from "react";
-import type {
-  AutoRunRetry,
-  DesktopAutoRunRetrospectiveSummary,
-  DesktopAutoRunScope,
-  DesktopBlockDetail
-} from "@planweave-ai/runtime";
-import {
-  matchesAutoRunHistory,
-  missingAutoRunStateError,
-  isActiveAutoRunState,
-  autoRunRetryOwner,
-  autoRunHistoryKey,
-  autoRunVersionKey
-} from "../autoRunEvents";
+import type { AutoRunRetry, DesktopAutoRunScope, DesktopBlockDetail } from "@planweave-ai/runtime";
+import { isActiveAutoRunState, autoRunRetryOwner } from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import {
   buildAutoRunNextActionDescriptor,
-  retryProjection,
   type AutoRunNextActionDescriptor
 } from "../run/autoRunNextActions";
 import type { AutoRunScopeMode, FloatingControlDrag, FloatingControlPosition } from "../types";
@@ -45,6 +23,7 @@ import {
   type AutoRunPublicationArgs,
   type AutoRunStartObservation
 } from "./useAutoRunPublication";
+import { useAutoRunHistory } from "./useAutoRunHistory";
 import { useAutoRunSelectionGuard } from "./useAutoRunSelectionGuard";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import {
@@ -289,31 +268,24 @@ export function useAutoRunControl({
     setAutoRunState,
     setError
   });
-  const runKey = autoRunVersionKey(autoRunState);
-  const epoch = useSyncExternalStore(published.subscribe, published.historyEpoch);
-  const historyOwner = useMemo(
-    () => ({ captureSelection, runKey, epoch }),
-    [captureSelection, runKey, epoch]
-  );
-  const [history, setAutoRunRetrospective] = useState<{
-    owner: typeof historyOwner;
-    summary: DesktopAutoRunRetrospectiveSummary;
-  } | null>(null);
-  const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
   const {
-    history: retryHistory,
-    authorizedRef: retryRef,
-    kind: retryStatus
-  } = retryProjection(autoRunState, autoRunRetrospective);
-  const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
-  const source = useMemo(
-    () => ({ historyOwner, historyKey, retryRef }),
-    [historyOwner, historyKey, retryRef]
-  );
-  const currentSource = useRef({ historyOwner, source, retryHistory });
-  useLayoutEffect(() => {
-    currentSource.current = { historyOwner, source, retryHistory };
-  }, [historyOwner, source, retryHistory]);
+    autoRunRetrospective,
+    setAutoRunRetrospective,
+    retryHistory,
+    retryReady,
+    retryStatus,
+    source,
+    currentSource
+  } = useAutoRunHistory({
+    published,
+    clearRun,
+    captureSelection,
+    captureErrorClear,
+    autoRunState,
+    selectedCanvasId,
+    selectedProject,
+    setError
+  });
 
   useLayoutEffect(() => {
     currentScopePhase.current = endpointScopeRunPhase;
@@ -336,9 +308,6 @@ export function useAutoRunControl({
       currentElement === element ? currentElement : element
     );
   }, []);
-
-  const autoRunRunId = autoRunState?.runId ?? null;
-  const activeRunId = isActiveAutoRunState(autoRunState) ? autoRunRunId : null;
 
   useEffect(() => {
     if (position === undefined) {
@@ -379,66 +348,6 @@ export function useAutoRunControl({
       window.removeEventListener("resize", updateViewport);
     };
   }, [autoRunControlElement]);
-
-  const loadHistory = useEffectEvent((owner: typeof historyOwner) => {
-    if (!bridge || !selectedProject || selectedCanvasId === null || activeRunId) {
-      setAutoRunRetrospective(null);
-      return;
-    }
-    let cancelled = false;
-    const selection = owner.captureSelection();
-    const unchanged = published.captureVersion(autoRunState);
-    const current = () =>
-      !cancelled &&
-      selection.isCurrent() &&
-      unchanged() &&
-      published.historyEpoch() === owner.epoch &&
-      currentSource.current.historyOwner === owner;
-    const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
-    const publishErrorIfCurrent = captureErrorClear("background");
-    const shouldUseLatestEffectiveRun =
-      autoRunState?.phase === "completed" && autoRunState.stepCount === 0;
-    const loadRetrospective =
-      autoRunRunId && !shouldUseLatestEffectiveRun
-        ? bridge.getAutoRunRetrospective(ref, autoRunRunId)
-        : bridge.getLatestAutoRunRetrospective(ref);
-    void loadRetrospective
-      .then((summary) => {
-        if (!current()) return;
-        if (
-          !summary ||
-          !matchesAutoRunHistory(
-            summary,
-            selectedProject.rootPath,
-            selectedCanvasId,
-            shouldUseLatestEffectiveRun ? null : autoRunState
-          )
-        ) {
-          setAutoRunRetrospective(null);
-          return;
-        }
-        setAutoRunRetrospective((previous) =>
-          previous?.owner === owner && previous.summary === summary ? previous : { owner, summary }
-        );
-      })
-      .catch((caught) => {
-        if (current() && selection.isLatestOperation() && !localStart.current?.isCurrent()) {
-          if (autoRunRunId && missingAutoRunStateError(caught, autoRunRunId)) {
-            setAutoRunRetrospective(null);
-            clearRun();
-            return;
-          }
-          setAutoRunRetrospective(null);
-          publishErrorIfCurrent(() =>
-            setError(caught instanceof Error ? caught.message : String(caught))
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
-  useEffect(() => loadHistory(historyOwner), [historyOwner]);
 
   const selectedAutoRunScope = useCallback((): DesktopAutoRunScope | null => {
     if (autoRunScopeMode === "project") {
@@ -494,6 +403,7 @@ export function useAutoRunControl({
     noCommandReason: t("manualCommandUnavailable"),
     noRecordReason: t("recordUnavailable"),
     noRefReason: t("retryRefUnavailable"),
+    retryReady,
     noRunReason: t("runUnavailable"),
     noScopeReason: t("selectBlockFirst"),
     retrospective: autoRunRetrospective,
@@ -685,6 +595,7 @@ export function useAutoRunControl({
               canRetryBlockedRef(scope, selectedRun.currentRef)
             ? selectedRun.currentRef
             : null;
+      if (ref && !published.canRetry(autoRunState, source.historyOwner.epoch)) return;
       if (ref && source.retryRef !== ref) {
         setError(t("retryRefUnavailable"));
         return;
@@ -803,6 +714,7 @@ export function useAutoRunControl({
       startLocalAutoRunWithScope,
       canRetryBlockedRef,
       source,
+      currentSource,
       retryStatus,
       t,
       captureRetry,
@@ -952,6 +864,7 @@ export function useAutoRunControl({
       openRecordOrRevealPath,
       scopeBusy,
       source,
+      currentSource,
       selectedAutoRunScope,
       selectedProject,
       setError,
@@ -1078,6 +991,7 @@ export function useAutoRunControl({
     runtimeUnavailableCode,
     resetWorkspaceRuntime,
     clearRun,
+    setAutoRunRetrospective,
     setError,
     t
   ]);

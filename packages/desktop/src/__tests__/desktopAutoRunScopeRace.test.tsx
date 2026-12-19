@@ -18,6 +18,8 @@ import {
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 import {
   verifyEligibilitySessionRefresh,
+  registerProjectionConflicts,
+  registerCompactedRunChecks,
   verifyRuntimeDiagnostics,
   sessionHarness,
   verifyStoppedIntermediateSession
@@ -25,6 +27,9 @@ import {
 import type { AutoRunNextActionDescriptor } from "../renderer/run/autoRunNextActions";
 
 afterEach(cleanupRendererTestEnvironment);
+
+registerProjectionConflicts();
+registerCompactedRunChecks();
 
 it.each(["diagnostics", "reject"] as const)(
   "isolates stale runtime %s after an owner handoff",
