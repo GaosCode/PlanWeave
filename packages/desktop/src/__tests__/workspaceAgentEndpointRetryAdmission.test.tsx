@@ -17,6 +17,7 @@ import {
   reason,
   canvasId,
   renderRetry,
+  replaceBlockedRecord,
   resolveOnDisk
 } from "./workspaceAgentEndpointBlockRetryFixture";
 import { act } from "@testing-library/react";
@@ -287,11 +288,6 @@ it.each(["switch", "stop"])("cancels a pending retry admission on %s", async (mo
   expect(h.current().endpointScopeRunPhase).toBeNull();
   expect(h.setError).not.toHaveBeenCalled();
 });
-
-async function replaceBlockedRecord(root: string, ref: string, nextReason: string) {
-  await unblockBlock({ projectRoot: root, ref, reason: "Resolved elsewhere" });
-  await markBlockBlocked({ projectRoot: root, ref, reason: nextReason });
-}
 
 for (const nextReason of [reason, "NEW dependency missing"]) {
   it.each([

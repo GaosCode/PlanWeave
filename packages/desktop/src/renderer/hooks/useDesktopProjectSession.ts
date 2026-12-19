@@ -156,7 +156,9 @@ export function useDesktopProjectSession({
         return null;
       }
       const request = projectState.beginProjectRequest({ projectRoot, canvasId }, "autoRun");
-      const current = () => request.isCurrent() && isOwnerCurrent();
+      const current = autoRunCoordinator.captureSummaryRead(
+        () => request.isCurrent() && isOwnerCurrent()
+      );
       if (!current()) return null;
       try {
         const summary = await bridge.getLatestAutoRunSummaryWithDiagnostics({

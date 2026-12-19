@@ -47,6 +47,8 @@ import type { PlanWeaveWorkspaceExecutionApi } from "../shared/workspaceExecutio
 import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
 
 const bridge = vi.hoisted(() => ({
+  getLatestAutoRunSummaryWithDiagnostics:
+    vi.fn<DesktopBridgeApi["getLatestAutoRunSummaryWithDiagnostics"]>(),
   getLatestAutoRunRetrospective: vi.fn<DesktopBridgeApi["getLatestAutoRunRetrospective"]>(
     async () => null
   ),
@@ -397,6 +399,7 @@ async function renderRetry(
   };
   return {
     read,
+    selectedProject,
     captured: () => captured,
     removeCurrentFromGraph: () => {
       graph = {
@@ -451,3 +454,8 @@ export {
   renderRetry,
   resolveOnDisk
 };
+
+export async function replaceBlockedRecord(root: string, ref: string, nextReason: string) {
+  await unblockBlock({ projectRoot: root, ref, reason: "Resolved elsewhere" });
+  await markBlockBlocked({ projectRoot: root, ref, reason: nextReason });
+}

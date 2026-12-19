@@ -9,10 +9,11 @@ import {
   reason,
   canvasId,
   renderRetry,
+  replaceBlockedRecord,
   resolveOnDisk
 } from "./workspaceAgentEndpointBlockRetryFixture";
 import { readFile } from "node:fs/promises";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   claimNext,
   getProjectOverview,
@@ -22,11 +23,13 @@ import {
   type DesktopAutoRunRetrospectiveSummary,
   type DesktopAutoRunState
 } from "@planweave-ai/runtime";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { createTestWorkspace, writeReport } from "../../../runtime/src/__tests__/promptTestHelpers";
 import {
+  getDesktopRuntimeRefresh,
+  resetDesktopRuntimeState,
   getAutoRunState,
   getLatestAutoRunSummary,
   pauseAutoRun,
@@ -36,7 +39,13 @@ import {
 } from "../../../runtime/src/desktop/runApi";
 import { withCurrentRunSessionStorage } from "../../../runtime/src/runSessions/storageMutation";
 import { useAutoRunControl } from "../renderer/hooks/useAutoRunControl";
-import { autoRunState, defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
+import { createAutoRunCoordinator } from "../renderer/run/autoRunCoordinator";
+import { getLatestAutoRunRetrospective } from "../../../runtime/src/desktop/autoRunRetrospectiveApi";
+import {
+  autoRunEvent,
+  autoRunState,
+  defaultAutoRunControlArgs
+} from "./helpers/autoRunControlHarness";
 import { deferred } from "./helpers/desktopProjectFixtures";
 
 it("ignores a retrospective for the same run id from a different session", async () => {
@@ -844,4 +853,197 @@ it("stops only the persisted successor after eventless Runtime summaries overtak
     bridge.onAutoRunChanged.mockImplementation(subscribe);
     await shutdownDesktopAutoRuns();
   }
+});
+
+it("clears blocked state in a second viewer after an external runtime reset", async () => {
+  const h = await renderRetry("local", "sibling");
+  const viewer = createAutoRunCoordinator();
+  const before = await getDesktopRuntimeRefresh(h.ref);
+  expect(before.latestAutoRun?.phase).toBe("blocked");
+  viewer.publish({
+    kind: "summary",
+    summary: { state: before.latestAutoRun, diagnostics: [{ code: "old", message: "old" }] }
+  });
+  const control = renderHook(() => {
+    const snapshot = useSyncExternalStore(viewer.subscribe, viewer.snapshot);
+    return useAutoRunControl(
+      defaultAutoRunControlArgs({
+        selectedProject: h.selectedProject,
+        selectedCanvasId: canvasId,
+        autoRunState: snapshot.state,
+        autoRunCoordinator: viewer
+      })
+    );
+  });
+  await act(async () => undefined);
+  const old = control.result.current.autoRunNextAction;
+  if (old?.command !== "retry_ref" || !old.enabled) throw new Error("missing old action");
+  await resetDesktopRuntimeState(h.ref.projectRoot, canvasId, {
+    force: true,
+    reason: "test reset"
+  });
+  const after = await getDesktopRuntimeRefresh(h.ref);
+  expect(after.latestAutoRun).toBeNull();
+  await act(async () => {
+    viewer.publish({
+      kind: "summary",
+      current: () => true,
+      summary: { state: after.latestAutoRun, diagnostics: after.diagnostics }
+    });
+  });
+  expect(viewer.current).toBeNull();
+  expect(viewer.snapshot().diagnostics).toEqual(after.diagnostics);
+  expect(control.result.current.autoRunNextAction).toBeNull();
+  const resetDisk = await h.disk();
+  await act(async () => control.result.current.handleAutoRunNextAction(old));
+  expect(await h.disk()).toBe(resetDisk);
+  expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  "old",
+  "fresh",
+  "recovery",
+  "denied",
+  "unknown"
+] as const)("keeps the replacement retry projection across an %s step_finish", async (mode) => {
+  const h = await renderRetry("local", "sibling");
+  const initial = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  if (!initial?.retryBlockVersion) throw new Error("missing initial version");
+  const oldAction = h.current().autoRunNextAction;
+  if (!oldAction) throw new Error("old action missing");
+  await replaceBlockedRecord(h.ref.projectRoot, sibling.blockRef, "replacement");
+  const latest = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  const history = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+  expect(latest?.retryBlockVersion).not.toBe(initial.retryBlockVersion);
+  if (!latest?.retryBlockVersion) throw new Error("missing latest");
+  const fresh = mode === "fresh" || mode === "recovery";
+  const { retryBlock: _old, ...sparse } = fresh ? latest : initial;
+  const negative = mode === "denied" || mode === "unknown";
+  function applyEligibility(source: Pick<DesktopAutoRunState, "retryBlock">) {
+    if (mode === "unknown") delete source.retryBlock;
+    if (mode === "denied" && source.retryBlock) source.retryBlock.eligible = false;
+  }
+  applyEligibility(latest);
+  if (history) applyEligibility(history);
+  const returned = deferred<void>();
+  const read = vi.fn(async () => {
+    const refreshed = await getDesktopRuntimeRefresh(h.ref);
+    if (refreshed.latestAutoRun) applyEligibility(refreshed.latestAutoRun);
+    returned.resolve();
+    return { state: refreshed.latestAutoRun, diagnostics: refreshed.diagnostics };
+  });
+  bridge.getLatestAutoRunSummaryWithDiagnostics.mockImplementation(read);
+  bridge.getAutoRunRetrospective.mockResolvedValueOnce(history);
+  if (!fresh) {
+    await act(async () => h.current().setAutoRunState(latest));
+    expect(h.current().autoRunRetrospective?.retryBlockVersion).toBe(latest?.retryBlockVersion);
+  }
+  const listener = bridge.onAutoRunChanged.mock.calls.at(-1)?.[0];
+  if (!listener) throw new Error("missing listener");
+  const emit = () =>
+    listener(
+      autoRunEvent(sparse, {
+        workspaceRoot: h.ref.expectedIdentity.workspaceRoot,
+        eventType: "step_finish"
+      })
+    );
+  if (mode === "recovery") {
+    bridge.getLatestAutoRunSummaryWithDiagnostics.mockRejectedValueOnce(
+      new Error("snapshot unavailable")
+    );
+    await act(async () => {
+      emit();
+    });
+    expect(h.current().autoRunState?.retryBlockVersion).toBe(initial.retryBlockVersion);
+    expect(h.setError).toHaveBeenCalledExactlyOnceWith("snapshot unavailable");
+    expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+    h.setError.mockClear();
+  }
+  await act(async () => {
+    emit();
+    expect(read).toHaveBeenCalledExactlyOnceWith(h.ref);
+    if (!fresh) expect(h.current().autoRunState).toEqual(latest);
+    await returned.promise;
+  });
+  await waitFor(() => expect(h.current().autoRunState).toEqual(latest));
+  expect(h.current().autoRunRetrospective?.retryBlockVersion).toEqual(latest.retryBlockVersion);
+  const before = await h.disk();
+  await act(async () => h.current().handleAutoRunNextAction(oldAction));
+  expect(await h.disk()).toBe(before);
+  expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+  if (negative) {
+    expect(h.current().autoRunNextAction?.enabled).toBe(false);
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+    return;
+  }
+  expect(h.current().autoRunNextAction?.enabled).toBe(true);
+  await act(h.retry);
+  h.expectStarted(sibling);
+});
+
+it.each([
+  "retry",
+  "reset"
+] as const)("keeps pending history across an initial empty refresh before %s", async (mode) => {
+  const h = await renderRetry("local", "sibling");
+  const viewer = createAutoRunCoordinator();
+  const history = deferred<DesktopAutoRunRetrospectiveSummary | null>();
+  const recorded = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+  if (!recorded) throw new Error("missing recorded history");
+  bridge.getLatestAutoRunRetrospective.mockImplementation(() => history.promise);
+  const control = renderHook(() => {
+    const snapshot = useSyncExternalStore(viewer.subscribe, viewer.snapshot);
+    return useAutoRunControl(
+      defaultAutoRunControlArgs({
+        selectedProject: h.selectedProject,
+        selectedCanvasId: canvasId,
+        autoRunState: snapshot.state,
+        autoRunCoordinator: viewer,
+        setError: h.setError
+      })
+    );
+  });
+  const refresh = async () => {
+    await act(async () => {
+      viewer.publish({
+        kind: "summary",
+        current: () => true,
+        summary: { state: null, diagnostics: [] }
+      });
+    });
+  };
+  expect(bridge.getLatestAutoRunRetrospective).toHaveBeenCalledWith(h.ref);
+  expect(viewer.current).toBeNull();
+  await refresh();
+  await act(async () => history.resolve(recorded));
+  expect(control.result.current.autoRunRetrospective).toEqual(recorded);
+  const old = control.result.current.autoRunNextAction;
+  if (old?.command !== "retry_ref" || !old.enabled) throw new Error("missing retry");
+  if (mode === "retry") {
+    await act(async () => control.result.current.handleAutoRunNextAction(old));
+    expect(bridge.preflightAutoRunRetry).toHaveBeenCalledOnce();
+    expect(bridge.startAutoRun).toHaveBeenCalledOnce();
+    expect(bridge.startAutoRun.mock.calls[0]?.[1]).toEqual(sibling);
+    expect(h.setError).not.toHaveBeenCalled();
+    return;
+  }
+  await resetDesktopRuntimeState(h.ref.projectRoot, canvasId, {
+    force: true,
+    reason: "test reset"
+  });
+  const empty = await getLatestAutoRunRetrospective(h.ref.projectRoot, canvasId);
+  expect(empty).toBeNull();
+  bridge.getLatestAutoRunRetrospective.mockResolvedValue(empty);
+  const disk = await h.disk();
+  await refresh();
+  expect(control.result.current.autoRunRetrospective).toBeNull();
+  expect(control.result.current.autoRunNextAction).toBeNull();
+  await act(async () => control.result.current.handleAutoRunNextAction(old));
+  expect(await h.disk()).toBe(disk);
+  expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
 });

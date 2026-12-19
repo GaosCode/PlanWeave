@@ -58,7 +58,10 @@ export function useAutoRunPublication({
     },
     [published, autoRunCoordinator, setAutoRunState]
   );
-  const clearRun = useCallback(() => commit({ kind: "reset" }), [commit]);
+  const clearRun = useCallback(
+    (reason?: "endpoint") => commit({ kind: "reset", reason }),
+    [commit]
+  );
   const beginStart = useCallback(
     (observation: AutoRunStartObservation) => {
       published.beginStart(observation, () => retirePending(observation));

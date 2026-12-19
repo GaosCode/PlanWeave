@@ -6,7 +6,8 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  useSyncExternalStore
 } from "react";
 import type * as React from "react";
 import type {
@@ -236,28 +237,6 @@ export function useAutoRunControl({
     ])
   );
 
-  const runKey = autoRunVersionKey(autoRunState);
-  const historyOwner = useMemo(() => ({ captureSelection, runKey }), [captureSelection, runKey]);
-  const [history, setAutoRunRetrospective] = useState<{
-    owner: typeof historyOwner;
-    summary: DesktopAutoRunRetrospectiveSummary;
-  } | null>(null);
-  const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
-  const {
-    history: retryHistory,
-    authorizedRef: retryRef,
-    kind: retryStatus
-  } = retryProjection(autoRunState, autoRunRetrospective);
-  const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
-  const source = useMemo(
-    () => ({ historyOwner, historyKey, retryRef }),
-    [historyOwner, historyKey, retryRef]
-  );
-  const currentSource = useRef({ historyOwner, source, retryHistory });
-  useLayoutEffect(() => {
-    currentSource.current = { historyOwner, source, retryHistory };
-  }, [historyOwner, source, retryHistory]);
-
   type PendingScope = AutoRunStartObservation & {
     local: boolean;
     preflightingRetry?: string;
@@ -310,6 +289,32 @@ export function useAutoRunControl({
     setAutoRunState,
     setError
   });
+  const runKey = autoRunVersionKey(autoRunState);
+  const epoch = useSyncExternalStore(published.subscribe, published.historyEpoch);
+  const historyOwner = useMemo(
+    () => ({ captureSelection, runKey, epoch }),
+    [captureSelection, runKey, epoch]
+  );
+  const [history, setAutoRunRetrospective] = useState<{
+    owner: typeof historyOwner;
+    summary: DesktopAutoRunRetrospectiveSummary;
+  } | null>(null);
+  const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
+  const {
+    history: retryHistory,
+    authorizedRef: retryRef,
+    kind: retryStatus
+  } = retryProjection(autoRunState, autoRunRetrospective);
+  const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
+  const source = useMemo(
+    () => ({ historyOwner, historyKey, retryRef }),
+    [historyOwner, historyKey, retryRef]
+  );
+  const currentSource = useRef({ historyOwner, source, retryHistory });
+  useLayoutEffect(() => {
+    currentSource.current = { historyOwner, source, retryHistory };
+  }, [historyOwner, source, retryHistory]);
+
   useLayoutEffect(() => {
     currentScopePhase.current = endpointScopeRunPhase;
   }, [endpointScopeRunPhase]);
@@ -387,6 +392,7 @@ export function useAutoRunControl({
       !cancelled &&
       selection.isCurrent() &&
       unchanged() &&
+      published.historyEpoch() === owner.epoch &&
       currentSource.current.historyOwner === owner;
     const ref = desktopCanvasReference(selectedProject, selectedCanvasId);
     const publishErrorIfCurrent = captureErrorClear("background");
@@ -743,7 +749,7 @@ export function useAutoRunControl({
                   }
                 : undefined,
             onStarted: () => {
-              if (!canStart() || clearRun() !== "published") return false;
+              if (!canStart() || clearRun("endpoint") !== "published") return false;
               lifecycleReported = true;
               setEndpointScopeRunPhase("preparing");
               return true;

@@ -16,57 +16,10 @@ import {
   defaultAutoRunControlArgs
 } from "./helpers/autoRunControlHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
-import { createTranslator } from "../renderer/i18n";
+import { sessionHarness } from "./helpers/autoRunSessionHarness";
 import type { AutoRunNextActionDescriptor } from "../renderer/run/autoRunNextActions";
 
 afterEach(cleanupRendererTestEnvironment);
-
-async function sessionHarness() {
-  const bridge = createDesktopBridgeMock({
-    listProjects: vi.fn().mockResolvedValue([]),
-    getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
-    getLatestAutoRunSummaryWithDiagnostics: vi.fn<
-      DesktopBridgeApi["getLatestAutoRunSummaryWithDiagnostics"]
-    >(async (ref) => ({
-      state: autoRunState({
-        projectRoot: ref.projectRoot,
-        canvasId: ref.canvasId ?? null,
-        runId: `RUN-${ref.projectRoot}-${ref.canvasId}`
-      }),
-      diagnostics: [{ code: `diag-${ref.canvasId}`, message: "Current" }]
-    }))
-  });
-  vi.stubGlobal("planweave", bridge);
-  vi.resetModules();
-  const { useDesktopProject } = await import("../renderer/hooks/useDesktopProject");
-  const { useDesktopProjectSession } = await import("../renderer/hooks/useDesktopProjectSession");
-  const setError = vi.fn();
-  const { result, unmount } = renderHook(() => {
-    const projectState = useDesktopProject({
-      planweaveHome: "",
-      autoSelectInitialProject: false,
-      setError,
-      t: createTranslator("en"),
-      updateSettings: vi.fn()
-    });
-    return useDesktopProjectSession({
-      captureErrorClear: () => vi.fn(),
-      projectState,
-      language: "en",
-      setError,
-      clearSelectedBlockRecords: vi.fn(),
-      selectBlock: vi.fn(),
-      setActiveView: vi.fn(),
-      setBlockInspectorOpen: vi.fn(),
-      setSelectedBlock: vi.fn(),
-      setSelectedRunRecord: vi.fn()
-    });
-  });
-  await act(async () => {
-    await result.current.openProject(project, "canvas-main", { recordCanvasSelection: false });
-  });
-  return { bridge, result, setError, unmount };
-}
 
 describe("Desktop Auto Run selection ownership", () => {
   it.each([
@@ -849,6 +802,7 @@ it.each([
 it.each([
   ["running", "accept"],
   ["running", "older"],
+  ["running", "recheck"],
   ["paused", "empty"],
   ["paused", "accept"],
   ["running", "reject"],
@@ -859,7 +813,7 @@ it.each([
   const { useAutoRunControl } = await import("../renderer/hooks/useAutoRunControl");
   const current = h.result.current.autoRunState;
   if (!current) throw new Error("missing owner");
-  const ordinary = mode === "older" || mode === "empty";
+  const ordinary = mode === "older" || mode === "empty" || mode === "recheck";
   const accepts = mode === "accept" || ordinary;
   const candidate = autoRunState({
     ...(ordinary
@@ -871,7 +825,7 @@ it.each([
     statePath: "/B/state",
     eventLogPath: "/B/events"
   });
-  const lookup = deferred<DesktopLatestAutoRunSummary>();
+  let lookup = deferred<DesktopLatestAutoRunSummary>();
   vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockClear();
   const changed = vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined);
   h.bridge.onAutoRunChanged = changed;
@@ -898,31 +852,57 @@ it.each([
   );
   const listener = changed.mock.calls.at(-1)?.[0];
   if (!listener) throw new Error("missing event subscription");
+  const initial =
+    mode === "recheck"
+      ? autoRunState({
+          runId: "middle",
+          runSessionId: "middle",
+          statePath: "/middle",
+          eventLogPath: "/middle/events",
+          startedAt: "2026-05-23T00:00:02.000Z",
+          updatedAt: "2026-05-23T00:00:02.000Z"
+        })
+      : candidate;
   act(() =>
     listener(
-      autoRunEvent(candidate, { eventType: phase === "running" ? "run_started" : "run_paused" })
+      autoRunEvent(initial, { eventType: phase === "running" ? "run_started" : "run_paused" })
     )
   );
   expect(h.result.current.autoRunState).toEqual(current);
   if (ordinary) {
     expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      stale.resolve({
-        state:
-          mode === "empty"
-            ? null
-            : autoRunState({
-                runId: "middle",
-                runSessionId: "middle",
-                statePath: "/middle",
-                eventLogPath: "/middle/events",
-                startedAt: "2026-05-23T00:00:02.000Z",
-                updatedAt: "2026-05-23T00:00:02.000Z"
-              }),
-        diagnostics: [{ code: "stale", message: "stale" }]
+    if (mode === "recheck") {
+      const confirmation = deferred<DesktopLatestAutoRunSummary>();
+      vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockReturnValueOnce(
+        confirmation.promise
+      );
+      await act(async () => lookup.resolve({ state: candidate, diagnostics: [] }));
+      expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledTimes(3);
+      expect(h.result.current.autoRunState).toEqual(current);
+      await act(async () => {
+        stale.resolve({ state: initial, diagnostics: [] });
+        await refresh;
       });
-      await refresh;
-    });
+      expect(h.result.current.autoRunState).toEqual(current);
+      lookup = confirmation;
+    } else
+      await act(async () => {
+        stale.resolve({
+          state:
+            mode === "empty"
+              ? null
+              : autoRunState({
+                  runId: "middle",
+                  runSessionId: "middle",
+                  statePath: "/middle",
+                  eventLogPath: "/middle/events",
+                  startedAt: "2026-05-23T00:00:02.000Z",
+                  updatedAt: "2026-05-23T00:00:02.000Z"
+                }),
+          diagnostics: [{ code: "stale", message: "stale" }]
+        });
+        await refresh;
+      });
     expect(h.result.current.autoRunState).toEqual(current);
     expect(h.result.current.autoRunDiagnostics).not.toContainEqual({
       code: "stale",

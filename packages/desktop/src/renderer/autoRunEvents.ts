@@ -88,7 +88,7 @@ export function missingAutoRunStateError(caught: unknown, runId: string): boolea
   return message.includes(`Auto Run '${runId}'`) && message.includes("auto_run_state_missing");
 }
 
-function autoRunRevision(state: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary) {
+function autoRunFacts(state: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary) {
   return JSON.stringify([
     state.startedAt,
     state.updatedAt,
@@ -96,9 +96,12 @@ function autoRunRevision(state: DesktopAutoRunState | DesktopAutoRunRetrospectiv
     state.stepCount,
     "blockedRef" in state ? state.blockedRef : state.currentRef,
     state.latestRecordId,
-    state.latestRecordPath,
-    state.retryBlockVersion
+    state.latestRecordPath
   ]);
+}
+
+function autoRunRevision(state: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary) {
+  return JSON.stringify([autoRunFacts(state), state.retryBlockVersion]);
 }
 
 export function sameRetrySnapshot(
@@ -183,7 +186,7 @@ export function compareRunProgress(current: DesktopAutoRunState, next: DesktopAu
   const recorded = (state: DesktopAutoRunState) =>
     Boolean(state.latestRecordId && state.latestRecordPath);
   if (recorded(current) !== recorded(next)) return recorded(next) ? "newer" : "older";
-  return sameAutoRunVersion(current, next) ? "equal" : "uncertain";
+  return autoRunFacts(current) === autoRunFacts(next) ? "equal" : "uncertain";
 }
 
 export function mergeRunEvidence(buffered: DesktopAutoRunState, snapshot: DesktopAutoRunState) {
@@ -224,7 +227,7 @@ export function acceptsRunEvent(
   return (
     acceptsAutoRunSnapshot(current, next) &&
     eventType !== "run_started" &&
-    !(terminal && sameAutoRunVersion(current, next))
+    !(terminal && compareRunProgress(current, next) !== "newer" && current.phase === next.phase)
   );
 }
 
@@ -233,7 +236,9 @@ export function retiredAutoRunOwners(
   previous: DesktopAutoRunState | null,
   next: DesktopAutoRunState | null
 ) {
-  if (!previous || !next || previous.startedAt !== next.startedAt) return [];
+  if (!next) return retired;
+  if (!previous || previous.startedAt !== next.startedAt)
+    return retired.filter((owner) => owner.startedAt >= next.startedAt);
   if (previous.runId === next.runId || matchingRunEvent(retired, previous)) return retired;
   return [...retired, previous];
 }

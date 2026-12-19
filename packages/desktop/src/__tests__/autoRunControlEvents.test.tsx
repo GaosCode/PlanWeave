@@ -737,3 +737,180 @@ it.each([
   expect(h.trace).toEqual([]);
   expect(h.coordinator.current).toEqual(h.a);
 });
+
+function permutations(order: string): string[] {
+  if (!order) return [""];
+  return [...order].flatMap((key) =>
+    permutations(order.replace(key, "")).map((rest) => key + rest)
+  );
+}
+
+function sequentialRuns() {
+  const h = handoff();
+  function later(state: DesktopAutoRunState, n: number) {
+    const at = `2026-05-23T00:00:0${n}.000Z`;
+    return { ...state, startedAt: at, updatedAt: at };
+  }
+  return {
+    ...h,
+    b: later(h.b, 1),
+    c: later(h.c, 2),
+    request: { isCurrent: () => true, matchesRun: () => true }
+  };
+}
+
+it.each(permutations("ABSC"))("keeps the authoritative successor in order %s", (order) => {
+  const h = sequentialRuns();
+  const again = h.verify(h.b, "run_started").resolve(h.c);
+  if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+  const ended = { ...h.a, phase: "stopped" as const };
+  for (const key of order) {
+    if (key === "A") h.event(ended, "run_stopped");
+    if (key === "B") h.event({ ...h.b, phase: "stopped" }, "run_stopped");
+    if (key === "S") h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+    if (key === "C")
+      h.publish({
+        kind: "confirmation",
+        check: again.verify,
+        request: h.request,
+        summary: h.summary(h.c)
+      });
+  }
+  expect(h.coordinator.current).toEqual(h.c);
+  expect(h.trace).toEqual(order.indexOf("A") < order.indexOf("C") ? [ended, h.c] : [h.c]);
+});
+
+it.each([
+  "failed",
+  "exhausted"
+] as const)("recovers ordinary B after %s conflicting evidence", (mode) => {
+  const h = sequentialRuns();
+  const wrong = { ...h.b, runSessionId: "wrong", statePath: "/wrong" };
+  const first = h.verify(wrong, "run_started");
+  if (mode === "failed") first.reject();
+  else {
+    const again = first.resolve(h.b);
+    if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+    h.publish({
+      kind: "confirmation",
+      check: again.verify,
+      request: h.request,
+      summary: h.summary(h.b)
+    });
+  }
+  h.event({ ...h.a, phase: "stopped" }, "run_stopped");
+  for (let i = 0; i < 3; i++)
+    h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+  expect(h.coordinator.current).toEqual(h.b);
+});
+
+it("retains a stopped successor while a late started event crosses the second query", () => {
+  const h = sequentialRuns();
+  const ended = { ...h.c, phase: "stopped" as const };
+  const again = h.verify(h.b, "run_started").resolve(ended);
+  if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+  expect(h.event(h.c, "run_started")).toBe("ignored");
+  h.publish({
+    kind: "confirmation",
+    check: again.verify,
+    request: h.request,
+    summary: h.summary(h.c)
+  });
+  expect(h.trace).toEqual([ended]);
+  expect(h.event(h.c, "run_started")).toBe("ignored");
+  expect(h.coordinator.current).toEqual(ended);
+});
+
+it.each([
+  "failed",
+  "exhausted"
+] as const)("releases a %s C candidate for real earlier B", (mode) => {
+  const h = sequentialRuns();
+  const first = h.verify(h.c, "run_started");
+  if (mode === "failed") first.reject();
+  else {
+    const again = first.resolve(null);
+    if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+    h.publish({
+      kind: "confirmation",
+      check: again.verify,
+      request: h.request,
+      summary: h.summary(null)
+    });
+  }
+  h.event({ ...h.a, phase: "stopped" }, "run_stopped");
+  for (let n = 0; n < 3; n++)
+    h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+  expect(h.coordinator.current).toEqual(h.b);
+  const paused = { ...h.b, phase: "paused" as const };
+  h.event(paused, "run_paused");
+  expect(h.coordinator.current).toEqual(paused);
+  expect(first.resolve(h.c)).toBe("ignored");
+});
+
+it.each([
+  "diagnostics",
+  "expired",
+  "start",
+  "lookup",
+  "lookup-diagnostics"
+] as const)("does not clear a run on empty %s evidence", (mode) => {
+  const h = sequentialRuns();
+  const request = { ...h.request, cancelled: false };
+  if (mode === "start") h.coordinator.beginStart(request, vi.fn());
+  const pending = mode.startsWith("lookup") ? h.verify(h.b, "run_started") : null;
+  const diagnostics = mode.endsWith("diagnostics")
+    ? [{ code: "broken", message: "partial read" }]
+    : [];
+  h.publish({
+    kind: "summary",
+    current: () => mode !== "expired",
+    summary: { state: null, diagnostics }
+  });
+  expect(h.coordinator.current).toEqual(h.a);
+  expect(h.coordinator.snapshot().diagnostics).toEqual(diagnostics);
+  if (pending) {
+    pending.resolve(h.b);
+    expect(h.coordinator.current).toEqual(h.b);
+    expect(h.coordinator.snapshot().diagnostics).toEqual([]);
+  }
+});
+
+it("releases query ownership after reset and admits a reentered run", () => {
+  const h = sequentialRuns();
+  const pending = h.verify(h.c, "run_started");
+  h.publish({ kind: "reset" });
+  h.publish({ kind: "summary", current: () => true, summary: h.summary(h.b) });
+  expect(pending.resolve(h.c)).toBe("ignored");
+  expect(pending.reject()).toBe("ignored");
+  expect(h.trace).toEqual([null, h.b]);
+});
+
+it.each(["pending", "same-tick"] as const)("rejects %s pre-reset events after reset", (mode) => {
+  const h = handoff();
+  if (mode === "pending") {
+    const query = h.verify(h.b, "run_started");
+    h.publish({ kind: "reset" });
+    expect(h.event(h.b, "run_started")).toBe("ignored");
+    expect(query.resolve(h.b)).toBe("ignored");
+    expect(h.trace).toEqual([null]);
+  } else {
+    h.publish({ kind: "reset" });
+    h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+    expect(h.event(h.a, "run_started")).toBe("ignored");
+    expect(h.trace).toEqual([null, h.b]);
+  }
+});
+
+it("retires both a pending start and its candidate when reset precedes confirmation", () => {
+  const h = sequentialRuns();
+  const retired = vi.fn();
+  h.coordinator.beginStart({ ...h.request, cancelled: false }, retired);
+  const query = h.verify(h.b, "run_started");
+  h.publish({ kind: "reset" });
+  expect(retired).toHaveBeenCalledOnce();
+  expect(h.coordinator.localStart.current).toBeNull();
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(query.resolve(h.b)).toBe("ignored");
+  expect(h.trace).toEqual([null]);
+});
