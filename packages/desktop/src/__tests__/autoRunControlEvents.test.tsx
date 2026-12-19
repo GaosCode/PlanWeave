@@ -759,11 +759,25 @@ function sequentialRuns() {
   };
 }
 
+it("accepts a strictly newer C from a summary read started before B verification", () => {
+  const h = sequentialRuns();
+  const current = h.coordinator.captureSummaryRead(() => true);
+  const pending = h.verify(h.b, "run_started");
+  expect(h.trace).toEqual([]);
+  expect(h.publish({ kind: "summary", summary: h.summary(h.c), current })).toBe("published");
+  expect(h.coordinator.current).toEqual(h.c);
+  expect(pending.resolve(h.b)).toBe("ignored");
+  expect(pending.reject()).toBe("ignored");
+  expect(h.trace).toEqual([h.c]);
+});
+
 it.each(permutations("ABSC"))("keeps the authoritative successor in order %s", (order) => {
   const h = sequentialRuns();
   const again = h.verify(h.b, "run_started").resolve(h.c);
   if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
   const ended = { ...h.a, phase: "stopped" as const };
+  let confirmed = false;
+  let stopped = false;
   for (const key of order) {
     if (key === "A") h.event(ended, "run_stopped");
     if (key === "B") h.event({ ...h.b, phase: "stopped" }, "run_stopped");
@@ -775,10 +789,62 @@ it.each(permutations("ABSC"))("keeps the authoritative successor in order %s", (
         request: h.request,
         summary: h.summary(h.c)
       });
+    if (key === "C") confirmed = true;
+    if (key === "A" && !confirmed) stopped = true;
+    expect(h.trace).toEqual([...(stopped ? [ended] : []), ...(confirmed ? [h.c] : [])]);
+    expect(h.coordinator.current).toEqual(confirmed ? h.c : stopped ? ended : h.a);
   }
   expect(h.coordinator.current).toEqual(h.c);
   expect(h.trace).toEqual(order.indexOf("A") < order.indexOf("C") ? [ended, h.c] : [h.c]);
 });
+
+for (const outcome of ["reject", "exhausted"] as const) {
+  it.each([
+    ...permutations("ABSC"),
+    "early-B-CSA"
+  ])(`retains stopped B when C is ${outcome} in order %s`, (order) => {
+    const h = sequentialRuns();
+    const first = h.verify(h.b, "run_started");
+    const ended = { ...h.b, phase: "stopped" as const };
+    let stopped = false;
+    function stopB() {
+      h.event(ended, "run_stopped");
+      stopped = true;
+    }
+    if (order.startsWith("early")) stopB();
+    const again = first.resolve(h.c);
+    if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+    const refresh = () =>
+      h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+    const request = { ...h.request, isLatestOperation: () => true };
+    for (const key of order.startsWith("early") ? "CSA" : order) {
+      const start = h.trace.length;
+      if (key === "A") h.event({ ...h.a, phase: "stopped" }, "run_stopped");
+      if (key === "B") stopB();
+      if (key === "S") refresh();
+      if (key === "C") {
+        if (outcome === "reject")
+          h.publish({ kind: "failure", check: again.verify, request, error: "unavailable" });
+        else
+          h.publish({
+            kind: "confirmation",
+            check: again.verify,
+            request,
+            summary: h.summary(h.b)
+          });
+      }
+      for (const state of [...h.trace.slice(start), h.coordinator.current]) {
+        expect(state?.runId).not.toBe(h.c.runId);
+        if (stopped && state?.runId === h.b.runId) expect(state).toEqual(ended);
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      refresh();
+      if (h.coordinator.current?.runId === h.b.runId) expect(h.coordinator.current).toEqual(ended);
+    }
+    expect(h.coordinator.current).toEqual(ended);
+  });
+}
 
 it.each([
   "failed",
@@ -913,4 +979,81 @@ it("retires both a pending start and its candidate when reset precedes confirmat
   expect(h.event(h.b, "run_started")).toBe("ignored");
   expect(query.resolve(h.b)).toBe("ignored");
   expect(h.trace).toEqual([null]);
+});
+
+for (const timing of ["before-C", "before-D", "during-D"] as const) {
+  it.each([
+    {},
+    { runSessionId: "foreign" },
+    { statePath: "/foreign/state" },
+    { eventLogPath: "/foreign/events" },
+    { scope: { kind: "task" as const, taskId: "T-003" } }
+  ])(`recovers B stopped ${timing} when D fails after C with competing identity %j`, (patch) => {
+    const h = sequentialRuns();
+    const first = h.verify(h.b, "run_started");
+    const ended = { ...h.b, phase: "stopped" as const };
+    const conflict = { ...h.b, ...patch, phase: "failed" as const };
+    const stopB = () => h.event(ended, "run_stopped");
+    if (Object.keys(patch).length) h.event(conflict, "run_failed");
+    if (timing === "before-C") stopB();
+    const again = first.resolve(h.c);
+    if (typeof again !== "object" || !("verify" in again)) throw new Error("missing C check");
+    if (timing === "before-D") stopB();
+    const at = "2026-05-23T00:00:03.000Z";
+    const d = autoRunState({
+      runId: "D",
+      runSessionId: "D",
+      statePath: "/D",
+      eventLogPath: "/D/log",
+      startedAt: at,
+      updatedAt: at
+    });
+    const last = h.verify(d, "run_started");
+    if (timing === "during-D") stopB();
+    if (Object.keys(patch).length) h.event(conflict, "run_failed");
+    expect(h.trace).toEqual([]);
+    expect(
+      h.publish({
+        kind: "confirmation",
+        check: again.verify,
+        request: h.request,
+        summary: h.summary(h.c)
+      })
+    ).toBe("ignored");
+    expect(last.reject()).toEqual({ error: "failed" });
+    const aStopped = { ...h.a, phase: "stopped" as const };
+    h.event(aStopped, "run_stopped");
+    for (let i = 0; i < 3; i++)
+      h.publish({ kind: "summary", summary: h.summary(h.b), current: () => true });
+    expect(h.coordinator.current).toEqual(ended);
+    for (const state of h.trace)
+      expect(state).toEqual(state?.runId === h.a.runId ? aStopped : ended);
+    expect(last.resolve(d)).toBe("ignored");
+    expect(first.resolve(h.b)).toBe("ignored");
+    expect(h.coordinator.current).toEqual(ended);
+  });
+}
+
+it.each([
+  { runSessionId: "foreign" },
+  { statePath: "/foreign/state" },
+  { eventLogPath: "/foreign/events" },
+  { scope: { kind: "task" as const, taskId: "T-003" } },
+  { startedAt: "2026-05-23T00:00:00.500Z" },
+  { startedAt: "2026-05-23T00:00:01.500Z", updatedAt: "2026-05-23T00:00:01.500Z" }
+])("confirms the real stopped B after an impostor starts first %j", (patch) => {
+  const h = sequentialRuns();
+  const wrong = { ...h.b, ...patch };
+  const pending = h.verify(wrong, "run_started");
+  const ended = { ...h.b, phase: "stopped" as const };
+  expect(h.event(ended, "run_stopped")).toBe("ignored");
+  expect(h.coordinator.current).toEqual(h.a);
+  expect(h.trace).toEqual([]);
+  expect(pending.resolve(h.b)).toBe("published");
+  expect(h.coordinator.current).toEqual(ended);
+  expect(h.trace).toEqual([ended]);
+  expect(pending.resolve(wrong)).toBe("ignored");
+  expect(pending.reject()).toBe("ignored");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.trace).toEqual([ended]);
 });

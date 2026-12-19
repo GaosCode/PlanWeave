@@ -48,6 +48,7 @@ export const selectedBlock: DesktopBlockDetail = {
   activeFeedbackId: null,
   exceptionReason: null,
   reviewGate: null,
+  remoteDispatchable: false,
   remoteExecution: null
 };
 

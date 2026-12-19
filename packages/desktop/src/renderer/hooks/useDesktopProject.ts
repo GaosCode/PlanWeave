@@ -31,6 +31,7 @@ import {
   useDesktopProjectSnapshot,
   type DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
+import type { AutoRunCoordinator } from "../run/autoRunCoordinator";
 import { useDesktopRuntimeSubscriptions } from "./useDesktopRuntimeSubscriptions";
 
 export { resolveProjectCanvasId } from "./projectActiveCanvas";
@@ -411,7 +412,18 @@ export function useDesktopProject({
     ]
   );
 
+  type CaptureSummary = AutoRunCoordinator["captureSummaryRead"];
+  const runtimeSummaryReader = useRef<CaptureSummary | null>(null);
   const runtimeAutoRunOwner = useRef<() => boolean>(() => false);
+  const bindRuntimeSummaryReader = useCallback((capture: CaptureSummary) => {
+    runtimeSummaryReader.current = capture;
+    return () => {
+      if (runtimeSummaryReader.current === capture) {
+        runtimeSummaryReader.current = null;
+        runtimeAutoRunOwner.current = () => false;
+      }
+    };
+  }, []);
   const isRuntimeAutoRunCurrent = useCallback(() => runtimeAutoRunOwner.current(), []);
 
   const refreshRuntimeState = useCallback(async () => {
@@ -421,20 +433,22 @@ export function useDesktopProject({
     const canvasRef = desktopCanvasReference(selectedProject, selectedCanvasId);
     const reportError = captureDesktopErrorPublisher(captureErrorClear, setError);
     const request = beginProjectRequest(canvasRef, "runtime");
-    if (!request.isCurrent() || !request.isAutoRunCurrent()) return;
+    const capture = runtimeSummaryReader.current;
+    const current = () =>
+      capture === runtimeSummaryReader.current && request.isCurrent() && request.isAutoRunCurrent();
+    if (!current()) return;
+    let accepts: ReturnType<CaptureSummary> = capture?.(current) ?? current;
     try {
       const snapshot = await bridge.getDesktopRuntimeRefresh(canvasRef);
-      if (!request.isCurrent() || !request.isAutoRunCurrent()) return;
-      runtimeAutoRunOwner.current = request.isAutoRunCurrent;
+      const { latestAutoRun } = snapshot;
+      if (!accepts(latestAutoRun)) return;
+      if (!accepts() && capture) accepts = capture(current);
+      runtimeAutoRunOwner.current = () => accepts(latestAutoRun);
       const errors = applyRuntimeRefreshSnapshot(snapshot);
-      await refreshDesktopGraphDiagnostics(
-        canvasRef,
-        () => request.isCurrent() && request.isGraphCurrent()
-      );
-      if (!request.isCurrent() || !request.isAutoRunCurrent()) return;
-      if (errors.length > 0) reportError(errors.join("\n"));
+      await refreshDesktopGraphDiagnostics(canvasRef, () => accepts() && request.isGraphCurrent());
+      if (accepts() && errors.length > 0) reportError(errors.join("\n"));
     } catch (caught) {
-      if (request.isCurrent() && request.isAutoRunCurrent()) throw caught;
+      if (accepts()) throw caught;
     }
   }, [
     applyRuntimeRefreshSnapshot,
@@ -484,6 +498,7 @@ export function useDesktopProject({
     beginProjectSelection,
     captureProjectSelection,
     beginProjectRequest,
+    bindRuntimeSummaryReader,
     isRuntimeAutoRunCurrent,
     expandedProjectId,
     executionPlan,

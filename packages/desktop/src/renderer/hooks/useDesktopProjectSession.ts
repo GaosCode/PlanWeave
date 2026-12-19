@@ -5,6 +5,7 @@ import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -69,7 +70,7 @@ export function useDesktopProjectSession({
     isCurrent: () => boolean;
     clear: () => void;
   } | null>(null);
-  const { beginProjectRequest, selectedCanvasId } = projectState;
+  const { isRenderedSelectionCurrent, selectedCanvasId } = projectState;
   const projectRoot = projectState.selectedProject?.rootPath;
   const instance =
     projectState.selectedProject &&
@@ -78,12 +79,15 @@ export function useDesktopProjectSession({
     () =>
       createAutoRunCoordinator(() =>
         Boolean(
-          instance &&
-            projectRoot &&
-            beginProjectRequest({ projectRoot, canvasId: selectedCanvasId }, "autoRun").isCurrent()
+          instance && projectRoot && selectedCanvasId !== null && isRenderedSelectionCurrent()
         )
       ),
-    [instance, projectRoot, selectedCanvasId, beginProjectRequest]
+    [instance, projectRoot, selectedCanvasId, isRenderedSelectionCurrent]
+  );
+  const { bindRuntimeSummaryReader } = projectState;
+  useLayoutEffect(
+    () => bindRuntimeSummaryReader(autoRunCoordinator.captureSummaryRead),
+    [bindRuntimeSummaryReader, autoRunCoordinator]
   );
   const summaryState = useSyncExternalStore(
     autoRunCoordinator.subscribe,

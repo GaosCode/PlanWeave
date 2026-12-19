@@ -21,11 +21,9 @@ import {
   otherProject
 } from "./helpers/desktopCanvasSelectionHarness";
 import { harness, save, textbox } from "./helpers/settingsPromptHarness";
-import type { useDesktopProject } from "../renderer/hooks/useDesktopProject";
+import { alpha, projectStateFixture } from "./helpers/desktopProjectSessionFixture";
 
 afterEach(cleanupRendererTestEnvironment);
-
-type DesktopProjectState = ReturnType<typeof useDesktopProject>;
 
 const owner = projectInstanceIdentity(project);
 describe("local project navigation while another project is reading", () => {
@@ -461,62 +459,6 @@ function latestAutoRunState(patch: Partial<DesktopAutoRunState> = {}): DesktopAu
   return { ...base, ...patch };
 }
 
-const currentProjectRequest: DesktopProjectState["beginProjectRequest"] = () => ({
-  isCurrent: () => true,
-  isSelectionCurrent: () => true,
-  isGraphCurrent: () => true,
-  isAutoRunCurrent: () => true
-});
-const isRuntimeAutoRunCurrent = () => true;
-
-function projectStateFixture(overrides: Partial<DesktopProjectState> = {}): DesktopProjectState {
-  return {
-    acceptEmptyProject: vi.fn(),
-    beginProjectNavigation: () => ({ isCurrent: () => true }),
-    captureProjectNavigation: () => ({ isCurrent: () => true }),
-    beginProjectRequest: currentProjectRequest,
-    beginProjectSelection: () => ({ isCurrent: () => true, finishLoading: () => undefined }),
-    captureProjectSelection: () => ({ isCurrent: () => true }),
-    isRuntimeAutoRunCurrent,
-    expandedProjectId: null,
-    executionPlan: null,
-    getPendingCanvasWrites: () => [],
-    graph: null,
-    graphDiagnostics: [],
-    handleOpenProject: vi.fn().mockResolvedValue(undefined),
-    layout: null,
-    loadProject: vi.fn().mockResolvedValue(undefined),
-    pendingImportRecoveries: [],
-    projectLoading: false,
-    projects: [project],
-    projectDiagnostics: [],
-    projectPromptMarkdown: null,
-    projectPromptPolicy: null,
-    projectRefreshing: false,
-    refreshProjects: vi.fn().mockResolvedValue(true),
-    refreshProjectSummary: vi.fn().mockResolvedValue(project),
-    refreshGraph: vi.fn().mockResolvedValue(undefined),
-    refreshGraphAndLayout: vi.fn().mockResolvedValue(undefined),
-    refreshProjectDerivedState: vi.fn().mockResolvedValue(undefined),
-    refreshRuntimeState: vi.fn().mockResolvedValue(undefined),
-    rollbackPendingImportRecovery: vi.fn().mockResolvedValue(undefined),
-    runtimeDiagnostics: [],
-    runtimeRefreshSnapshot: null,
-    removeProject: vi.fn().mockResolvedValue(undefined),
-    selectedCanvasId: "canvas-main",
-    selectedProject: project,
-    setLayout: vi.fn(),
-    setSelectedCanvasId: vi.fn(),
-    setSelectedProject: vi.fn(),
-    statistics: null,
-    todoGroups: null,
-    trackCanvasWrite: () => vi.fn(),
-    updateProjectPrompt: vi.fn().mockResolvedValue(true),
-    updateProjectPromptPolicy: vi.fn().mockResolvedValue(undefined),
-    ...overrides
-  };
-}
-
 describe("desktop project session hook", () => {
   it("clears and reloads the run when a project instance replaces the same path", async () => {
     const next = deferred<{ state: null; diagnostics: [] }>();
@@ -741,7 +683,7 @@ describe("desktop project session hook", () => {
 
     const setActiveView = vi.fn();
     const selectBlock = vi.fn().mockResolvedValue({
-      block: { taskId: "T-ALPHA" } as DesktopBlockDetail,
+      block: alpha,
       isCurrent: () => true
     });
     const clearSelectedBlockRecords = vi.fn();
@@ -804,26 +746,6 @@ describe("desktop project session hook", () => {
 });
 
 describe("desktop session selection consumers", () => {
-  const alpha: DesktopBlockDetail = {
-    ref: "T-ALPHA#B-001",
-    taskId: "T-ALPHA",
-    blockId: "B-001",
-    type: "implementation",
-    title: "Alpha Inspector",
-    status: "ready",
-    executor: null,
-    effectiveExecutor: "codex",
-    promptMarkdown: "# Alpha",
-    promptMissing: false,
-    promptSurfaceMarkdown: "# Alpha",
-    promptSources: [],
-    dependencies: [],
-    latestRunId: null,
-    latestReviewAttemptId: null,
-    activeFeedbackId: null,
-    exceptionReason: null,
-    reviewGate: null
-  };
   const beta = { ...alpha, ref: "T-BETA#B-001", taskId: "T-BETA", title: "Beta Inspector" };
 
   it("opens and displays the latest Inspector and dispatches its Block after an older open returns", async () => {

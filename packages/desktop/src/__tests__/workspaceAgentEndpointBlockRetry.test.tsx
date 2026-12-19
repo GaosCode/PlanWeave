@@ -12,6 +12,7 @@ import {
   replaceBlockedRecord,
   resolveOnDisk
 } from "./workspaceAgentEndpointBlockRetryFixture";
+import { verifyRetryRefresh, verifyEndpointAfterRefresh } from "./helpers/autoRunRetryRefresh";
 import { readFile } from "node:fs/promises";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
@@ -1047,3 +1048,13 @@ it.each([
   expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
 });
+
+it.each(["resolve", "reject", "supersede"] as const)(
+  "retires an in-flight eligibility read on a newer refresh (%s)",
+  verifyRetryRefresh
+);
+
+it.each(["local", "online"] as const)(
+  "dispatches only the newest eligibility after reordered reads (%s)",
+  verifyEndpointAfterRefresh
+);

@@ -16,10 +16,20 @@ import {
   defaultAutoRunControlArgs
 } from "./helpers/autoRunControlHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
-import { sessionHarness } from "./helpers/autoRunSessionHarness";
+import {
+  verifyEligibilitySessionRefresh,
+  verifyRuntimeDiagnostics,
+  sessionHarness,
+  verifyStoppedIntermediateSession
+} from "./helpers/autoRunSessionHarness";
 import type { AutoRunNextActionDescriptor } from "../renderer/run/autoRunNextActions";
 
 afterEach(cleanupRendererTestEnvironment);
+
+it.each(["diagnostics", "reject"] as const)(
+  "isolates stale runtime %s after an owner handoff",
+  verifyRuntimeDiagnostics
+);
 
 describe("Desktop Auto Run selection ownership", () => {
   it.each([
@@ -1071,3 +1081,27 @@ it.each(["remote", "history"] as const)("keeps a new run through late %s cleanup
   await act(async () => pending);
   expect(h.result.current.autoRunState).toEqual(next);
 });
+
+it(
+  "retains stopped B across a failed C check and stale session refresh (BCSA)",
+  verifyStoppedIntermediateSession
+);
+it.each(["older", "current"] as const)(
+  "checks an %s runtime refresh against a pending eligibility read",
+  verifyEligibilitySessionRefresh
+);
+
+it.each(["summary-pending", "summary-confirmed", "runtime-pending", "runtime-confirmed"] as const)(
+  "retains V3 across an older V2 refresh (%s)",
+  verifyEligibilitySessionRefresh
+);
+
+for (const source of ["summary", "runtime"] as const) {
+  it.each([
+    "V2",
+    "V3",
+    "reject",
+    "handoff"
+  ] as const)(`honors a newer empty ${source} after eligibility %s`, (receipt) =>
+    verifyEligibilitySessionRefresh({ source, receipt }));
+}
