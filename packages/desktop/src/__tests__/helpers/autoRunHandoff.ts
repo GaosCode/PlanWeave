@@ -1,5 +1,5 @@
 import type { DesktopAutoRunState } from "@planweave-ai/runtime";
-import { expect } from "vitest";
+import { expect, it } from "vitest";
 import { createAutoRunCoordinator } from "../../renderer/run/autoRunCoordinator";
 import { autoRunEvent, autoRunState, project } from "./autoRunControlHarness";
 
@@ -70,6 +70,428 @@ export function sequentialRuns() {
 }
 
 type Handoff = ReturnType<typeof sequentialRuns>;
+
+export function verifyRepeatedUnconfirmedOwner(
+  phase: "running" | "pausing" | "paused" | "manual",
+  outcome: "passive" | "reject" | "contradicted"
+) {
+  const h = handoff(phase);
+  const a = { ...h.a, stepCount: 5, updatedAt: "2026-05-23T00:00:05.000Z" };
+  const b = { ...h.b, phase: "stopped" as const };
+  const request = () => ({ isCurrent: () => true, matchesRun: () => true });
+  h.publish({ kind: "summary", summary: h.summary(a) });
+  expect(h.trace).toEqual([a]);
+  const capture = () => h.coordinator.captureSummaryRead(() => true);
+  let delayed: ReturnType<typeof capture> | undefined;
+  if (outcome !== "passive") {
+    const previous = h.verify(b, "run_stopped");
+    delayed = capture();
+    if (outcome === "reject") expect(previous.reject()).toEqual({ error: "failed" });
+    else expect(recheck({ ...h, request: request() }, previous.resolve(a), a)).toBe("ignored");
+    expect(previous.resolve(b)).toBe("ignored");
+    expect(h.trace).toEqual([a]);
+  }
+  for (let i = delayed ? 0 : 1; i <= 3; i++) {
+    const current = i === 0 ? delayed : capture();
+    expect(h.publish({ kind: "summary", current, summary: h.summary({ ...b }) })).toBe("ignored");
+    expect(h.coordinator.current).toEqual(a);
+    expect(h.trace).toEqual([a]);
+    const grant = h.coordinator.commandAuthority("stop", a, request);
+    expect(grant?.prepare(a)).toBe("dispatch");
+    grant?.release();
+    expect(h.coordinator.commandAuthority("stop", h.b, request)).toBeNull();
+  }
+  if (outcome !== "passive") {
+    const fresh = h.verify(b, "run_stopped");
+    expect(h.trace).toEqual([a]);
+    expect(fresh.resolve(b)).toBe("published");
+    expect(h.coordinator.current).toEqual(b);
+    expect(h.coordinator.commandAuthority("stop", a, request)).toBeNull();
+    expect(h.coordinator.commandAuthority("stop", h.b, request)).toBeNull();
+    expect(h.event(h.b, "run_started")).toBe("ignored");
+    expect(h.trace).toEqual([a, b]);
+    return;
+  }
+  const check = h.verify(h.c, "run_started");
+  expect(h.trace).toEqual([a]);
+  expect(check.resolve(h.c)).toBe("published");
+  expect(h.trace).toEqual([a, h.c]);
+  expect(h.coordinator.commandAuthority("stop", a, request)).toBeNull();
+  const grant = h.coordinator.commandAuthority("stop", h.c, request);
+  expect(grant?.prepare(h.c)).toBe("dispatch");
+  grant?.release();
+}
+
+export function verifyPromotedTerminal(
+  phase: "stopped" | "failed" | "completed" | "blocked",
+  transition: "promoted" | "reject" | "exhausted"
+) {
+  const h = sequentialRuns();
+  const check = h.verify(h.b, "run_started");
+  if (transition !== "promoted") {
+    const successor = h.verify(h.c, "run_started");
+    if (transition === "reject") expect(successor.reject()).toEqual({ error: "failed" });
+    else expect(recheck(h, successor.resolve(null), null)).toBe("ignored");
+  }
+  expect(h.trace).toEqual([]);
+  const current = h.coordinator.captureSummaryRead(() => true);
+  h.publish({ kind: "summary", current, summary: h.summary(h.b) });
+  expect(h.trace).toEqual([h.b]);
+  const grant = h.coordinator.commandAuthority("stop", h.b, () => h.request);
+  expect(grant?.prepare(h.b)).toBe("dispatch");
+  grant?.release();
+  const ended = { ...h.b, phase };
+  check.resolve(ended);
+  expect(h.trace).toEqual([h.b, ended]);
+  expect(h.coordinator.current).toEqual(ended);
+  expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+  expect(check.resolve(h.b)).toBe("ignored");
+  expect(check.reject()).toBe("ignored");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.publish({ kind: "summary", summary: h.summary(h.b) })).toBe("ignored");
+  expect(h.trace).toEqual([h.b, ended]);
+}
+
+function resetAfterCompaction(
+  count: number,
+  reset: "explicit" | "external",
+  outcome: "reject" | "exhausted"
+) {
+  const h = sequentialRuns();
+  const first = h.verify({ ...h.b, phase: "stopped" }, "run_stopped");
+  for (let second = 2; second <= count; second++) {
+    const next = laterExecution(h, second);
+    const check = h.verify({ ...next, phase: "failed" }, "run_failed");
+    if (second === count) {
+      if (outcome === "reject") expect(check.reject()).toEqual({ error: "failed" });
+      else expect(recheck(h, check.resolve(null), null)).toBe("ignored");
+    }
+    expect(h.trace).toEqual([]);
+  }
+  const refresh = (state: DesktopAutoRunState | null) =>
+    h.publish({
+      kind: "summary",
+      current: h.coordinator.captureSummaryRead(() => true),
+      summary: h.summary(state)
+    });
+  if (reset === "explicit") h.publish({ kind: "reset" });
+  else refresh(null);
+  expect(h.trace).toEqual([null]);
+  const newer = laterExecution(h, count + 1);
+  return { h, first, refresh, newer };
+}
+
+export function verifyCompactedEvent(
+  reset: "explicit" | "external",
+  when: "earlier" | "same-time",
+  outcome:
+    | "active"
+    | "stopped"
+    | "missing"
+    | "reset"
+    | "rejected"
+    | "stale-empty"
+    | "external-reset"
+) {
+  const { h, first, refresh, newer } = resetAfterCompaction(35, reset, "reject");
+  const state = laterExecution(h, when === "earlier" ? 0.5 : 1);
+  const history = h.coordinator.historyEpoch();
+  const oldRead = h.coordinator.captureSummaryRead(() => true);
+  const lookup = h.event(state, "run_started");
+  if (typeof lookup !== "object" || !("verify" in lookup)) throw new Error("missing active check");
+  expect(lookup.verify.purpose).toBe("active");
+  expect(lookup.verify.target).toEqual(state);
+  expect(h.event({ ...state }, "run_started")).toBe("ignored");
+  expect(first.resolve(h.b)).toBe("ignored");
+  expect(h.coordinator.commandAuthority("stop", state, () => h.request)).toBeNull();
+  expect(h.trace).toEqual([null]);
+  if (outcome === "stale-empty") {
+    expect(h.publish({ kind: "summary", current: oldRead, summary: h.summary(null) })).toBe(
+      "ignored"
+    );
+    expect(h.coordinator.historyEpoch()).toBe(history);
+    expect(h.trace).toEqual([null]);
+  }
+  const stopped = { ...state, phase: "stopped" as const };
+  if (outcome === "stopped" || outcome === "missing") {
+    expect(h.event(stopped, "run_stopped")).toBe("ignored");
+    expect(h.event(state, "run_started")).toBe("ignored");
+    expect(h.trace).toEqual([null]);
+  }
+  const fail = () =>
+    h.publish({
+      kind: "failure",
+      check: lookup.verify,
+      request: { ...h.request, isLatestOperation: () => true },
+      error: new Error(`Auto Run '${state.runId}' does not exist.`)
+    });
+  if (outcome === "missing") {
+    expect(fail()).toBe("ignored");
+    expect(refresh({ ...state })).toBe("ignored");
+    expect(h.event({ ...state }, "run_started")).toBe("ignored");
+    expect(h.trace).toEqual([null]);
+  } else if (outcome === "reset" || outcome === "rejected" || outcome === "external-reset") {
+    const result = outcome === "external-reset" ? refresh(null) : h.publish({ kind: "reset" });
+    expect(result).toBe("published");
+    expect(h.coordinator.historyEpoch()).toBe(history + 1);
+    expect(h.trace).toEqual([null, null]);
+    if (outcome === "rejected") expect(fail()).toBe("ignored");
+    else expect(recheck(h, lookup, state)).toBe("ignored");
+    expect(h.event(state, "run_started")).toBe("ignored");
+    expect(h.trace).toEqual([null, null]);
+  } else {
+    expect(recheck(h, lookup, state)).toBe("published");
+    expect(h.trace).toEqual([null, outcome === "stopped" ? stopped : state]);
+  }
+  const grant = h.coordinator.commandAuthority("stop", state, () => h.request);
+  if (outcome === "active" || outcome === "stale-empty") {
+    expect(grant?.prepare(state)).toBe("dispatch");
+    grant?.release();
+  } else expect(grant).toBeNull();
+  const trace = [...h.trace];
+  expect(refresh(newer)).toBe("published");
+  expect(recheck(h, lookup, state)).toBe("ignored");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.trace).toEqual([...trace, newer]);
+}
+
+export function registerConcurrentActiveChecks(reset: "explicit" | "external") {
+  for (const first of ["X", "B"] as const) {
+    it.each([
+      "missing",
+      "empty",
+      "error",
+      "mismatch"
+    ] as const)(`confirms X after ${reset} reset with ${first} answering first and B returning %s`, (outcome) =>
+      verifyConcurrentActiveChecks(reset, first, outcome));
+  }
+  it(`confirms X after ${reset} reset while B's later lookup hangs`, () =>
+    verifyConcurrentActiveChecks(reset, "X", "hanging"));
+}
+
+function verifyConcurrentActiveChecks(
+  reset: "explicit" | "external",
+  first: "X" | "B",
+  outcome: "missing" | "empty" | "error" | "mismatch" | "hanging"
+) {
+  const { h, refresh, newer } = resetAfterCompaction(35, reset, "reject");
+  const x = laterExecution(h, 1);
+  const checks: DesktopAutoRunState[] = [];
+  const unbind = h.coordinator.bindVerifier(h.request, (check) => checks.push(check.target));
+  const live = refresh(x);
+  const stale = refresh(h.b);
+  if (typeof stale !== "object" || !("verify" in stale)) throw new Error("missing B direct read");
+  expect(live).toMatchObject({ verify: { purpose: "active", target: x } });
+  expect(stale.verify.purpose).toBe("active");
+  expect(checks).toEqual([x, h.b]);
+  expect(refresh(x)).toBe("ignored");
+  expect(refresh(h.b)).toBe("ignored");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.coordinator.commandAuthority("stop", x, () => h.request)).toBeNull();
+  expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+  expect(h.trace).toEqual([null]);
+  const answerB = () => {
+    if (outcome === "hanging") return;
+    const result =
+      outcome === "empty" || outcome === "mismatch"
+        ? recheck(h, stale, outcome === "empty" ? null : { ...h.b, runSessionId: "other" })
+        : h.publish({
+            kind: "failure",
+            check: stale.verify,
+            request: { ...h.request, isLatestOperation: () => true },
+            error: new Error(
+              outcome === "missing" ? `Auto Run '${h.b.runId}' does not exist.` : "B unavailable"
+            )
+          });
+    expect(result).toBe("ignored");
+    expect(h.trace).toEqual(first === "B" ? [null] : [null, x]);
+  };
+  if (first === "B") answerB();
+  expect(recheck(h, live, x)).toBe("published");
+  expect(h.trace).toEqual([null, x]);
+  if (first === "X") answerB();
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(refresh(h.b)).toBe("ignored");
+  expect(h.coordinator.current).toEqual(x);
+  expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+  const grant = h.coordinator.commandAuthority("stop", x, () => h.request);
+  expect(grant?.prepare(x)).toBe("dispatch");
+  grant?.release();
+  expect(refresh(newer)).toBe("published");
+  expect(recheck(h, live, x)).toBe("ignored");
+  expect(h.trace).toEqual([null, x, newer]);
+  expect(checks).toEqual([x, h.b]);
+  unbind();
+}
+
+export function verifyResetAfterCompaction(
+  count: number,
+  reset: "explicit" | "external",
+  outcome: "reject" | "exhausted",
+  recovery?:
+    | "missing"
+    | "reentered"
+    | "displaced"
+    | "B-first-missing"
+    | "B-first-hanging"
+    | "summary-first-missing"
+    | "summary-first-hanging"
+    | "summary-first-stale"
+) {
+  const { h, first, refresh, newer } = resetAfterCompaction(count, reset, outcome);
+  if (recovery) {
+    const oldFirst = recovery === "B-first-missing" || recovery === "B-first-hanging";
+    const summaryFirst = recovery.startsWith("summary-first-");
+    const reentered = recovery === "reentered" || oldFirst || summaryFirst;
+    const state = reentered
+      ? {
+          ...h.b,
+          runId: "fresh",
+          runSessionId: "fresh",
+          statePath: "/fresh/state",
+          eventLogPath: "/fresh/log"
+        }
+      : h.b;
+    const failB = (pending: ReturnType<typeof refresh>) => {
+      if (typeof pending !== "object" || !("verify" in pending)) throw new Error("missing B check");
+      expect(
+        h.publish({
+          kind: "failure",
+          check: pending.verify,
+          request: { ...h.request, isLatestOperation: () => true },
+          error: new Error(`Auto Run '${h.b.runId}' does not exist.`)
+        })
+      ).toBe("ignored");
+      expect(refresh({ ...h.b })).toBe("ignored");
+      expect(h.event({ ...h.b }, "run_started")).toBe("ignored");
+      expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+      expect(h.trace).toEqual([null]);
+    };
+    const capture = () => h.coordinator.captureSummaryRead(() => true);
+    const earlyX = recovery === "summary-first-stale" ? capture() : null;
+    const old = summaryFirst ? refresh(h.b) : oldFirst ? h.event(h.b, "run_started") : null;
+    if (old) {
+      expect(old).toMatchObject({ verify: { purpose: "active", target: h.b } });
+      expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+      expect(h.trace).toEqual([null]);
+      if (earlyX) {
+        expect(h.publish({ kind: "summary", current: earlyX, summary: h.summary(state) })).toBe(
+          "ignored"
+        );
+        expect(refresh(h.b)).toBe("ignored");
+        expect(h.coordinator.commandAuthority("stop", state, () => h.request)).toBeNull();
+        failB(old);
+      }
+    }
+    const lateB = summaryFirst ? capture() : null;
+    const lookup = refresh(state);
+    if (typeof lookup !== "object" || !("verify" in lookup)) throw new Error("missing direct read");
+    expect(lookup.verify.purpose).toBe("active");
+    expect(lookup.verify.target).toEqual(state);
+    expect(h.coordinator.commandAuthority("stop", state, () => h.request)).toBeNull();
+    expect(h.trace).toEqual([null]);
+    expect(first.resolve(h.b)).toBe("ignored");
+    if (lateB)
+      expect(h.publish({ kind: "summary", current: lateB, summary: h.summary(h.b) })).toBe(
+        "ignored"
+      );
+    if (summaryFirst && !earlyX) expect(refresh(h.b)).toBe("ignored");
+    expect(h.event(h.b, "run_started")).toBe("ignored");
+    expect(refresh(state)).toBe("ignored");
+    expect(h.trace).toEqual([null]);
+    if (
+      recovery === "missing" ||
+      recovery === "B-first-missing" ||
+      recovery === "summary-first-missing"
+    )
+      failB(old ?? lookup);
+    if (reentered) {
+      expect(recheck(h, lookup, state)).toBe("published");
+      if (summaryFirst) expect(h.event(h.b, "run_started")).toBe("ignored");
+      expect(h.trace).toEqual([null, state]);
+      const grant = h.coordinator.commandAuthority("stop", state, () => h.request);
+      expect(grant?.prepare(state)).toBe("dispatch");
+      grant?.release();
+      expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+    }
+    expect(refresh(newer)).toBe("published");
+    expect(recheck(h, lookup, h.b)).toBe("ignored");
+    expect(h.coordinator.current).toEqual(newer);
+    expect(h.trace).toEqual(reentered ? [null, state, newer] : [null, newer]);
+    return;
+  }
+  expect(first.resolve(h.b)).toBe("ignored");
+  expect(h.event(h.b, "run_started")).not.toBe("published");
+  expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+  expect(refresh(h.b)).not.toBe("published");
+  expect(h.coordinator.current).toBeNull();
+  expect(h.trace).toEqual([null]);
+  refresh(newer);
+  expect(h.trace).toEqual([null, newer]);
+  const grant = h.coordinator.commandAuthority("stop", newer, () => h.request);
+  expect(grant?.prepare(newer)).toBe("dispatch");
+  grant?.release();
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(h.trace).toEqual([null, newer]);
+}
+
+export function verifyPromotedBoundary(
+  mode:
+    | "leave"
+    | "reset"
+    | "external"
+    | "retired"
+    | "rejected"
+    | "weaker"
+    | "during-C"
+    | "confirmed-first"
+    | Partial<DesktopAutoRunState>
+) {
+  const h = sequentialRuns();
+  const check = h.verify(h.b, "run_started");
+  const ended = { ...h.b, phase: "stopped" as const };
+  const refresh = (state: DesktopAutoRunState | null) =>
+    h.publish({
+      kind: "summary",
+      current: h.coordinator.captureSummaryRead(() => true),
+      summary: h.summary(state)
+    });
+  if (mode === "confirmed-first") {
+    const current = h.coordinator.captureSummaryRead(() => true);
+    expect(check.resolve(ended)).toBe("published");
+    expect(h.publish({ kind: "summary", current, summary: h.summary(h.b) })).toBe("ignored");
+    expect(h.trace).toEqual([ended]);
+    return;
+  }
+  const promoted = mode === "weaker" ? { ...h.b, stepCount: 3 } : h.b;
+  expect(refresh(promoted)).toBe("published");
+  expect(h.trace).toEqual([promoted]);
+  if (mode === "during-C") {
+    const newer = h.verify(h.c, "run_started");
+    check.resolve(ended);
+    expect(h.trace).toEqual([h.b, ended]);
+    expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+    expect(check.reject()).toBe("ignored");
+    expect(newer.resolve(h.c)).toBe("published");
+    expect(h.trace).toEqual([h.b, ended, h.c]);
+    expect(h.coordinator.current).toEqual(h.c);
+    return;
+  }
+  if (mode === "retired") expect(refresh(h.c)).toBe("published");
+  if (mode === "reset") h.publish({ kind: "reset" });
+  if (mode === "external") refresh(null);
+  if (mode === "leave") h.leave();
+  const previous = h.coordinator.current;
+  const trace = [...h.trace];
+  if (mode === "rejected") expect(check.reject()).toBe("ignored");
+  else {
+    const state = typeof mode === "object" ? { ...ended, ...mode } : ended;
+    expect(check.resolve(state)).toBe("ignored");
+  }
+  expect(check.resolve(ended)).toBe("ignored");
+  expect(h.coordinator.current).toEqual(previous);
+  expect(h.trace).toEqual(trace);
+}
 
 function recheck(
   h: Handoff,
@@ -249,23 +671,25 @@ export function verifyDisplacedRuns() {
   }
 }
 
+function laterExecution(h: Handoff, second: number) {
+  const id = `run-${second}`;
+  const time = new Date(Date.parse(h.a.startedAt) + 1000 * second).toISOString();
+  return autoRunState({
+    runId: id,
+    runSessionId: id,
+    statePath: `/${id}`,
+    eventLogPath: `/${id}/log`,
+    startedAt: time,
+    updatedAt: time
+  });
+}
+
 export function verifyLongHandoff(recovery: "terminal" | "successor") {
   const h = sequentialRuns();
   const ended = { ...h.b, phase: "stopped" as const };
   const initial = h.verify(h.b, "run_started");
   h.event(ended, "run_stopped");
-  function run(second: number) {
-    const id = `run-${second}`;
-    const time = new Date(Date.parse(h.a.startedAt) + 1000 * second).toISOString();
-    return autoRunState({
-      runId: id,
-      runSessionId: id,
-      statePath: `/${id}`,
-      eventLogPath: `/${id}/log`,
-      startedAt: time,
-      updatedAt: time
-    });
-  }
+  const run = (second: number) => laterExecution(h, second);
   for (let second = 2; second <= 35; second++) {
     const next = run(second);
     const check = h.verify(next, "run_started");

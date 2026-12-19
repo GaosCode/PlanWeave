@@ -123,7 +123,12 @@ export function useAutoRunHistory({
         );
       })
       .catch((caught) => {
-        if (current() && selection.isLatestOperation() && !localStart.current?.isCurrent()) {
+        const decision = published.publish({ kind: "historyError", current, error: caught });
+        if (
+          decision !== "ignored" &&
+          selection.isLatestOperation() &&
+          !localStart.current?.isCurrent()
+        ) {
           if (autoRunRunId && missingAutoRunStateError(caught, autoRunRunId)) {
             setAutoRunRetrospective(null);
             clearRun();

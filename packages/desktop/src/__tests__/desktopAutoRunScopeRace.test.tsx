@@ -20,6 +20,7 @@ import {
   verifyEligibilitySessionRefresh,
   registerProjectionConflicts,
   registerCompactedRunChecks,
+  registerOwnerChecks,
   verifyRuntimeDiagnostics,
   sessionHarness,
   verifyStoppedIntermediateSession
@@ -30,6 +31,7 @@ afterEach(cleanupRendererTestEnvironment);
 
 registerProjectionConflicts();
 registerCompactedRunChecks();
+registerOwnerChecks();
 
 it.each(["diagnostics", "reject"] as const)(
   "isolates stale runtime %s after an owner handoff",

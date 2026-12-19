@@ -41,6 +41,7 @@ import {
 import { createLocalAgentEndpointBlockExecutor } from "../collaboration/localAgentEndpointBlockExecutor";
 import type { AvailableAgentEndpoint } from "../collaboration/agentEndpointViewModel";
 import { createRemoteEndpointDispatchGate } from "../collaboration/remoteEndpointDispatchGate";
+import { afterRetryCheck, type AutoRunRetryGrant } from "../run/autoRunRetryGrant";
 import { runWorkspaceRemoteScopeFromAvailability } from "../collaboration/workspaceRemoteScopeScheduler";
 import {
   type LocalAutoRunObserver,
@@ -159,8 +160,6 @@ function waitForWorkspaceExecutionFollow(input: {
   });
 }
 
-type GraphTask = DesktopGraphViewModel["tasks"][number];
-
 type WorkspaceAgentEndpointRunInput = {
   activeProjectId: string | null;
   agentEndpoints: readonly AvailableAgentEndpoint[];
@@ -203,7 +202,7 @@ export type LocalAutoRunScopeStarter = (
 ) => Promise<DesktopAutoRunState | null | undefined>;
 
 type ScopeLifecycle = WorkspaceAgentEndpointScopeLifecycle & {
-  beforeRemoteRetry?: () => Promise<boolean>;
+  remoteRetry?: { grant: AutoRunRetryGrant; release: () => Promise<boolean> };
 };
 
 export type WorkspaceAgentEndpointScopeStarter = {
@@ -220,15 +219,6 @@ export type WorkspaceAgentEndpointScopeController = WorkspaceAgentEndpointScopeS
   stop: () => Promise<void>;
   cancellation: EndpointScopeCancellationState | null;
 };
-
-function scopeTaskIds(
-  plan:
-    | { kind: "coordinated_scope"; tasks: readonly GraphTask[] }
-    | { kind: "coordinated_block"; selection: { task: GraphTask } }
-): readonly string[] {
-  if (plan.kind === "coordinated_block") return [plan.selection.task.taskId];
-  return plan.tasks.map((task) => task.taskId);
-}
 
 export function useWorkspaceAgentEndpointRun(
   input: WorkspaceAgentEndpointRunInput
@@ -545,10 +535,15 @@ export function useWorkspaceAgentEndpointRun(
       };
       activeEndpointScopeRun.current = activeRun;
       retainedRuns.current.set(executionScopeIdentity, activeRun);
-      const completeLifecycle = () => {
-        if (controller.signal.aborted) throw new Error("workspace_remote_scope_cancelled");
-        lifecycle?.onCompleted();
+      let retry = plan.kind === "coordinated_block" ? lifecycle?.remoteRetry : undefined;
+      const settle = (effect: () => void) => {
+        const notify = () => {
+          if (!controller.signal.aborted && !retry?.grant.revoked) effect();
+        };
+        if (!retry?.grant.waiting) return notify();
+        return afterRetryCheck(retry.grant, async () => notify());
       };
+      const completeLifecycle = () => settle(() => lifecycle?.onCompleted());
       const remoteDispatchGate = createRemoteEndpointDispatchGate();
       const stopLocal =
         input.stopLocal ??
@@ -615,14 +610,21 @@ export function useWorkspaceAgentEndpointRun(
           return startInput;
         };
         const retryInput =
-          plan.kind === "coordinated_block" && lifecycle?.beforeRemoteRetry
-            ? workspaceStartInput(plan.selection)
-            : null;
-        if (retryInput && lifecycle?.beforeRemoteRetry) {
-          if (!(await lifecycle.beforeRemoteRetry())) return;
+          plan.kind === "coordinated_block" && retry ? workspaceStartInput(plan.selection) : null;
+        if (retry) {
+          if (!(await retry.release())) return;
           assertCurrentRequest();
-        }
-        if (lifecycle?.onStarted() === false) return;
+        } else if (lifecycle?.onStarted() === false) return;
+        const dispatch = (execute: () => Promise<void>) =>
+          afterRetryCheck(retry?.grant, () => {
+            assertCurrentRequest();
+            if (retry && !lifecycle?.onStarted()) {
+              controller.abort();
+              return Promise.resolve();
+            }
+            retry = undefined;
+            return execute();
+          });
         const executeWorkspaceSelection = async (
           selection: AgentEndpointBlockSelection,
           signal: AbortSignal
@@ -742,7 +744,7 @@ export function useWorkspaceAgentEndpointRun(
           if (!selection) throw new Error(`agent_endpoint_selection_missing:${ref}`);
           if (selection.endpoint.source === "remote") {
             if (!signal) throw new Error("workspace_execution_abort_signal_required");
-            await executeWorkspaceSelection(selection, signal);
+            await dispatch(() => executeWorkspaceSelection(selection, signal));
             return;
           }
           await executeLocalBlock(selection, signal);
@@ -767,7 +769,8 @@ export function useWorkspaceAgentEndpointRun(
               signal: controller.signal
             });
           }
-          completeLifecycle();
+          const completion = completeLifecycle();
+          if (completion) await completion;
           return;
         }
 
@@ -785,12 +788,16 @@ export function useWorkspaceAgentEndpointRun(
           if (!signal) throw new Error("workspace_execution_abort_signal_required");
           await remoteDispatchGate.run({
             endpointId: selection.endpoint.remoteEndpointId ?? selection.endpoint.id,
-            execute: () => executeWorkspaceSelection(selection, signal),
+            execute: () => dispatch(() => executeWorkspaceSelection(selection, signal)),
             signal
           });
         };
 
-        const taskIds = new Set(scopeTaskIds(plan));
+        const taskIds = new Set(
+          plan.kind === "coordinated_block"
+            ? [plan.selection.task.taskId]
+            : plan.tasks.map((task) => task.taskId)
+        );
         const scopedBlockRefs =
           scope.kind === "block"
             ? [scope.blockRef]
@@ -831,25 +838,27 @@ export function useWorkspaceAgentEndpointRun(
           localBlock: { execute: executeClaimUnit },
           remoteBlock: { execute: executeClaimUnit },
           feedback: {
-            execute: async (claim, signal) => {
-              assertCurrentRequest();
-              if (scope.kind === "block" && claim.sourceReviewBlockRef !== scope.blockRef) {
-                throw new Error(`agent_endpoint_selection_missing:${claim.sourceReviewBlockRef}`);
-              }
-              const localApi = input.localAutoRunApi === undefined ? bridge : input.localAutoRunApi;
-              if (!localApi) throw new Error("desktop_bridge_unavailable");
-              // One claim unit only; real stepLimit ends paused and must be stopped.
-              await runClaimBusLocalAutoRunUnit({
-                scope: scope.kind === "block" ? scope : { kind: "task", taskId: claim.taskId },
-                startLocal,
-                stopLocal,
-                api: localApi,
-                workspaceRoot: selectedProject.workspaceRoot,
-                unitLabel: `feedback:${claim.feedbackId}`,
-                signal,
-                waitForUnit: input.waitForLocalUnit
-              });
-            }
+            execute: (claim, signal) =>
+              dispatch(async () => {
+                assertCurrentRequest();
+                if (scope.kind === "block" && claim.sourceReviewBlockRef !== scope.blockRef) {
+                  throw new Error(`agent_endpoint_selection_missing:${claim.sourceReviewBlockRef}`);
+                }
+                const localApi =
+                  input.localAutoRunApi === undefined ? bridge : input.localAutoRunApi;
+                if (!localApi) throw new Error("desktop_bridge_unavailable");
+                // One claim unit only; real stepLimit ends paused and must be stopped.
+                await runClaimBusLocalAutoRunUnit({
+                  scope: scope.kind === "block" ? scope : { kind: "task", taskId: claim.taskId },
+                  startLocal,
+                  stopLocal,
+                  api: localApi,
+                  workspaceRoot: selectedProject.workspaceRoot,
+                  unitLabel: `feedback:${claim.feedbackId}`,
+                  signal,
+                  waitForUnit: input.waitForLocalUnit
+                });
+              })
           },
           completion: {
             isSatisfied: async (options) => {
@@ -905,18 +914,18 @@ export function useWorkspaceAgentEndpointRun(
           },
           signal: controller.signal
         });
-        completeLifecycle();
+        const completion = completeLifecycle();
+        if (completion) await completion;
       } catch (caught) {
-        const cancelled = controller.signal.aborted;
-        const message = caught instanceof Error ? caught.message : String(caught);
-        if (cancelled) {
-          return;
-        }
-        activeRun.failed = true;
-        if (activeExecutionScopeIdentity.current === activeRun.scopeIdentity) {
-          input.setError(message);
-          lifecycle?.onFailed(message);
-        }
+        const failure = settle(() => {
+          activeRun.failed = true;
+          if (activeExecutionScopeIdentity.current === activeRun.scopeIdentity) {
+            const message = caught instanceof Error ? caught.message : String(caught);
+            input.setError(message);
+            lifecycle?.onFailed(message);
+          }
+        });
+        if (failure) await failure;
       } finally {
         activeRun.settled = true;
         if (controller.signal.aborted || activeRun.failed) void abortRun(activeRun);

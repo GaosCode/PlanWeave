@@ -12,6 +12,12 @@ import {
   verifyDisplacedReply,
   verifyHiddenTerminal,
   verifyLongHandoff,
+  verifyRepeatedUnconfirmedOwner,
+  verifyPromotedTerminal,
+  verifyPromotedBoundary,
+  verifyCompactedEvent,
+  registerConcurrentActiveChecks,
+  verifyResetAfterCompaction,
   verifyDisplacedRuns
 } from "./helpers/autoRunHandoff";
 import type { DesktopAutoRunEvent, DesktopAutoRunState } from "@planweave-ai/runtime";
@@ -32,6 +38,59 @@ import {
 afterEach(() => {
   cleanupAutoRunControlTestEnvironment();
 });
+
+for (const check of ["passive", "reject", "contradicted"] as const) {
+  it.each([
+    "running",
+    "pausing",
+    "paused",
+    "manual"
+  ] as const)(`keeps %s A in control across repeated same-time stale B snapshots (${check})`, (phase) =>
+    verifyRepeatedUnconfirmedOwner(phase, check));
+}
+
+for (const transition of ["promoted", "reject", "exhausted"] as const) {
+  it.each([
+    "stopped",
+    "failed",
+    "blocked",
+    "completed"
+  ] as const)(`retains a late %s for the confirmed B after its check was ${transition}`, (phase) =>
+    verifyPromotedTerminal(phase, transition));
+}
+
+for (const reset of ["explicit", "external"] as const) {
+  registerConcurrentActiveChecks(reset);
+  for (const when of ["earlier", "same-time"] as const) {
+    it.each([
+      "active",
+      "stopped",
+      "missing",
+      "stale-empty",
+      "external-reset",
+      "reset",
+      "rejected"
+    ] as const)(`verifies a ${when} event alone after ${reset} reset (%s)`, (outcome) =>
+      verifyCompactedEvent(reset, when, outcome));
+  }
+  it.each([
+    "missing",
+    "reentered",
+    "B-first-missing",
+    "B-first-hanging",
+    "summary-first-missing",
+    "summary-first-hanging",
+    "summary-first-stale",
+    "displaced"
+  ] as const)(`requires direct evidence for a compacted, %s owner after ${reset} reset`, (recovery) =>
+    verifyResetAfterCompaction(35, reset, "reject", recovery));
+  for (const outcome of ["reject", "exhausted"] as const) {
+    it.each([
+      31, 32, 33, 35
+    ])(`isolates %i unconfirmed terminals across ${outcome} and ${reset} reset`, (count) =>
+      verifyResetAfterCompaction(count, reset, outcome));
+  }
+}
 
 describe("auto run control hook events", () => {
   it("ignores another Home and queued retired subscriptions for the same source root and canvas", async () => {
@@ -1018,6 +1077,18 @@ const identityChanges = [
   { startedAt: "2026-05-23T00:00:00.500Z" },
   { startedAt: "2026-05-23T00:00:01.500Z", updatedAt: "2026-05-23T00:00:01.500Z" }
 ];
+
+it.each([
+  "leave",
+  "reset",
+  "external",
+  "retired",
+  "rejected",
+  "weaker",
+  "during-C",
+  "confirmed-first",
+  ...identityChanges
+] as const)("isolates an old B check after promotion: %j", verifyPromotedBoundary);
 
 it("retires a captured summary with its expired scope even if the project is current", () => {
   const h = sequentialRuns();

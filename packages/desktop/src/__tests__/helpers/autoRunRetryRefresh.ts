@@ -29,12 +29,24 @@ import { useAutoRunControl } from "../../renderer/hooks/useAutoRunControl";
 import { createAutoRunCoordinator } from "../../renderer/run/autoRunCoordinator";
 import { autoRunEvent, autoRunState, defaultAutoRunControlArgs } from "./autoRunControlHarness";
 import { deferred } from "./desktopProjectFixtures";
+import { openHistoricalRetry, registerHistoryGateChecks } from "./autoRunHistoryGate";
 
 export function registerNoWorkHistoryRefresh() {
-  it.each(["reset", "same-history", "initial-empty"] as const)(
-    "checks an authorized historical remote release after an empty summary (%s)",
-    verifyHistoricalRelease
-  );
+  registerHistoryGateChecks();
+  it("freezes a released remote retry while the external reset history read is pending", () =>
+    verifyHistoricalRelease("reset", "during"));
+  it.each([
+    "reset",
+    "same-history",
+    "initial-empty"
+  ] as const)("checks an authorized historical remote release after an empty summary (%s)", (mode) =>
+    verifyHistoricalRelease(mode));
+  it.each([
+    "released",
+    "replaced",
+    "equivalent"
+  ] as const)("holds an admitted retry while reloading %s history behind no-work completion", (mode) =>
+    verifyNoWorkHistoryRefresh(mode, true, true));
   for (const admitted of [true, false]) {
     it.each([
       "released",
@@ -45,18 +57,12 @@ export function registerNoWorkHistoryRefresh() {
   }
 }
 
-async function verifyHistoricalRelease(mode: "reset" | "same-history" | "initial-empty") {
-  const viewer = createAutoRunCoordinator();
-  const history = bridge.getLatestAutoRunRetrospective.mockReset().mockResolvedValue(null);
-  const h = await renderRetry("online", "sibling", false, "canvas", viewer);
-  const root = h.ref.projectRoot;
-  const before = await getLatestAutoRunRetrospective(root, canvasId);
-  if (!before?.retryBlock?.eligible || !before.retryBlockVersion)
-    throw new Error("missing historical retry");
-  history.mockResolvedValueOnce(before);
-  await act(async () => h.rerender({ activeCanvas: canvasId }));
-  expect(h.current().autoRunState).toBeNull();
-  expect(h.current().autoRunRetrospective).toEqual(before);
+async function verifyHistoricalRelease(
+  mode: "reset" | "same-history" | "initial-empty",
+  receipt: "after" | "during" = "after"
+) {
+  const { viewer, history, h, root, before } = await openHistoricalRetry("online");
+  const release = deferred<void>();
   const refresh = async (after: typeof before | null) => {
     const current = viewer.captureSummaryRead(() => true);
     const summary: DesktopLatestAutoRunSummary = { state: null, diagnostics: [] };
@@ -67,10 +73,29 @@ async function verifyHistoricalRelease(mode: "reset" | "same-history" | "initial
       summary.state = snapshot.latestAutoRun;
       summary.diagnostics = snapshot.diagnostics;
     }
-    history.mockClear().mockResolvedValueOnce(after);
+    const reread = receipt === "during" ? deferred<typeof before | null>() : null;
+    if (reread) history.mockClear().mockReturnValueOnce(reread.promise);
+    else history.mockClear().mockResolvedValueOnce(after);
     await act(async () => {
       viewer.publish({ kind: "summary", current, summary });
     });
+    if (reread) {
+      try {
+        expect(history).toHaveBeenCalledExactlyOnceWith(h.ref);
+        expect(h.current().autoRunState).toBeNull();
+        expect(h.current().autoRunRetrospective).toBeNull();
+        expect(h.current().autoRunNextAction).toBeNull();
+        await act(async () => {
+          release.resolve();
+          expect((await getDesktopRuntimeRefresh(h.ref)).latestAutoRun).toBeNull();
+        });
+        expect(bridge.getBlockDetail).not.toHaveBeenCalled();
+        expect(h.previewClaimNext).not.toHaveBeenCalled();
+        expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => reread.resolve(after));
+      }
+    }
     expect(history).toHaveBeenCalledExactlyOnceWith(h.ref);
     expect(h.current().autoRunState).toBeNull();
     expect(h.current().autoRunRetrospective).toEqual(after);
@@ -79,7 +104,6 @@ async function verifyHistoricalRelease(mode: "reset" | "same-history" | "initial
   const old = h.current().autoRunNextAction;
   if (!old?.enabled || old.command !== "retry_ref") throw new Error("missing eligible action");
   const entered = deferred<void>();
-  const release = deferred<void>();
   const unblock = bridge.unblockBlock.getMockImplementation();
   if (!unblock) throw new Error("missing Runtime release");
   bridge.unblockBlock.mockImplementationOnce(async (...args) => {
@@ -125,6 +149,7 @@ async function verifyHistoricalRelease(mode: "reset" | "same-history" | "initial
     history.mockReset().mockResolvedValue(null);
   }
   if (mode === "reset") {
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
     await act(async () => h.current().handleAutoRunNextAction(old));
     expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
     expect(h.setError).not.toHaveBeenCalled();
@@ -155,7 +180,8 @@ async function verifyHistoricalRelease(mode: "reset" | "same-history" | "initial
 
 async function verifyNoWorkHistoryRefresh(
   mode: "released" | "replaced" | "equivalent",
-  admitted: boolean
+  admitted: boolean,
+  pendingRead = false
 ) {
   const h = await renderRetry("local", "sibling");
   const root = h.ref.projectRoot;
@@ -240,7 +266,10 @@ async function verifyNoWorkHistoryRefresh(
     const current = viewer.captureSummaryRead(() => true);
     const refreshed = await getDesktopRuntimeRefresh(h.ref);
     expect(refreshed.latestAutoRun).toEqual(first.latestAutoRun);
-    bridge.getLatestAutoRunRetrospective.mockResolvedValue(after);
+    const reload = deferred<typeof after>();
+    if (pendingRead)
+      bridge.getLatestAutoRunRetrospective.mockClear().mockReturnValueOnce(reload.promise);
+    else bridge.getLatestAutoRunRetrospective.mockResolvedValue(after);
     await act(async () => {
       viewer.publish({
         kind: "summary",
@@ -248,6 +277,32 @@ async function verifyNoWorkHistoryRefresh(
         summary: { state: refreshed.latestAutoRun, diagnostics: refreshed.diagnostics }
       });
     });
+    if (pendingRead) {
+      try {
+        expect(bridge.getLatestAutoRunRetrospective).toHaveBeenCalledExactlyOnceWith(h.ref);
+        expect(control.result.current.autoRunNextAction?.enabled).toBe(false);
+        await act(async () => {
+          release.resolve();
+          expect(await h.disk()).toBe(disk);
+        });
+        expect(bridge.startAutoRun).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => reload.resolve(after));
+      }
+      if (mode === "equivalent") {
+        await act(async () => {
+          await inFlight;
+        });
+        expect(bridge.startAutoRun).toHaveBeenCalledOnce();
+        expect(bridge.startAutoRun.mock.calls[0]?.[1]).toEqual(sibling);
+        expect(bridge.preflightAutoRunRetry).toHaveBeenCalledOnce();
+        expect(bridge.captureAutoRunRetry).toHaveBeenCalledOnce();
+        expect(await h.read()).toMatchObject({ status: "ready" });
+        expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+        expect(h.setError).not.toHaveBeenCalled();
+        return;
+      }
+    }
     const displayed = control.result.current.autoRunRetrospective;
     expect(displayed?.failedReason).toBe(before.failedReason);
     expect(displayed?.retryBlockVersion).toBe(after?.retryBlockVersion);

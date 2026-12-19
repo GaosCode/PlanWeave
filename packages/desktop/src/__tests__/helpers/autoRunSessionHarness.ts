@@ -5,11 +5,13 @@ import type {
   DesktopAutoRunState
 } from "@planweave-ai/runtime";
 import { useSyncExternalStore } from "react";
+import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
 import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
 import { autoRunEvent, defaultAutoRunControlArgs, autoRunState } from "./autoRunControlHarness";
 import { createTranslator } from "../../renderer/i18n";
+import { sequentialRuns } from "./autoRunHandoff";
 
 export async function sessionHarness() {
   const bridge = createDesktopBridgeMock({
@@ -391,6 +393,128 @@ async function eligibilitySession(withRetry: boolean) {
 }
 
 type ProjectionSource = "summary" | "runtime";
+
+export function registerOwnerChecks() {
+  for (const source of ["summary", "runtime"] as const) {
+    it.each([
+      "running",
+      "pausing",
+      "paused",
+      "manual"
+    ] as const)(`stops %s A once despite alternating stale same-time reads starting with ${source}`, (phase) =>
+      verifyRepeatedSessionRead(phase, source));
+    it.each([
+      "normal",
+      "rejected",
+      "exhausted"
+    ] as const)(`merges the late stopped B after ${source} promoted B and a %s check`, (mode) =>
+      verifyPromotedSession(source, mode));
+  }
+}
+
+async function refreshOwner(
+  h: Awaited<ReturnType<typeof sessionHarness>>,
+  source: ProjectionSource,
+  state: DesktopAutoRunState
+) {
+  await act(async () => {
+    if (source === "summary") {
+      vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockResolvedValueOnce({
+        state,
+        diagnostics: []
+      });
+      await h.result.current.refreshLatestAutoRunSummary();
+    } else {
+      vi.mocked(h.bridge.getDesktopRuntimeRefresh).mockResolvedValueOnce({
+        latestAutoRun: state,
+        diagnostics: [],
+        errors: []
+      });
+      await h.result.current.refreshRuntimeState();
+    }
+  });
+}
+
+async function verifyRepeatedSessionRead(
+  phase: "running" | "pausing" | "paused" | "manual",
+  source: ProjectionSource
+) {
+  const h = await sessionHarness();
+  const owner = h.result.current.autoRunState;
+  if (!owner) throw new Error("missing current run");
+  const a = { ...owner, phase, stepCount: 5, updatedAt: "2026-05-23T00:00:05.000Z" };
+  const b = { ...sequentialRuns().b, startedAt: a.startedAt, phase: "stopped" as const };
+  act(() => h.result.current.setAutoRunState(a));
+  const { control, trace, read } = await subscribeToSession(h);
+  h.setError.mockClear();
+  const runtime = vi.mocked(h.bridge.getDesktopRuntimeRefresh).mockClear();
+  for (const input of [source, source === "summary" ? "runtime" : "summary", source] as const) {
+    await refreshOwner(h, input, structuredClone(b));
+    expect(h.result.current.autoRunState).toEqual(a);
+    expect(control.result.current.autoRunState).toEqual(a);
+    expect(trace).toEqual([]);
+  }
+  expect(read).toHaveBeenCalledTimes(source === "summary" ? 2 : 1);
+  expect(runtime).toHaveBeenCalledTimes(source === "runtime" ? 2 : 1);
+  const ended = { ...a, phase: "stopped" as const };
+  const byId = vi.mocked(h.bridge.getAutoRunState).mockResolvedValueOnce(a);
+  const stop = vi.mocked(h.bridge.stopAutoRun).mockResolvedValueOnce(ended);
+  const click = control.result.current.stopAutoRunClick;
+  await act(async () => {
+    await Promise.all([click(), click()]);
+  });
+  expect(byId).toHaveBeenCalledExactlyOnceWith(a.runId);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(
+    a.runId,
+    a.statePath,
+    projectInstanceIdentity(project)
+  );
+  expect(trace).toEqual([ended]);
+  expect(h.setError).not.toHaveBeenCalled();
+}
+
+async function verifyPromotedSession(
+  source: ProjectionSource,
+  mode: "normal" | "rejected" | "exhausted"
+) {
+  const h = await sessionHarness();
+  const { control, listener, trace, read } = await subscribeToSession(h);
+  h.setError.mockClear();
+  const { b, c } = sequentialRuns();
+  const pending = deferred<DesktopLatestAutoRunSummary>();
+  read.mockReturnValueOnce(pending.promise);
+  const emit = (state: DesktopAutoRunState) =>
+    act(() => listener(autoRunEvent(state, { eventType: "run_started" })));
+  emit(b);
+  if (mode !== "normal") {
+    if (mode === "rejected") read.mockRejectedValueOnce(new Error("C unavailable"));
+    else {
+      const empty = { state: null, diagnostics: [] };
+      read.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty);
+    }
+    emit(c);
+    await act(async () => undefined);
+  }
+  expect(read).toHaveBeenCalledTimes(mode === "normal" ? 1 : mode === "rejected" ? 2 : 3);
+  expect(h.setError.mock.calls).toEqual(mode === "rejected" ? [["C unavailable"]] : []);
+  h.setError.mockClear();
+  expect(trace).toEqual([]);
+  await refreshOwner(h, source, b);
+  expect(trace).toEqual([b]);
+  const stopB = control.result.current.stopAutoRunClick;
+  const ended = { ...b, phase: "stopped" as const };
+  read.mockClear();
+  await act(async () => pending.resolve({ state: ended, diagnostics: [] }));
+  expect(h.result.current.autoRunState).toEqual(ended);
+  expect(control.result.current.autoRunState).toEqual(ended);
+  expect(trace).toEqual([b, ended]);
+  await act(stopB);
+  expect(h.bridge.getAutoRunState).not.toHaveBeenCalled();
+  expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(h.setError).not.toHaveBeenCalled();
+}
+
 type RecheckResult = "denied" | "fresh" | "reject" | "diagnostic" | "empty";
 
 export function registerProjectionConflicts() {

@@ -24,6 +24,7 @@ import {
   type AutoRunStartObservation
 } from "./useAutoRunPublication";
 import { useAutoRunHistory } from "./useAutoRunHistory";
+import { afterRetryCheck, type AutoRunRetryGrant } from "../run/autoRunRetryGrant";
 import { useAutoRunSelectionGuard } from "./useAutoRunSelectionGuard";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
 import {
@@ -220,12 +221,15 @@ export function useAutoRunControl({
     local: boolean;
     preflightingRetry?: string;
     retryId?: string;
+    retryGrant?: AutoRunRetryGrant;
     retryCurrent?: () => boolean;
+    cancelledView?: () => boolean;
     endpoint?: boolean;
   };
   const pendingScope = useRef<PendingScope | null>(null);
   const cancelRetry = useCallback(
     (pending: PendingScope | null) => {
+      pending?.retryGrant?.release();
       if (!pending?.retryId || !bridge) return;
       const id = pending.retryId;
       pending.retryId = undefined;
@@ -514,18 +518,25 @@ export function useAutoRunControl({
                 retry
               );
           }
-          if (!current()) return null;
         }
-        if (!request.isCurrent() || pending?.cancelled) return null;
-        beginStart(observation);
-        const started = await bridge.startAutoRun(
-          desktopCanvasReference(selectedProject, selectedCanvasId),
-          scope,
-          options?.stepLimit ?? 20,
-          { tmuxEnabled: tmuxMonitoringEnabled },
-          ...(retry ? [retry] : [])
-        );
-        return await finishLocalStart(observation, started, scope);
+        const api = bridge;
+        return await afterRetryCheck(pending?.retryGrant, async () => {
+          if (
+            !request.isCurrent() ||
+            pending?.cancelled ||
+            (retry && (!pending?.retryCurrent?.() || !canRetryBlockedRef(scope, retry.blockRef)))
+          )
+            return null;
+          beginStart(observation);
+          const started = await api.startAutoRun(
+            desktopCanvasReference(selectedProject, selectedCanvasId),
+            scope,
+            options?.stepLimit ?? 20,
+            { tmuxEnabled: tmuxMonitoringEnabled },
+            ...(retry ? [retry] : [])
+          );
+          return finishLocalStart(observation, started, scope);
+        });
       } catch (caught) {
         if (
           retry &&
@@ -534,12 +545,17 @@ export function useAutoRunControl({
           caught.message.includes("auto_run_retry_aborted")
         )
           return null;
-        if (
-          ownsStartView(observation) &&
-          (!retry || pending?.retryCurrent?.() || pending?.cancelled)
-        )
-          setError(caught instanceof Error ? caught.message : String(caught));
-        return null;
+        return await afterRetryCheck(pending?.retryGrant, async () => {
+          if (
+            ownsStartView(observation) &&
+            (!retry ||
+              pending?.retryCurrent?.() ||
+              (pending?.cancelled &&
+                (localStart.current === observation || pending.cancelledView?.())))
+          )
+            setError(caught instanceof Error ? caught.message : String(caught));
+          return null;
+        });
       } finally {
         if (localStart.current === observation) localStart.current = null;
       }
@@ -608,7 +624,8 @@ export function useAutoRunControl({
           cancelled: false,
           endpoint: Boolean(startAutoRunScope)
         };
-        const authority = ref ? published.retryAuthority(autoRunState, retryHistory) : null;
+        const authority = ref ? published.retryAuthority(autoRunState, retryHistory) : undefined;
+        request.retryGrant = authority;
         const retryCurrent = () => authority?.current(currentSource.current.retryHistory) === true;
         request.retryCurrent = retryCurrent;
         const ownsSource = ref ? retryCurrent : published.captureVersion(selectedRun);
@@ -617,75 +634,78 @@ export function useAutoRunControl({
         if (startAutoRunScope) setEndpointScopeRunPhase("preparing");
         let lifecycleReported = false;
         let authorization: AutoRunRetry | undefined;
-        const startLocal: LocalAutoRunScopeStarter = (localScope, options) => {
-          if (!lifecycleReported && !canStart()) return Promise.resolve(null);
-          return startLocalAutoRunWithScope(
-            localScope,
-            options,
-            lifecycleReported ? undefined : request,
-            lifecycleReported ? undefined : authorization,
-            retry
-          );
-        };
+        const startLocal: LocalAutoRunScopeStarter = (localScope, options) =>
+          afterRetryCheck(authority, () => {
+            if (!lifecycleReported && !canStart()) return Promise.resolve(null);
+            return startLocalAutoRunWithScope(
+              localScope,
+              options,
+              lifecycleReported ? undefined : request,
+              lifecycleReported ? undefined : authorization,
+              retry
+            );
+          });
         try {
           if (ref) {
             try {
               authorization = await captureRetry(scope, ref);
               request.retryId = authorization.requestId;
             } catch (caught) {
-              if (request.isCurrent() && !request.cancelled && retryCurrent())
-                setError(caught instanceof Error ? caught.message : String(caught));
+              await afterRetryCheck(authority, async () => {
+                if (canStart()) setError(caught instanceof Error ? caught.message : String(caught));
+              });
               return;
             }
-            if (!request.isCurrent() || request.cancelled || !retryCurrent()) return;
           }
           if (!startAutoRunScope) {
             await startLocal(scope);
             return;
           }
-          request.local = false;
-          await startAutoRunScope(scope, startLocal, {
-            beforeRemoteRetry:
-              retry && scope.kind === "block"
-                ? async () => {
-                    if (
-                      !authorization ||
-                      !request.isCurrent() ||
-                      request.cancelled ||
-                      !retryCurrent()
-                    )
-                      return false;
-                    await releaseRemoteRetry(authorization);
-                    return request.isCurrent() && !request.cancelled && retryCurrent();
-                  }
-                : undefined,
-            onStarted: () => {
-              if (!canStart() || clearRun("endpoint") !== "published") return false;
-              lifecycleReported = true;
-              setEndpointScopeRunPhase("preparing");
-              return true;
-            },
-            onCompleted: () => {
-              if (!request.isCurrent()) return;
-              lifecycleReported = true;
-              setEndpointScopeRunPhase("completed");
-            },
-            onFailed: () => {
-              if (!request.isCurrent()) return;
-              lifecycleReported = true;
-              setEndpointScopeRunPhase("failed");
-            },
-            onCancellationChanged: (state) => {
-              if (!request.isCurrent()) return;
-              lifecycleReported = true;
-              setEndpointScopeRunPhase(state.phase === "failed" ? "cancel_failed" : "cancelling");
-              setMiniRunPanelOpen(true);
-            },
-            onCancelled: () => {
-              if (!request.isCurrent()) return;
-              lifecycleReported = true;
-              setEndpointScopeRunPhase(null);
-            }
+          await afterRetryCheck(authority, () => {
+            if (!canStart()) return Promise.resolve();
+            request.local = false;
+            return startAutoRunScope(scope, startLocal, {
+              remoteRetry:
+                retry && scope.kind === "block" && authority
+                  ? {
+                      grant: authority,
+                      release: () =>
+                        afterRetryCheck(authority, async () => {
+                          if (!authorization || !canStart()) return false;
+                          authority.beginRelease();
+                          await releaseRemoteRetry(authorization);
+                          return afterRetryCheck(authority, async () => canStart());
+                        })
+                    }
+                  : undefined,
+              onStarted: () => {
+                if (!canStart() || clearRun("endpoint") !== "published") return false;
+                lifecycleReported = true;
+                setEndpointScopeRunPhase("preparing");
+                return true;
+              },
+              onCompleted: () => {
+                if (!request.isCurrent()) return;
+                lifecycleReported = true;
+                setEndpointScopeRunPhase("completed");
+              },
+              onFailed: () => {
+                if (!request.isCurrent()) return;
+                lifecycleReported = true;
+                setEndpointScopeRunPhase("failed");
+              },
+              onCancellationChanged: (state) => {
+                if (!request.isCurrent()) return;
+                lifecycleReported = true;
+                setEndpointScopeRunPhase(state.phase === "failed" ? "cancel_failed" : "cancelling");
+                setMiniRunPanelOpen(true);
+              },
+              onCancelled: () => {
+                if (!request.isCurrent()) return;
+                lifecycleReported = true;
+                setEndpointScopeRunPhase(null);
+              }
+            });
           });
         } catch (caught) {
           if (request.isCurrent()) {
@@ -885,6 +905,10 @@ export function useAutoRunControl({
       if (stopRequest.current || endpointScopeCancellation?.phase === "recovering") return;
       const pending = pendingScope.current;
       if (pending?.isCurrent()) {
+        if (pending.local && pending.retryCurrent?.()) {
+          const epoch = published.historyEpoch();
+          pending.cancelledView = () => published.canRetry(autoRunState, epoch);
+        }
         pending.cancelled = true;
         cancelRetry(pending);
         if (pending.local) {
@@ -926,6 +950,7 @@ export function useAutoRunControl({
     cancelRetry,
     controlExistingAutoRun,
     autoRunState,
+    published,
     scopeBusy,
     runtimeOperationsAllowed,
     runtimeUnavailableCode,
