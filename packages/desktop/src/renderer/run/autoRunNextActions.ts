@@ -1,3 +1,4 @@
+import { matchesLegacyRetry, sameRetrySnapshot } from "../autoRunEvents";
 import type {
   AutoRunNextAction,
   DesktopAutoRunRetrospectiveSummary,
@@ -58,6 +59,51 @@ function descriptor(
     ...input,
     disabledReason: input.enabled ? null : (input.disabledReason ?? null)
   };
+}
+
+export function retryProjection(
+  state: DesktopAutoRunState | null,
+  history: DesktopAutoRunRetrospectiveSummary | null
+) {
+  const historical = !state || (state.phase === "completed" && state.stepCount === 0);
+  const owner = historical ? history : state;
+  const unknown = {
+    kind: "unknown",
+    block: null,
+    authorizedRef: null,
+    history: historical ? history : null
+  } as const;
+  if (!owner || (owner.phase !== "blocked" && owner.phase !== "failed")) return unknown;
+  const ref = "blockedRef" in owner ? owner.blockedRef : owner.currentRef;
+  const action = "nextAction" in owner ? owner.nextAction : owner.explanation.nextAction;
+  if (
+    !ref ||
+    (action.ref && action.ref !== ref) ||
+    (owner.retryBlock && owner.retryBlock.ref !== ref)
+  )
+    return unknown;
+  const block = owner.retryBlock;
+  if (block?.eligible === false) return { ...unknown, kind: "denied", block } as const;
+  const legacy = !historical && matchesLegacyRetry(history, state);
+  const verified = !historical && sameRetrySnapshot(history, state);
+  const snapshot =
+    legacy || (verified && (!block || history?.retryBlock?.eligible === false)) ? history : owner;
+  if (!snapshot?.retryBlock || snapshot.retryBlock.ref !== ref) return unknown;
+  if (snapshot.retryBlock.eligible === false)
+    return { ...unknown, kind: "denied", block: snapshot.retryBlock } as const;
+  if (
+    snapshot.retryBlock.eligible !== true ||
+    !snapshot.retryBlockVersion ||
+    !snapshot.statePath ||
+    !snapshot.eventLogPath
+  )
+    return unknown;
+  return {
+    kind: "allowed",
+    block: snapshot.retryBlock,
+    authorizedRef: ref,
+    history: historical || legacy ? history : null
+  } as const;
 }
 
 export function buildAutoRunNextActionDescriptor(
@@ -129,7 +175,8 @@ export function buildAutoRunNextActionDescriptor(
         ...base,
         command: "retry_ref",
         enabled:
-          Boolean(ref) && (context.state ?? context.retrospective)?.retryBlock?.eligible !== false,
+          Boolean(ref) &&
+          retryProjection(context.state, context.retrospective).authorizedRef === ref,
         disabledReason: context.noRefReason,
         label: context.labels.retryRef
       });

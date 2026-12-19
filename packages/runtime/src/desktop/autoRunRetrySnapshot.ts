@@ -97,22 +97,25 @@ export async function readRetryRuns(workspace: ProjectWorkspace, runId?: string)
           effectiveAutoRunForCanvas(run, current.projectRoot, current.canvasId)
         )
       : current;
-  return { current, effective, selectedRunId: pointer?.selectedRunId };
+  return { current, effective };
 }
 
-function retryRef(state: DesktopAutoRunState) {
+export function retryRef(state: DesktopAutoRunState) {
   if (state.phase !== "blocked" && state.phase !== "failed") return null;
-  return state.explanation.nextAction.ref ?? state.currentRef;
+  const ref = state.explanation.nextAction.ref;
+  if (ref && state.currentRef && ref !== state.currentRef) return null;
+  return ref ?? state.currentRef;
 }
 
 export async function withRecordedRetryVersion(
   workspace: ProjectWorkspace,
   state: DesktopAutoRunState
 ) {
+  const { retryBlock: _projection, retryBlockVersion: _version, ...facts } = state;
   const ref = retryRef(state);
-  if (!ref) return state;
+  if (!ref) return facts;
   const record = await readBlockedRecord(workspace, ref);
-  return record ? { ...state, retryBlockVersion: record.version } : state;
+  return record ? { ...facts, retryBlockVersion: record.version } : facts;
 }
 
 export async function withRetrySnapshot(

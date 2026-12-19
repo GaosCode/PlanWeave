@@ -511,6 +511,17 @@ async function mutationHarness(workspace = false) {
     ({ canvas, root }) =>
       useAutoRunControl(
         defaultAutoRunControlArgs({
+          autoRunState: workspace
+            ? null
+            : autoRunState({
+                projectRoot: root,
+                canvasId: canvas,
+                runId: "blocked-before-retry",
+                phase: "blocked",
+                currentRef: retryAction.ref,
+                retryBlockVersion: "test",
+                retryBlock: { ref: "T-ALPHA#B-001", reason: "blocked", eligible: true }
+              }),
           selectedProject: workspace ? null : { ...project, rootPath: root },
           selectedCanvasId: canvas,
           canvasLocator: workspace

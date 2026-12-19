@@ -459,7 +459,15 @@ it.each([
   "retry",
   "resume"
 ])("drops a late local %s preflight after a remote start", async (kind) => {
-  const initial = autoRunState({ phase: "paused" });
+  const initial =
+    kind === "retry"
+      ? autoRunState({
+          phase: "blocked",
+          currentRef: local.blockRef,
+          retryBlockVersion: "test",
+          retryBlock: { ref: local.blockRef, reason: "blocked", eligible: true }
+        })
+      : autoRunState({ phase: "paused" });
   const h = await renderControls({ initial });
   const gate = deferred<undefined>();
   if (kind === "retry") bridge.preflightAutoRunRetry.mockReturnValueOnce(gate.promise);
@@ -474,6 +482,7 @@ it.each([
       kind === "retry" ? retry : { ...retry, command: "resume" }
     );
   });
+  if (kind === "retry") expect(bridge.preflightAutoRunRetry).toHaveBeenCalledOnce();
   const { pending } = await h.startRemote();
   await act(async () => {
     gate.resolve(undefined);

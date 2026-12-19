@@ -1,4 +1,9 @@
-import { readRetryRuns, readBlockedRecord, retryReleaseOwner } from "./autoRunRetrySnapshot.js";
+import {
+  readRetryRuns,
+  readBlockedRecord,
+  retryReleaseOwner,
+  retryRef
+} from "./autoRunRetrySnapshot.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { loadRuntimeReadonly } from "../taskManager/runtimeContext.js";
@@ -49,17 +54,17 @@ export async function captureAutoRunRetry(
   blockRef: string,
   owner: AutoRunRetry["owner"]
 ): Promise<AutoRunRetry> {
-  const { current, effective, selectedRunId } = await readRetryRuns(workspace, owner?.runId);
-  if (!current && (selectedRunId || owner)) stale();
+  const { current, effective } = await readRetryRuns(workspace, owner?.runId);
   if (
-    current &&
-    (!owner ||
-      !effective ||
-      effective.runId !== owner.runId ||
-      (effective.runSessionId ?? null) !== owner.runSessionId ||
-      (owner.statePath !== undefined && owner.statePath !== effective.statePath) ||
-      (owner.eventLogPath !== undefined && owner.eventLogPath !== effective.eventLogPath) ||
-      !sameAutoRunScope(effective.scope, owner.scope))
+    !current ||
+    !owner ||
+    !effective ||
+    retryRef(effective) !== blockRef ||
+    effective.runId !== owner.runId ||
+    (effective.runSessionId ?? null) !== owner.runSessionId ||
+    owner.statePath !== effective.statePath ||
+    owner.eventLogPath !== effective.eventLogPath ||
+    !sameAutoRunScope(effective.scope, owner.scope)
   )
     stale();
   const runVersion = digest([
@@ -72,18 +77,18 @@ export async function captureAutoRunRetry(
     scope,
     blockRef,
     owner,
-    effective?.updatedAt,
-    effective?.phase,
-    current?.runId,
-    current?.runSessionId,
-    current?.statePath,
-    current?.eventLogPath,
-    current?.scope,
-    current?.updatedAt,
-    current?.phase
+    effective.updatedAt,
+    effective.phase,
+    current.runId,
+    current.runSessionId,
+    current.statePath,
+    current.eventLogPath,
+    current.scope,
+    current.updatedAt,
+    current.phase
   ]);
   const version = (await readBlockedRecord(workspace, blockRef))?.version ?? "resolved";
-  if (version !== "resolved" && owner?.retryBlockVersion !== version) stale();
+  if (version !== "resolved" && owner.retryBlockVersion !== version) stale();
   return { requestId: randomUUID(), scope, blockRef, owner, version, runVersion };
 }
 

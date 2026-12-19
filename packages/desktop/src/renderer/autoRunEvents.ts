@@ -77,7 +77,8 @@ export function matchesAutoRunHistory(
         (summary.runSessionId ?? null) === (state.runSessionId ?? null) &&
         (!summary.statePath || summary.statePath === state.statePath) &&
         (!summary.eventLogPath || summary.eventLogPath === state.eventLogPath) &&
-        summary.retryBlockVersion === state.retryBlockVersion &&
+        (summary.retryBlockVersion === state.retryBlockVersion ||
+          matchesLegacyRetry(summary, state)) &&
         sameAutoRunScope(summary.scope, state.scope)))
   );
 }
@@ -117,6 +118,18 @@ export function sameRetrySnapshot(
   );
 }
 
+export function matchesLegacyRetry(
+  summary: DesktopAutoRunRetrospectiveSummary | null,
+  state: DesktopAutoRunState | null
+) {
+  return Boolean(
+    state &&
+      !state.retryBlockVersion &&
+      summary?.retryBlockVersion &&
+      sameRetrySnapshot(summary, { ...state, retryBlockVersion: summary.retryBlockVersion })
+  );
+}
+
 export function autoRunRetryOwner(
   owner: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary | null
 ) {
@@ -143,6 +156,8 @@ export function autoRunVersionKey(autoRunState: DesktopAutoRunState | null) {
       autoRunState.statePath,
       autoRunState.eventLogPath,
       autoRunState.scope,
+      autoRunState.retryBlock?.ref,
+      autoRunState.retryBlock?.eligible,
       autoRunRevision(autoRunState)
     ])
   );

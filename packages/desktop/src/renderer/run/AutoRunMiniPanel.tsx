@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/popover";
 import { formatElapsed } from "../viewHelpers";
 import type { EndpointScopeRunPhase } from "../hooks/useAutoRunControl";
-import type { AutoRunNextActionDescriptor } from "./autoRunNextActions";
+import { retryProjection, type AutoRunNextActionDescriptor } from "./autoRunNextActions";
 import type { ExecutorPreflightView, FloatingAutoRunTranslator } from "./floatingAutoRunTypes";
 
 type AutoRunMiniPanelProps = {
@@ -318,7 +318,7 @@ export function AutoRunMiniPanel({
     return () => window.clearInterval(timer);
   }, [liveRun, liveRunId]);
 
-  const retryBlock = autoRunState?.retryBlock ?? autoRunRetrospective?.retryBlock;
+  const retryBlock = retryProjection(autoRunState, autoRunRetrospective).block;
   const explanation = autoRunState?.explanation ?? null;
   const showFailureDetails = isFailureState(autoRunState);
   const liveElapsedMs = liveRun

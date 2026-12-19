@@ -151,6 +151,8 @@ for (const remote of [false, true]) {
       retryBlockVersion: h.summary.retryBlockVersion,
       runId: h.summary.runId,
       runSessionId: h.summary.runSessionId,
+      statePath: h.summary.statePath,
+      eventLogPath: h.summary.eventLogPath,
       scope: h.summary.scope
     });
     const sender = {};
@@ -939,4 +941,97 @@ it("requires confirmed cancellation after a rejected remote retry before a manua
   expect(await h.read()).toMatchObject({ status: "completed" });
   expect(bridge.unblockBlock).toHaveBeenCalledOnce();
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  "missing",
+  "mismatch",
+  "denied",
+  "unversioned"
+] as const)("revokes old and new retry actions when the same run becomes %s", async (mode) => {
+  const h = await renderRetry("online", "sibling");
+  const disk = await h.disk();
+  const state = (await getDesktopRuntimeRefresh(h.ref)).latestAutoRun;
+  if (!state?.retryBlock || !state.retryBlockVersion) throw new Error("Missing retry snapshot");
+  await act(async () => h.current().setAutoRunState(state));
+  const old = h.current().autoRunNextAction;
+  if (!old?.enabled) throw new Error("Missing eligible retry");
+  const next = structuredClone(state);
+  if (mode === "missing") delete next.retryBlock;
+  if (mode === "unversioned") delete next.retryBlockVersion;
+  if (next.retryBlock && mode === "denied") next.retryBlock.eligible = false;
+  if (next.retryBlock && mode === "mismatch") next.retryBlock.ref = target.blockRef;
+  await act(async () => h.current().setAutoRunState(next));
+  expect(h.current().autoRunNextAction).toMatchObject({ command: "retry_ref", enabled: false });
+  await act(async () => h.current().handleAutoRunNextAction(old));
+  expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+  expect(bridge.unblockBlock).not.toHaveBeenCalled();
+  expect(bridge.startAutoRun).not.toHaveBeenCalled();
+  expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  expect(await h.disk()).toBe(disk);
+});
+
+it.each([
+  "same",
+  "legacy",
+  "session",
+  "path",
+  "version",
+  "denied"
+] as const)("checks a version-only live notification against the %s historical projection", async (mode) => {
+  const h = await renderRetry("local", "sibling");
+  const state = h.current().autoRunState;
+  if (!state) throw new Error("Missing live run");
+  const { retryBlock: _projection, ...event } = state;
+  if (mode === "legacy") delete event.retryBlockVersion;
+  const summary = await getAutoRunRetrospective(h.ref.projectRoot, canvasId, state.runId);
+  if (!summary?.retryBlock) throw new Error("Missing historical block");
+  if (mode === "session") summary.runSessionId = "different";
+  if (mode === "path") summary.eventLogPath += ".other";
+  if (mode === "version") summary.retryBlockVersion = "different";
+  if (mode === "denied") summary.retryBlock.eligible = false;
+  const gate = deferred<typeof summary>();
+  bridge.getAutoRunRetrospective.mockReturnValueOnce(gate.promise);
+  const disk = await h.disk();
+  await act(async () => h.current().setAutoRunState(event));
+  expect(h.current().autoRunNextAction).toMatchObject({ command: "retry_ref", enabled: false });
+  await act(h.retry);
+  expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+  await act(async () => gate.resolve(summary));
+  expect(h.current().autoRunNextAction).toMatchObject({
+    command: "retry_ref",
+    enabled: mode === "same" || mode === "legacy"
+  });
+  await act(h.retry);
+  if (mode === "same" || mode === "legacy") h.expectStarted(sibling);
+  else {
+    expect(bridge.captureAutoRunRetry).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(await h.disk()).toBe(disk);
+  }
+});
+
+it.each([
+  "ref",
+  "paths"
+] as const)("rejects a valid block version with unrelated %s", async (mode) => {
+  const h = await renderRetry("local", "target");
+  const workspace = await resolveTaskCanvasWorkspace(h.ref.projectRoot, canvasId);
+  await markBlockBlocked({ projectRoot: workspace, ref: sibling.blockRef, reason });
+  const scope = mode === "ref" ? sibling : target;
+  const disk = await h.disk();
+  const block = (await readState(workspace.stateFile)).blocks[scope.blockRef];
+  expect(block.blockedRecordId).toBeTruthy();
+  await expect(
+    captureAutoRunRetry(workspace, scope, scope.blockRef, {
+      runId: h.summary.runId,
+      runSessionId: h.summary.runSessionId,
+      scope: h.summary.scope,
+      retryBlockVersion: block.blockedRecordId,
+      ...(mode === "ref"
+        ? { statePath: h.summary.statePath, eventLogPath: h.summary.eventLogPath }
+        : {})
+    })
+  ).rejects.toThrow("auto_run_retry_stale");
+  expect(await h.disk()).toBe(disk);
 });

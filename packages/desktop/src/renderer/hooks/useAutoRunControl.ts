@@ -27,6 +27,7 @@ import { bridge, desktopCanvasReference } from "../bridge";
 import type { createTranslator } from "../i18n";
 import {
   buildAutoRunNextActionDescriptor,
+  retryProjection,
   type AutoRunNextActionDescriptor
 } from "../run/autoRunNextActions";
 import type { AutoRunScopeMode, FloatingControlDrag, FloatingControlPosition } from "../types";
@@ -242,12 +243,16 @@ export function useAutoRunControl({
     summary: DesktopAutoRunRetrospectiveSummary;
   } | null>(null);
   const autoRunRetrospective = history?.owner === historyOwner ? history.summary : null;
-  const retryHistory =
-    !autoRunState || (autoRunState.phase === "completed" && autoRunState.stepCount === 0)
-      ? autoRunRetrospective
-      : null;
+  const {
+    history: retryHistory,
+    authorizedRef: retryRef,
+    kind: retryStatus
+  } = retryProjection(autoRunState, autoRunRetrospective);
   const historyKey = retryHistory && autoRunHistoryKey(retryHistory);
-  const source = useMemo(() => ({ historyOwner, historyKey }), [historyOwner, historyKey]);
+  const source = useMemo(
+    () => ({ historyOwner, historyKey, retryRef }),
+    [historyOwner, historyKey, retryRef]
+  );
   const currentSource = useRef({ historyOwner, source, retryHistory });
   useLayoutEffect(() => {
     currentSource.current = { historyOwner, source, retryHistory };
@@ -669,10 +674,15 @@ export function useAutoRunControl({
         retry && scope.kind === "block"
           ? scope.blockRef
           : selectedRun?.phase === "blocked" &&
+              retryStatus !== "denied" &&
               selectedRun.currentRef &&
               canRetryBlockedRef(scope, selectedRun.currentRef)
             ? selectedRun.currentRef
             : null;
+      if (ref && source.retryRef !== ref) {
+        setError(t("retryRefUnavailable"));
+        return;
+      }
       cancelRetry(pending);
       if (startAutoRunScope || ref) {
         const request: PendingScope = {
@@ -786,6 +796,9 @@ export function useAutoRunControl({
       captureSelection,
       startLocalAutoRunWithScope,
       canRetryBlockedRef,
+      source,
+      retryStatus,
+      t,
       captureRetry,
       retryHistory,
       published,

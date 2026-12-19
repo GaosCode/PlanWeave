@@ -147,8 +147,12 @@ async function renderRetry(
         ? "T-002#B-001"
         : target.blockRef;
   const earlyGraph = history === "single" ? await getGraphViewModel(root) : null;
+  let retryBlockVersion = "other-run";
   if (history !== "other-project" && history !== "other-canvas") {
     await markBlockBlocked({ projectRoot: root, ref: currentRef, reason });
+    const blocked = (await readState(init.workspace.stateFile)).blocks[currentRef];
+    if (!blocked.blockedRecordId) throw new Error("Missing blocked identity");
+    retryBlockVersion = blocked.blockedRecordId;
     if (stale)
       await unblockBlock({ projectRoot: root, ref: currentRef, reason: "Resolved elsewhere" });
   }
@@ -156,8 +160,8 @@ async function renderRetry(
   let graph = earlyGraph ?? (await getGraphViewModel(root));
   const previousRoot = autoRunRoot(init.workspace, "DESKTOP-RUN-0000");
   const previous = autoRunState({
-    retryBlockVersion: (await readState(init.workspace.stateFile)).blocks[currentRef]
-      ?.blockedRecordId,
+    retryBlockVersion,
+    retryBlock: { ref: currentRef, reason, eligible: true },
     statePath: join(previousRoot, "state.json"),
     eventLogPath: join(previousRoot, "events.ndjson"),
     stepCount: 1,

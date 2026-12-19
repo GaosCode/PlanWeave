@@ -171,14 +171,11 @@ describe("AutoRunMiniPanel", () => {
       targetPath: "/tmp/demo/results/record.json"
     };
 
-    render(
+    const panel = (state: DesktopAutoRunState) => (
       <AutoRunMiniPanel
         autoRunNextAction={nextAction}
         autoRunRetrospective={null}
-        autoRunState={{
-          ...createFailedAutoRunState(),
-          retryBlock: { ref: "T-001#B-001", reason: "B only reason", eligible: true }
-        }}
+        autoRunState={state}
         runtimeOperationsAllowed={true}
         canStop={true}
         executorPreflight={{
@@ -201,6 +198,11 @@ describe("AutoRunMiniPanel", () => {
       />
     );
 
+    const failed = createFailedAutoRunState();
+    const retryBlock = { ref: "T-001#B-001", reason: "B only reason", eligible: true };
+    const retryBlockVersion = "52d94146-2b19-42b7-8526-6ab40114cc4f";
+    const { rerender } = render(panel({ ...failed, retryBlockVersion, retryBlock }));
+
     expect(screen.getByTestId("auto-run-mini-panel")).toBeVisible();
     expect(screen.getByTestId("auto-run-mini-status")).toHaveAttribute("data-phase", "failed");
     expect(screen.getByTestId("auto-run-action-row")).toHaveTextContent("Retry the failed block.");
@@ -220,6 +222,15 @@ describe("AutoRunMiniPanel", () => {
     expect(screen.getByTestId("auto-run-command")).toHaveTextContent(
       "planweave run --scope block --block T-001#B-001"
     );
+
+    rerender(panel({ ...failed, retryBlock }));
+    expect(screen.getByTestId("auto-run-error")).toHaveTextContent("Executor failed");
+    expect(screen.queryByTestId("auto-run-current-block-reason")).not.toBeInTheDocument();
+    rerender(
+      panel({ ...failed, retryBlockVersion, retryBlock: { ...retryBlock, ref: "T-001#B-002" } })
+    );
+    expect(screen.getByTestId("auto-run-error")).toHaveTextContent("Executor failed");
+    expect(screen.queryByTestId("auto-run-current-block-reason")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId("auto-run-open-record"));
     expect(handleRevealPathInFinder).toHaveBeenCalledWith("/tmp/demo/results/record.json");

@@ -365,6 +365,8 @@ describe("auto run control hook actions", () => {
       phase: "blocked",
       stepCount: 1,
       currentRef: selectedBlock.ref,
+      retryBlockVersion: "test",
+      retryBlock: { ref: selectedBlock.ref, reason: "Executor failed", eligible: true },
       latestOutputSummary: "Executor failed",
       error: "Executor failed",
       updatedAt: "2026-05-23T00:00:01.000Z"
@@ -1083,6 +1085,8 @@ describe("auto run control hook actions", () => {
     const blockedState = autoRunState({
       phase: "blocked",
       currentRef: selectedBlock.ref,
+      retryBlockVersion: "test",
+      retryBlock: { ref: selectedBlock.ref, reason: "blocked", eligible: true },
       explanation: {
         phase: "blocked",
         currentRef: selectedBlock.ref,
