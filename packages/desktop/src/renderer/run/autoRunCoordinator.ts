@@ -15,6 +15,8 @@ import {
 } from "@planweave-ai/runtime/browser";
 import {
   acceptsAutoRunSnapshot,
+  mergeRunEvidence,
+  compareRunProgress,
   autoRunEventMatchesProjectCanvas,
   hasTerminalEvent,
   acceptsRunEvent,
@@ -39,7 +41,8 @@ export type AutoRunStartObservation = {
 };
 
 type Verification = {
-  previous: DesktopAutoRunState;
+  context: Request;
+  successor?: DesktopAutoRunState;
   target: DesktopAutoRunState;
   candidates: DesktopAutoRunState[];
   checking: boolean;
@@ -75,6 +78,37 @@ type Publication =
     }
   | { kind: "command" | "start"; state: DesktopAutoRunState; request: Request }
   | { kind: "reset" };
+
+function verificationEvidence(
+  check: Verification,
+  owner: DesktopAutoRunState | null,
+  current: DesktopAutoRunState | null,
+  retired: readonly DesktopAutoRunState[]
+) {
+  if (!owner || !check.context.matchesRun(owner) || matchingRunEvent(retired, owner)) return null;
+  if (owner.runId === check.target.runId)
+    return matchingRunEvent(check.candidates, owner) ? owner : null;
+  if (
+    owner.runId === current?.runId ||
+    owner.startedAt <= check.target.startedAt ||
+    !owner.runId ||
+    !owner.statePath ||
+    !owner.eventLogPath
+  )
+    return null;
+  return owner;
+}
+
+function behindVerification(
+  check: Verification,
+  current: DesktopAutoRunState | null,
+  next: DesktopAutoRunState | null
+) {
+  if (!next) return true;
+  if (current && sameAutoRunOwner(current, next)) return false;
+  if (next.runId === check.target.runId) return false;
+  return next.startedAt < check.target.startedAt || !!matchingRunEvent(check.candidates, next);
+}
 
 function startHandoff(
   start: AutoRunStartObservation,
@@ -119,7 +153,11 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         sameAutoRunVersion(summary.state, start.receivedRunEvent))
     );
   }
+  function retireExpiredContext() {
+    if (verification && !verification.context.isCurrent()) verification = undefined;
+  }
   function publish(input: Publication): PublicationDecision {
+    retireExpiredContext();
     const current = summary.state;
     if (input.kind === "event") {
       const { event, request, project, canvasId } = input;
@@ -142,19 +180,22 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     if (input.kind === "summaryError") return input.current() ? { error: input.error } : "ignored";
     if (input.kind === "summary" && input.current?.() === false) return "ignored";
     if (input.kind === "failure" || input.kind === "confirmation") {
-      if (input.check !== verification || !input.check.checking || !input.request.isCurrent())
-        return "ignored";
+      if (input.check !== verification || !input.check.checking) return "ignored";
       input.check.checking = false;
+      if (!input.request.isCurrent()) return "ignored";
       if (input.kind === "failure")
         return input.request.isLatestOperation() ? { error: input.error } : "ignored";
-      const owner = input.summary.state;
+      const owner = verificationEvidence(input.check, input.summary.state, current, retired);
+      const successor = owner && owner.runId !== input.check.target.runId ? owner : undefined;
       if (
         !owner ||
-        owner.runId !== input.check.target.runId ||
-        !matchingRunEvent(input.check.candidates, owner)
+        (successor &&
+          (!input.check.successor ||
+            !sameAutoRunOwner(input.check.successor, successor) ||
+            input.check.successor.startedAt !== successor.startedAt))
       ) {
         if (input.check.retried) return "ignored";
-        verification = { ...input.check, checking: true, retried: true };
+        verification = { ...input.check, checking: true, retried: true, successor };
         return { verify: verification };
       }
     }
@@ -174,31 +215,36 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     const observed = snapshot.state;
     const buffered = observed && matchingRunEvent(verification?.candidates, observed);
     if (
-      buffered &&
-      observed &&
-      "summary" in input &&
-      (!acceptsAutoRunSnapshot(buffered, observed) ||
-        (observed.updatedAt === buffered.updatedAt &&
-          !sameAutoRunVersion(buffered, observed) &&
-          !isResourceTerminalAutoRunPhase(observed.phase)))
+      verification &&
+      input.kind !== "reset" &&
+      (behindVerification(verification, current, observed) ||
+        (input.kind !== "event" && observed?.runId === verification.target.runId && !buffered))
     ) {
-      snapshot = { ...snapshot, state: buffered };
+      if (input.kind === "event" && buffered)
+        recordStartCandidate(verification.candidates, input.event);
+      return "ignored";
     }
+    if ("summary" in input && observed) {
+      const successor = verification?.successor;
+      const evidence =
+        buffered ?? (successor && sameAutoRunOwner(successor, observed) ? successor : undefined);
+      if (evidence) snapshot = { ...snapshot, state: mergeRunEvidence(evidence, observed) };
+    }
+    if (
+      input.kind === "summary" &&
+      current &&
+      (!observed ||
+        (sameAutoRunOwner(current, observed) &&
+          current.phase !== observed.phase &&
+          compareRunProgress(current, observed) === "uncertain"))
+    )
+      return "ignored";
     const next = snapshot.state;
     if (next && matchingRunEvent(retired, next)) return "ignored";
     let handoff = false;
     if (input.kind === "event") {
       const { event } = input;
       const candidate = event.state;
-      if (
-        verification?.checking &&
-        candidate.runId !== current?.runId &&
-        candidate.runId !== verification.target.runId &&
-        (buffered || candidate.startedAt < verification.target.startedAt)
-      ) {
-        if (buffered) recordStartCandidate(verification.candidates, event);
-        return "ignored";
-      }
       const successor =
         pending &&
         startHandoff(pending, candidate, event.eventType === "run_started" ? "start" : "progress");
@@ -215,11 +261,9 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         candidate.startedAt >= current.startedAt
       ) {
         const first = verification?.target;
-        if (first && first.startedAt > candidate.startedAt && first.runId !== candidate.runId)
-          return "ignored";
         if (!verification || first?.runId !== candidate.runId) {
           verification = {
-            previous: current,
+            context: input.request,
             target: candidate,
             candidates:
               verification?.candidates.filter((owner) => owner.startedAt === candidate.startedAt) ??
@@ -253,7 +297,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     }
     if (input.kind !== "summary" && !canCommit()) return "ignored";
     retired = retiredAutoRunOwners(retired, current, next);
-    if (verification && (!next || !sameAutoRunOwner(verification.previous, next))) {
+    if (verification && (!next || !current || !sameAutoRunOwner(current, next))) {
       for (const candidate of verification.candidates) {
         if (candidate.startedAt === next?.startedAt)
           retired = retiredAutoRunOwners(retired, candidate, next);
@@ -304,6 +348,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         publish({ kind: "verified", summary: { state, diagnostics: [] } });
     },
     publish,
+    retireExpiredContext,
     snapshot: () => summary,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -403,7 +448,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           return (
             acceptsAutoRunSnapshot(latest, next) &&
             (sameAutoRunVersion(latest, atDispatch) ||
-              next.updatedAt > latest.updatedAt ||
+              compareRunProgress(latest, next) === "newer" ||
               (isNonTerminalAutoRunPhase(latest.phase) &&
                 isResourceTerminalAutoRunPhase(next.phase)))
           );

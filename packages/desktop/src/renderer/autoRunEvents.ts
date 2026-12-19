@@ -171,6 +171,26 @@ export function sameAutoRunVersion(
   return sameAutoRunOwner(current, next) && autoRunRevision(current) === autoRunRevision(next);
 }
 
+export function compareRunProgress(current: DesktopAutoRunState, next: DesktopAutoRunState) {
+  if (isResourceTerminalAutoRunPhase(current.phase) && !isResourceTerminalAutoRunPhase(next.phase))
+    return "older";
+  if (next.stepCount !== current.stepCount)
+    return next.stepCount > current.stepCount ? "newer" : "older";
+  if (current.updatedAt !== next.updatedAt)
+    return next.updatedAt > current.updatedAt ? "newer" : "older";
+  if (!isResourceTerminalAutoRunPhase(current.phase) && isResourceTerminalAutoRunPhase(next.phase))
+    return "newer";
+  const recorded = (state: DesktopAutoRunState) =>
+    Boolean(state.latestRecordId && state.latestRecordPath);
+  if (recorded(current) !== recorded(next)) return recorded(next) ? "newer" : "older";
+  return sameAutoRunVersion(current, next) ? "equal" : "uncertain";
+}
+
+export function mergeRunEvidence(buffered: DesktopAutoRunState, snapshot: DesktopAutoRunState) {
+  const order = compareRunProgress(buffered, snapshot);
+  return order === "older" || order === "uncertain" ? buffered : snapshot;
+}
+
 export function acceptsAutoRunSnapshot(
   current: DesktopAutoRunState | null,
   next: DesktopAutoRunState | null
@@ -183,11 +203,7 @@ export function acceptsAutoRunSnapshot(
         !(isNonTerminalAutoRunPhase(current.phase) && isResourceTerminalAutoRunPhase(next.phase)))
     );
   }
-  return (
-    sameAutoRunOwner(current, next) &&
-    next.updatedAt >= current.updatedAt &&
-    (!isResourceTerminalAutoRunPhase(current.phase) || isResourceTerminalAutoRunPhase(next.phase))
-  );
+  return sameAutoRunOwner(current, next) && compareRunProgress(current, next) !== "older";
 }
 
 export function acceptsRunEvent(
@@ -208,7 +224,7 @@ export function acceptsRunEvent(
   return (
     acceptsAutoRunSnapshot(current, next) &&
     eventType !== "run_started" &&
-    !(terminal && current.phase === next.phase && current.updatedAt === next.updatedAt)
+    !(terminal && sameAutoRunVersion(current, next))
   );
 }
 

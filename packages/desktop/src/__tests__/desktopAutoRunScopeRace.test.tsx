@@ -848,6 +848,8 @@ it.each([
 
 it.each([
   ["running", "accept"],
+  ["running", "older"],
+  ["paused", "empty"],
   ["paused", "accept"],
   ["running", "reject"],
   ["running", "conflict"],
@@ -857,7 +859,12 @@ it.each([
   const { useAutoRunControl } = await import("../renderer/hooks/useAutoRunControl");
   const current = h.result.current.autoRunState;
   if (!current) throw new Error("missing owner");
+  const ordinary = mode === "older" || mode === "empty";
+  const accepts = mode === "accept" || ordinary;
   const candidate = autoRunState({
+    ...(ordinary
+      ? { startedAt: "2026-05-23T00:00:03.000Z", updatedAt: "2026-05-23T00:00:03.000Z" }
+      : {}),
     runId: "B",
     runSessionId: "session-b",
     phase,
@@ -868,6 +875,10 @@ it.each([
   vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockClear();
   const changed = vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined);
   h.bridge.onAutoRunChanged = changed;
+  const stale = deferred<DesktopLatestAutoRunSummary>();
+  if (ordinary)
+    vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockReturnValueOnce(stale.promise);
+  const refresh = ordinary ? h.result.current.refreshLatestAutoRunSummary() : null;
   vi.mocked(h.bridge.getLatestAutoRunSummaryWithDiagnostics).mockReturnValueOnce(lookup.promise);
   h.bridge.getAutoRunState = vi.fn().mockResolvedValue(candidate);
   h.bridge.stopAutoRun = vi.fn().mockResolvedValue({ ...candidate, phase: "stopped" });
@@ -893,7 +904,31 @@ it.each([
     )
   );
   expect(h.result.current.autoRunState).toEqual(current);
-  expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledOnce();
+  if (ordinary) {
+    expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      stale.resolve({
+        state:
+          mode === "empty"
+            ? null
+            : autoRunState({
+                runId: "middle",
+                runSessionId: "middle",
+                statePath: "/middle",
+                eventLogPath: "/middle/events",
+                startedAt: "2026-05-23T00:00:02.000Z",
+                updatedAt: "2026-05-23T00:00:02.000Z"
+              }),
+        diagnostics: [{ code: "stale", message: "stale" }]
+      });
+      await refresh;
+    });
+    expect(h.result.current.autoRunState).toEqual(current);
+    expect(h.result.current.autoRunDiagnostics).not.toContainEqual({
+      code: "stale",
+      message: "stale"
+    });
+  } else expect(h.bridge.getLatestAutoRunSummaryWithDiagnostics).toHaveBeenCalledOnce();
   const third = {
     ...candidate,
     runId: "C",
@@ -917,9 +952,9 @@ it.each([
     expect.objectContaining({ projectRoot: project.rootPath, canvasId: "canvas-main" })
   );
   expect(h.result.current.autoRunState).toEqual(
-    mode === "accept" ? candidate : mode === "superseded" ? third : current
+    accepts ? candidate : mode === "superseded" ? third : current
   );
-  if (mode === "accept") {
+  if (accepts) {
     control.rerender({ state: candidate });
     await act(() => control.result.current.stopAutoRunClick());
     expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(

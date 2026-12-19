@@ -1076,3 +1076,40 @@ it.each([
   expect(h.result.current.autoRunState).toEqual(before);
   expect(h.setError).not.toHaveBeenCalledWith("stale authority");
 });
+
+it.each([
+  "successor",
+  "step"
+] as const)("accepts stronger %s evidence during a lookup", async (mode) => {
+  const h = await prepare("start", "local");
+  await h.release();
+  const b = { ...successorRun(), stepCount: 0 };
+  const next =
+    mode === "successor"
+      ? {
+          ...b,
+          runId: "C",
+          runSessionId: "C",
+          statePath: "/C",
+          eventLogPath: "/C/log",
+          startedAt: "2026-05-23T00:00:03.000Z",
+          updatedAt: "2026-05-23T00:00:03.000Z"
+        }
+      : { ...b, phase: "paused" as const, stepCount: 1 };
+  const lookup = bridge.getLatestAutoRunSummaryWithDiagnostics;
+  lookup.mockResolvedValue({ state: next, diagnostics: [] });
+  h.publish.mockClear();
+  await act(async () => h.emit(b, "run_started"));
+  expect(h.result.current.autoRunState).toEqual(next);
+  expect(h.publish.mock.calls).toEqual([[next]]);
+  expect(lookup.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(lookup).toHaveBeenCalledTimes(mode === "successor" ? 2 : 1);
+  bridge.getAutoRunState.mockResolvedValue(next);
+  bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
+  await act(async () => {
+    await Promise.all([h.result.current.stopAutoRunClick(), h.result.current.stopAutoRunClick()]);
+  });
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(h.result.current.autoRunState).toEqual({ ...next, phase: "stopped" });
+  expect(h.setError).not.toHaveBeenCalled();
+});

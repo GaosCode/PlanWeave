@@ -48,6 +48,7 @@ export function useAutoRunPublication({
   const { localStart, ownsStartView } = published;
   useLayoutEffect(() => {
     if (!autoRunCoordinator) published.syncSelection(autoRunState, captureSelection());
+    return published.retireExpiredContext;
   }, [autoRunState, published, captureSelection, autoRunCoordinator]);
   const commit = useCallback(
     (input: Parameters<AutoRunCoordinator["publish"]>[0]) => {

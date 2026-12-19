@@ -2,6 +2,8 @@
 
 import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
+import { deferred } from "./helpers/desktopProjectFixtures";
+import { defaultAutoRunControlArgs } from "./helpers/autoRunControlHarness";
 import { createAutoRunCoordinator } from "../renderer/run/autoRunCoordinator";
 import type { DesktopAutoRunEvent, DesktopAutoRunState } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -538,4 +540,200 @@ it.each([
   expect(h.event(stale)).toBe("ignored");
   expect(h.coordinator.current).toEqual(h.c);
   expect(h.trace).toEqual(mode === "progress" ? [h.c] : [{ ...h.a, phase: "stopped" }, h.c]);
+});
+
+it.each([
+  "early",
+  "late",
+  "reject",
+  "hanging",
+  "return",
+  "remount"
+] as const)("retires a lookup across a changed package fingerprint (%s)", async (mode) => {
+  const h = handoff();
+  const old = deferred<ReturnType<typeof h.summary>>();
+  const phase = mode === "hanging" ? "stopped" : "paused";
+  const observed = { ...h.b, phase } as const;
+  const fresh = deferred<ReturnType<typeof h.summary>>();
+  const lookup = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+  const setError = vi.fn();
+  const { bridge, emitAutoRunEvent } = createAutoRunChangedBridge({
+    getLatestAutoRunSummaryWithDiagnostics: lookup
+  });
+  stubAutoRunControlBridge(bridge);
+  const { useAutoRunControl } = await loadAutoRunControl();
+  const mount = () =>
+    renderHook(
+      (scopeIdentity: string) =>
+        useAutoRunControl(
+          defaultAutoRunControlArgs({
+            selectedProject: project,
+            autoRunCoordinator: h.coordinator,
+            autoRunState: h.coordinator.current,
+            startAutoRunScope: Object.assign(async () => undefined, { scopeIdentity }),
+            setError
+          })
+        ),
+      { initialProps: "first" }
+    );
+  const hook = mount();
+  act(() => emitAutoRunEvent(autoRunEvent(h.b, { eventType: "run_started" })));
+  expect(lookup).toHaveBeenCalledOnce();
+  if (mode === "remount") {
+    hook.unmount();
+    mount();
+  } else {
+    hook.rerender("second");
+    if (mode === "return") hook.rerender("first");
+  }
+  if (mode === "early") await act(async () => old.resolve(h.summary(h.b)));
+  const emit = () => emitAutoRunEvent(autoRunEvent(observed, { eventType: `run_${phase}` }));
+  act(emit);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  if (mode === "reject") await act(async () => old.reject(new Error("obsolete query")));
+  else if (mode !== "early" && mode !== "hanging")
+    await act(async () => old.resolve(h.summary(h.b)));
+  act(emit);
+  expect(h.trace).toEqual([]);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  await act(async () => fresh.resolve(h.summary(observed)));
+  expect(h.trace).toEqual([observed]);
+  expect(setError).not.toHaveBeenCalledWith("obsolete query");
+});
+
+it.each([
+  "ordinary",
+  "empty",
+  "displaced"
+] as const)("keeps C pending across an older ordinary B summary (%s)", (mode) => {
+  const h = handoff();
+  const b = { ...h.b, startedAt: "2026-05-23T00:00:01.000Z" };
+  const c = { ...h.c, startedAt: "2026-05-23T00:00:02.000Z" };
+  const old = mode === "displaced" ? h.verify(b, "run_started") : null;
+  const pending = h.verify(c, "run_started");
+  h.publish({
+    kind: "summary",
+    current: () => true,
+    summary: h.summary(mode === "empty" ? null : b)
+  });
+  old?.resolve(b);
+  expect(h.trace).toEqual([]);
+  pending.resolve(c);
+  expect(h.trace).toEqual([c]);
+  expect(h.coordinator.current).toEqual(c);
+});
+
+for (const phase of ["running", "pausing", "paused", "manual"] as const) {
+  it.each([
+    "step",
+    "record"
+  ] as const)(`keeps committed %s progress for ${phase} in either order`, (evidence) => {
+    for (const reverse of [false, true]) {
+      const h = handoff();
+      const next = { ...h.b, phase, stepCount: 1, latestRecordId: "r1", latestRecordPath: "/B/r1" };
+      const earlier = { ...h.b, stepCount: evidence === "step" ? 0 : 1 };
+      const pending = h.verify(reverse ? next : earlier, "phase_change");
+      pending.resolve(reverse ? earlier : next);
+      expect(h.trace).toEqual([next]);
+      h.publish({ kind: "summary", summary: h.summary(earlier) });
+      h.event(earlier);
+      expect(h.trace).toEqual([next]);
+    }
+  });
+}
+
+it.each([
+  "paused",
+  "stopped"
+] as const)("reconciles stronger %s evidence from the first unseen successor response", (phase) => {
+  const h = handoff();
+  const c = {
+    ...h.c,
+    startedAt: "2026-05-23T00:00:03.000Z",
+    updatedAt: "2026-05-23T00:00:03.000Z"
+  };
+  const progressed = { ...c, phase, stepCount: phase === "paused" ? 1 : 0 };
+  const first = h.verify(h.b, "run_started");
+  const again = first.resolve(progressed);
+  if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+  expect(h.trace).toEqual([]);
+  const request = { isCurrent: () => true, matchesRun: () => true };
+  expect(
+    h.publish({ kind: "confirmation", check: again.verify, request, summary: h.summary(c) })
+  ).toBe("published");
+  expect(h.trace).toEqual([progressed]);
+  expect(first.reject()).toBe("ignored");
+});
+
+it.each([
+  { runSessionId: "another" },
+  { statePath: "/wrong" },
+  { eventLogPath: "/other" },
+  { scope: { kind: "task" as const, taskId: "T-001" } }
+])("requires consistent evidence for a missed owner and can recover after %j", (invalid) => {
+  const h = handoff();
+  const c = {
+    ...h.c,
+    startedAt: "2026-05-23T00:00:03.000Z",
+    updatedAt: "2026-05-23T00:00:03.000Z"
+  };
+  const again = h.verify(h.b, "run_started").resolve(c);
+  if (typeof again !== "object" || !("verify" in again)) throw new Error("missing recheck");
+  const request = { isCurrent: () => true, matchesRun: () => true };
+  expect(
+    h.publish({
+      kind: "confirmation",
+      check: again.verify,
+      request,
+      summary: h.summary({ ...c, ...invalid })
+    })
+  ).toBe("ignored");
+  expect(h.trace).toEqual([]);
+  h.verify(c, "run_started").resolve(c);
+  expect(h.trace).toEqual([c]);
+});
+
+it.each([
+  "verified",
+  "start",
+  "command",
+  "reset"
+] as const)("keeps verification separate from a displaced %s", (kind) => {
+  const h = handoff();
+  const b = {
+    ...h.b,
+    startedAt: "2026-05-23T00:00:01.000Z",
+    updatedAt: "2026-05-23T00:00:01.000Z"
+  };
+  const c = {
+    ...h.c,
+    startedAt: "2026-05-23T00:00:02.000Z",
+    updatedAt: "2026-05-23T00:00:02.000Z"
+  };
+  const request = { isCurrent: () => true, matchesRun: () => true };
+  if (kind === "start") h.coordinator.beginStart({ ...request, cancelled: false }, vi.fn());
+  const pending = h.verify(c, "run_started");
+  if (kind === "reset") {
+    h.publish({ kind: "summary", summary: h.summary(null) });
+    expect(h.trace).toEqual([]);
+    h.publish({ kind: "reset" });
+    expect(pending.resolve(c)).toBe("ignored");
+    expect(h.trace).toEqual([null]);
+    return;
+  }
+  if (kind === "verified") h.publish({ kind, summary: h.summary(b) });
+  else h.publish({ kind, state: b, request });
+  expect(h.trace).toEqual([]);
+  pending.resolve(c);
+  expect(h.trace).toEqual([c]);
+});
+
+it.each([
+  ["paused", "running"],
+  ["running", "paused"]
+] as const)("keeps %s across an indistinguishable stale %s refresh", (current, phase) => {
+  const h = handoff(current);
+  h.publish({ kind: "summary", summary: h.summary({ ...h.a, phase }) });
+  expect(h.trace).toEqual([]);
+  expect(h.coordinator.current).toEqual(h.a);
 });
