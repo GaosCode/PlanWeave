@@ -155,6 +155,7 @@ export function useDesktopProjectSession({
       isOwnerCurrent: () => boolean = () => true,
       reportError: (message: string) => void = summaryError.current
     ) => {
+      if (!isRenderedSelectionCurrent() || !isOwnerCurrent()) return null;
       if (!bridge || !projectRoot || canvasId === null) {
         publishSummary({ state: null, diagnostics: [] });
         return null;
@@ -180,11 +181,17 @@ export function useDesktopProjectSession({
     [
       publishSummary,
       autoRunCoordinator,
+      isRenderedSelectionCurrent,
       projectState.beginProjectRequest,
       projectState.selectedCanvasId,
       projectState.selectedProject?.rootPath
     ]
   );
+
+  const committedSummaryRefresh = useRef(refreshLatestAutoRunSummary);
+  useLayoutEffect(() => {
+    committedSummaryRefresh.current = refreshLatestAutoRunSummary;
+  }, [refreshLatestAutoRunSummary]);
 
   const selectTaskPanel = useCallback(
     (taskId: string | null) => {
@@ -320,7 +327,7 @@ export function useDesktopProjectSession({
         await loading;
         if (!selection.isCurrent() || !request.isCurrent() || options.isOwnerCurrent?.() === false)
           return;
-        await refreshLatestAutoRunSummary(
+        await committedSummaryRefresh.current(
           project.rootPath,
           nextCanvasId,
           options.isOwnerCurrent,
@@ -337,7 +344,6 @@ export function useDesktopProjectSession({
       projectState.beginProjectRequest,
       projectState.beginProjectSelection,
       projectState.loadProject,
-      refreshLatestAutoRunSummary,
       trackCanvasWrite
     ]
   );

@@ -9,12 +9,18 @@ import {
   projectSnapshot,
   successfulFileSync
 } from "./helpers/desktopProjectFixtures";
-import { expectScope, harness, otherProject } from "./helpers/desktopCanvasSelectionHarness";
+import {
+  expectScope,
+  harness,
+  otherProject,
+  registerSelectionSummaryTests
+} from "./helpers/desktopCanvasSelectionHarness";
 import { cleanupRendererTestEnvironment } from "./helpers/rendererTestEnvironment";
 import { registerDesktopHistoryOwnershipTests } from "./helpers/desktopHistoryOwnership";
 
 afterEach(cleanupRendererTestEnvironment);
 registerDesktopHistoryOwnershipTests();
+registerSelectionSummaryTests();
 
 describe("failed local canvas selection", () => {
   const error = new Error("canvas selection timed out");
@@ -250,7 +256,7 @@ describe("Desktop selection intent before IPC", () => {
     const h = await harness();
     const old = deferred<DesktopProjectSummary[]>();
     vi.mocked(h.bridge.listProjects).mockReturnValueOnce(old.promise);
-    let pending!: Promise<void>;
+    let pending!: ReturnType<typeof h.result.current.state.refreshProjects>;
     act(() => {
       pending = h.result.current.state.refreshProjects();
     });
@@ -325,7 +331,7 @@ describe("Desktop selection intent before IPC", () => {
     const h = await harness();
     const old = deferred<DesktopProjectSummary[]>();
     vi.mocked(h.bridge.listProjects).mockReturnValueOnce(old.promise);
-    let pending!: Promise<void>;
+    let pending!: ReturnType<typeof h.result.current.state.refreshProjects>;
     act(() => {
       pending = h.result.current.state.refreshProjects();
     });
@@ -347,7 +353,7 @@ describe("Desktop selection intent before IPC", () => {
     const h = await harness();
     const old = deferred<DesktopProjectSummary[]>();
     vi.mocked(h.bridge.listProjects).mockReturnValueOnce(old.promise);
-    let pending!: Promise<void>;
+    let pending!: ReturnType<typeof h.result.current.state.refreshProjects>;
     act(() => {
       pending = h.result.current.state.refreshProjects();
     });

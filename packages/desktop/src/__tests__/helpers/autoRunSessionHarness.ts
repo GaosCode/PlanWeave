@@ -12,6 +12,7 @@ import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
 import { autoRunEvent, defaultAutoRunControlArgs, autoRunState } from "./autoRunControlHarness";
 import { createTranslator } from "../../renderer/i18n";
 import { sequentialRuns } from "./autoRunHandoff";
+import { registerOwnershipRaces, verifyDelayedOwner } from "./autoRunSessionOwnership";
 
 export async function sessionHarness() {
   const bridge = createDesktopBridgeMock({
@@ -193,7 +194,7 @@ export async function verifyStoppedIntermediateSession() {
   expect(h.result.current.autoRunState).toEqual(ended);
 }
 
-async function subscribeToSession(h: Awaited<ReturnType<typeof sessionHarness>>) {
+export async function subscribeToSession(h: Awaited<ReturnType<typeof sessionHarness>>) {
   const { useAutoRunControl } = await import("../../renderer/hooks/useAutoRunControl");
   const changed = vi.fn<DesktopBridgeApi["onAutoRunChanged"]>(() => () => undefined);
   h.bridge.onAutoRunChanged = changed;
@@ -395,7 +396,12 @@ async function eligibilitySession(withRetry: boolean) {
 type ProjectionSource = "summary" | "runtime";
 
 export function registerOwnerChecks() {
+  registerOwnershipRaces(sessionHarness, subscribeToSession);
   for (const source of ["summary", "runtime"] as const) {
+    it(`does not confirm same-time B from an old ${source} while its check is pending`, async () => {
+      const h = await sessionHarness();
+      await verifyDelayedOwner(h, await subscribeToSession(h), source);
+    });
     it.each([
       "running",
       "pausing",

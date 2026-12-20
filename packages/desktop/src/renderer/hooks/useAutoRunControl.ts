@@ -509,14 +509,19 @@ export function useAutoRunControl({
               desktopCanvasReference(selectedProject, selectedCanvasId),
               ref
             );
-            if (!current()) return null;
-            if (detail.ref !== ref || (scope.kind === "task" && detail.taskId !== scope.taskId))
-              throw new Error("auto_run_scope_mismatch");
-            if (detail.status === "blocked")
-              await bridge.preflightAutoRunRetry(
-                desktopCanvasReference(selectedProject, selectedCanvasId),
-                retry
-              );
+            const api = bridge;
+            const accepted = await afterRetryCheck(pending?.retryGrant, async () => {
+              if (!current()) return false;
+              if (detail.ref !== ref || (scope.kind === "task" && detail.taskId !== scope.taskId))
+                throw new Error("auto_run_scope_mismatch");
+              if (detail.status === "blocked")
+                await api.preflightAutoRunRetry(
+                  desktopCanvasReference(selectedProject, selectedCanvasId),
+                  retry
+                );
+              return true;
+            });
+            if (!accepted) return null;
           }
         }
         const api = bridge;

@@ -198,6 +198,15 @@ export default defineConfig({
               priority: 14
             },
             {
+              name: "auto-run-coordinator",
+              test: (id) =>
+                id.endsWith("/renderer/run/autoRunCoordinator.ts") ||
+                id.endsWith("/renderer/run/autoRunEvidence.ts") ||
+                id.endsWith("/renderer/run/autoRunRetryGrant.ts") ||
+                id.endsWith("/renderer/run/autoRunNextActions.ts"),
+              priority: 14
+            },
+            {
               // Review drafts stay mounted in the shell while the editor view remains lazy.
               name: "review-pipeline",
               test: (id) =>

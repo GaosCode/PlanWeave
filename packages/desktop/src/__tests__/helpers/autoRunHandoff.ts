@@ -152,7 +152,7 @@ export function verifyPromotedTerminal(
   expect(h.trace).toEqual([h.b, ended]);
 }
 
-function resetAfterCompaction(
+export function resetAfterCompaction(
   count: number,
   reset: "explicit" | "external",
   outcome: "reject" | "exhausted"
@@ -256,6 +256,112 @@ export function verifyCompactedEvent(
 }
 
 export function registerConcurrentActiveChecks(reset: "explicit" | "external") {
+  it(`retains the first direct read among 35 same-time owners after ${reset} reset`, () =>
+    verifyActiveCapacity(reset, 35));
+  if (reset === "explicit") {
+    for (const target of ["same", "successor"] as const) {
+      it.each([
+        "before",
+        "during",
+        "after",
+        "untracked"
+      ] as const)(`checks empty read timing (%s) for a ${target} handoff`, (when) => {
+        const h = sequentialRuns();
+        const capture = () => h.coordinator.captureSummaryRead(() => true);
+        const epoch = h.coordinator.historyEpoch();
+        const before = capture();
+        const first = h.verify(h.b, "run_started");
+        const during = capture();
+        const next = target === "same" ? h.b : h.c;
+        const second = first.resolve(target === "same" ? null : next);
+        const reads = { before, during, after: capture(), untracked: () => true };
+        const clears = when === "after" || (target === "same" && when === "during");
+        const result = h.publish({
+          kind: "summary",
+          current: reads[when],
+          summary: h.summary(null)
+        });
+        expect(result).toBe(clears ? "published" : "ignored");
+        expect(h.trace).toEqual(clears ? [null] : []);
+        expect(h.coordinator.historyEpoch()).toBe(epoch + (clears ? 1 : 0));
+        expect(recheck(h, second, next)).toBe(clears ? "ignored" : "published");
+        expect(first.resolve(h.b)).toBe("ignored");
+        expect(h.trace).toEqual(clears ? [null] : [next]);
+        const stop = h.coordinator.commandAuthority("stop", next, () => h.request);
+        if (clears) expect(stop).toBeNull();
+        else expect(stop?.prepare(next)).toBe("dispatch");
+        stop?.release();
+      });
+    }
+    it("keeps the first displaced terminal across 35 pending handoffs", () =>
+      verifyDisplacedCapacity(35));
+    it.each([
+      33, 35
+    ])("restores an identical stopped B receipt after %i terminal observations", (count) =>
+      verifyDisplacedCapacity(count, "stopped", "reject", "equal-terminal"));
+    it.each([
+      0.5, 1
+    ])("keeps X at +%is after an empty active check with A still current", (start) => {
+      const { h, refresh } = displacedCapacity(35, "reject", true);
+      const x = laterExecution(h, start);
+      const request = () => h.request;
+      const direct = refresh(x);
+      const peer = refresh(h.b);
+      expect(direct).toMatchObject({ verify: { purpose: "active", target: x } });
+      expect(peer).toMatchObject({ verify: { purpose: "active", target: h.b } });
+      expect(recheck(h, peer, null)).toBe("ignored");
+      expect(h.coordinator.current).toEqual(h.a);
+      expect(h.coordinator.commandAuthority("stop", x, request)).toBeNull();
+      expect(h.trace).toEqual([]);
+      expect(recheck(h, direct, x)).toBe("published");
+      expect(h.trace).toEqual([x]);
+      expect(h.coordinator.commandAuthority("stop", h.a, request)).toBeNull();
+      const grant = h.coordinator.commandAuthority("stop", x, request);
+      expect(grant?.prepare(x)).toBe("dispatch");
+      grant?.release();
+    });
+    for (const outcome of ["reject", "exhausted"] as const) {
+      for (const phase of ["stopped", "failed", "completed", "blocked"] as const) {
+        for (const order of ["reply-first", "promoted", "terminal-pressure"] as const) {
+          it.each([
+            31, 32, 33, 35
+          ])(`merges displaced B ${phase} at %i handoffs (${order}, ${outcome})`, (count) =>
+            verifyDisplacedCapacity(count, phase, outcome, order));
+        }
+      }
+    }
+    it.each([
+      "explicit",
+      "external",
+      "leave",
+      "retired",
+      { runSessionId: "other" },
+      { statePath: "/wrong/state" },
+      { eventLogPath: "/wrong/events" },
+      { startedAt: "2026-05-23T00:00:01.500Z" },
+      { scope: { kind: "task" as const, taskId: "T-003" } }
+    ] as const)("isolates a displaced terminal after 35 handoffs (%j)", verifyDisplacedBoundary);
+  }
+  for (const timing of ["earlier", "same-time"] as const) {
+    for (const first of ["X", "peers"] as const) {
+      it.each([
+        2, 31, 32, 33, 35
+      ])(`verifies ${timing} X with %i active reads after ${reset} reset (${first} first)`, (count) =>
+        verifyActiveCapacity(reset, count, timing, first));
+      it.each([
+        "error",
+        "empty",
+        "wrong"
+      ] as const)(`keeps ${timing} X across 34 %s reads after ${reset} reset (${first} first)`, (reply) =>
+        verifyActiveCapacity(reset, 35, timing, first, reply));
+    }
+    it.each([
+      "duplicate",
+      "hanging",
+      "reset"
+    ] as const)(`protects ${timing} X with 35 active reads after ${reset} reset (%s)`, (reply) =>
+      verifyActiveCapacity(reset, 35, timing, "peers", reply));
+  }
   for (const first of ["X", "B"] as const) {
     it.each([
       "missing",
@@ -267,6 +373,198 @@ export function registerConcurrentActiveChecks(reset: "explicit" | "external") {
   }
   it(`confirms X after ${reset} reset while B's later lookup hangs`, () =>
     verifyConcurrentActiveChecks(reset, "X", "hanging"));
+}
+
+function displacedCapacity(
+  count: number,
+  outcome: "reject" | "exhausted",
+  terminals: boolean,
+  stopped = false
+) {
+  const h = sequentialRuns();
+  const first = stopped
+    ? h.verify({ ...h.b, phase: "stopped" }, "run_stopped")
+    : h.verify(h.b, "run_started");
+  for (let i = 2; i <= count; i++) {
+    const owner = laterExecution(h, i);
+    const next = terminals
+      ? h.verify({ ...owner, phase: "failed" }, "run_failed")
+      : h.verify(owner, "run_started");
+    if (i === count) {
+      if (outcome === "reject") expect(next.reject()).toEqual({ error: "failed" });
+      else expect(recheck(h, next.resolve(null), null)).toBe("ignored");
+    }
+    expect(h.trace).toEqual([]);
+    expect(h.coordinator.current).toEqual(h.a);
+  }
+  const refresh = (state: DesktopAutoRunState | null) =>
+    h.publish({
+      kind: "summary",
+      current: h.coordinator.captureSummaryRead(() => true),
+      summary: h.summary(state)
+    });
+  return { h, first, refresh, successor: laterExecution(h, count + 1) };
+}
+
+function verifyDisplacedCapacity(
+  count: number,
+  phase: "stopped" | "failed" | "completed" | "blocked" = "stopped",
+  outcome: "reject" | "exhausted" = "reject",
+  order: "reply-first" | "promoted" | "terminal-pressure" | "equal-terminal" = "reply-first"
+) {
+  const equal = order === "equal-terminal";
+  const { h, first, refresh, successor } = displacedCapacity(
+    count,
+    outcome,
+    equal || order === "terminal-pressure",
+    equal
+  );
+  const ended = { ...h.b, phase };
+  const trace = order === "promoted" ? [h.b, ended] : [ended];
+  if (order === "promoted") {
+    expect(refresh(h.b)).toBe("published");
+    expect(h.trace).toEqual([h.b]);
+    const grant = h.coordinator.commandAuthority("stop", h.b, () => h.request);
+    expect(grant?.prepare(h.b)).toBe("dispatch");
+    grant?.release();
+    expect(first.resolve(ended)).toBe("published");
+    expect(h.trace).toEqual(trace);
+  } else {
+    expect(first.resolve(ended)).toBe("ignored");
+    expect(h.trace).toEqual([]);
+  }
+  for (let n = 0; n < 2; n++) {
+    refresh(structuredClone(h.b));
+    expect(h.coordinator.current).toEqual(ended);
+    expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+    expect(h.trace).toEqual(trace);
+  }
+  expect(first.reject()).toBe("ignored");
+  expect(h.event(h.b, "run_started")).toBe("ignored");
+  expect(refresh(successor)).toBe("published");
+  expect(first.resolve(ended)).toBe("ignored");
+  expect(refresh(h.b)).toBe("ignored");
+  expect(h.trace).toEqual([...trace, successor]);
+  const grant = h.coordinator.commandAuthority("stop", successor, () => h.request);
+  expect(grant?.prepare(successor)).toBe("dispatch");
+  grant?.release();
+}
+
+function verifyDisplacedBoundary(
+  boundary: "explicit" | "external" | "leave" | "retired" | Partial<DesktopAutoRunState>
+) {
+  const reset = boundary === "explicit" || boundary === "external";
+  const { h, first, refresh, successor } = displacedCapacity(
+    35,
+    "reject",
+    reset || boundary === "retired"
+  );
+  if (boundary === "explicit") h.publish({ kind: "reset" });
+  if (boundary === "external") refresh(null);
+  if (boundary === "leave") h.leave();
+  if (boundary === "retired") expect(refresh(successor)).toBe("published");
+  const terminal = { ...h.b, phase: "stopped" as const };
+  const before = [...h.trace];
+  expect(
+    first.resolve(typeof boundary === "object" ? { ...terminal, ...boundary } : terminal)
+  ).toBe("ignored");
+  expect(first.resolve(terminal)).toBe("ignored");
+  expect(h.trace).toEqual(before);
+  if (reset || boundary === "retired") {
+    expect(refresh(h.b)).not.toBe("published");
+    expect(h.coordinator.commandAuthority("stop", h.b, () => h.request)).toBeNull();
+    expect(h.trace).toEqual(reset ? [null] : [successor]);
+    if (reset) expect(refresh(successor)).toBe("published");
+    expect(h.coordinator.current).toEqual(successor);
+  } else {
+    expect(refresh(h.b)).toBe("published");
+    expect(h.trace).toEqual([h.b]);
+  }
+}
+
+function verifyActiveCapacity(
+  reset: "explicit" | "external",
+  count: number,
+  timing: "earlier" | "same-time" = "same-time",
+  winner: "X" | "peers" = "peers",
+  reply: "missing" | "error" | "empty" | "wrong" | "duplicate" | "hanging" | "reset" = "missing"
+) {
+  const { h, refresh, newer } = resetAfterCompaction(35, reset, "reject");
+  const x = laterExecution(h, timing === "earlier" ? 0.5 : 1);
+  const issued: DesktopAutoRunState[] = [];
+  const unbind = h.coordinator.bindVerifier(h.request, (check) => issued.push(check.target));
+  const first = refresh(x);
+  expect(first).toMatchObject({ verify: { purpose: "active", target: x } });
+  const checks = Array.from({ length: count - 1 }, (_, i) => {
+    const id = `peer-${i}`;
+    const other = {
+      ...h.b,
+      runId: id,
+      runSessionId: id,
+      statePath: `/${id}`,
+      eventLogPath: `/${id}/log`
+    };
+    const read = refresh(other);
+    if (typeof read !== "object" || !("verify" in read))
+      throw new Error("missing active peer check");
+    expect(read.verify.target).toEqual(other);
+    expect(read.verify.purpose).toBe("active");
+    expect(h.coordinator.commandAuthority("stop", other, () => h.request)).toBeNull();
+    expect(h.trace).toEqual([null]);
+    return read.verify;
+  });
+  expect(issued).toEqual([x, ...checks.map(({ target }) => target)]);
+  expect(h.coordinator.commandAuthority("stop", x, () => h.request)).toBeNull();
+  if (reply === "duplicate") {
+    expect(refresh(structuredClone(x))).toBe("ignored");
+    expect(h.event(structuredClone(x), "run_started")).toBe("ignored");
+    expect(issued).toHaveLength(count);
+  }
+  if (reply === "reset") {
+    if (reset === "explicit") h.publish({ kind: "reset" });
+    else refresh(null);
+    expect(recheck(h, first, x)).toBe("ignored");
+    expect(h.coordinator.commandAuthority("stop", x, () => h.request)).toBeNull();
+    expect(h.trace).toEqual([null, null]);
+  }
+  if (winner === "X") expect(recheck(h, first, structuredClone(x))).toBe("published");
+  if (reply !== "hanging") {
+    const expected = reply === "reset" ? [null, null] : winner === "X" ? [null, x] : [null];
+    for (const check of checks) {
+      const answer =
+        reply === "empty" || reply === "wrong"
+          ? recheck(h, { verify: check }, reply === "empty" ? null : x)
+          : h.publish({
+              kind: "failure",
+              check,
+              request: { ...h.request, isLatestOperation: () => true },
+              error: new Error(
+                reply === "error"
+                  ? "read failed"
+                  : `Auto Run '${check.target.runId}' does not exist.`
+              )
+            });
+      expect(answer).toBe("ignored");
+      expect(h.trace).toEqual(expected);
+      expect(h.coordinator.commandAuthority("stop", check.target, () => h.request)).toBeNull();
+      if (winner === "peers")
+        expect(h.coordinator.commandAuthority("stop", x, () => h.request)).toBeNull();
+    }
+  }
+  if (reply !== "reset") {
+    if (winner === "peers") expect(recheck(h, first, x)).toBe("published");
+    expect(h.trace).toEqual([null, x]);
+    const grant = h.coordinator.commandAuthority("stop", x, () => h.request);
+    expect(grant?.prepare(x)).toBe("dispatch");
+    expect(h.coordinator.commandAuthority("stop", x, () => h.request)).toBeNull();
+    grant?.release();
+  }
+  expect(issued).toHaveLength(count);
+  expect(refresh(newer)).toBe("published");
+  expect(recheck(h, first, x)).toBe("ignored");
+  expect(h.event(x, "run_started")).toBe("ignored");
+  expect(h.trace).toEqual([null, reply === "reset" ? null : x, newer]);
+  unbind();
 }
 
 function verifyConcurrentActiveChecks(
@@ -493,7 +791,7 @@ export function verifyPromotedBoundary(
   expect(h.trace).toEqual(trace);
 }
 
-function recheck(
+export function recheck(
   h: Handoff,
   result: ReturnType<Handoff["event"]>,
   next: DesktopAutoRunState | null
@@ -671,7 +969,7 @@ export function verifyDisplacedRuns() {
   }
 }
 
-function laterExecution(h: Handoff, second: number) {
+export function laterExecution(h: Handoff, second: number) {
   const id = `run-${second}`;
   const time = new Date(Date.parse(h.a.startedAt) + 1000 * second).toISOString();
   return autoRunState({

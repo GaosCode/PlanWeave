@@ -8,9 +8,13 @@ import {
   sameRetrySnapshot,
   usesEffectiveHistory
 } from "../autoRunEvents";
+import { retryProjection } from "./autoRunNextActions";
 
 type History = DesktopAutoRunRetrospectiveSummary;
-type GrantState = "granted" | "revoked" | { waiting: Promise<void>; wake: () => void };
+type GrantState =
+  | "granted"
+  | "revoked"
+  | { source: "history" | "projection"; waiting: Promise<void>; wake: () => void };
 
 export function createAutoRunRetryGrant(
   state: DesktopAutoRunState | null,
@@ -18,6 +22,7 @@ export function createAutoRunRetryGrant(
 ) {
   const fromHistory = history && usesEffectiveHistory(state);
   const key = history && autoRunHistoryKey(history);
+  const ref = history?.blockedRef ?? state?.currentRef;
   let status: GrantState = "granted";
   let releasing = false;
 
@@ -27,12 +32,34 @@ export function createAutoRunRetryGrant(
     status = allowed ? "granted" : "revoked";
     if (typeof prior === "object") prior.wake();
   }
-  function acceptsBlock(block: History["retryBlock"]) {
+  function suspend(source: "history" | "projection") {
+    if (status === "revoked") return;
+    if (typeof status === "object") {
+      if (source === "projection") status.source = source;
+      return;
+    }
+    let wake!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    status = { source, waiting, wake };
+  }
+  function checkingProjection() {
+    return typeof status === "object" && status.source === "projection";
+  }
+  function acceptsBlock(block: History["retryBlock"] | null) {
     return (
-      !!history &&
+      !!ref &&
       !!block &&
-      block.ref === history.blockedRef &&
+      block.ref === ref &&
       (block.eligible === true || (releasing && block.eligible === false && block.reason === null))
+    );
+  }
+  function acceptsProjection(next: DesktopAutoRunState | null) {
+    return (
+      !!next?.retryBlockVersion &&
+      (sameAutoRunVersion(state, next) || sameRetrySnapshot(history, next)) &&
+      acceptsBlock(retryProjection(next, null).block)
     );
   }
   function matches(latest: History) {
@@ -56,19 +83,22 @@ export function createAutoRunRetryGrant(
       releasing = true;
     },
     refreshHistory() {
-      if (!fromHistory || status !== "granted") return;
-      let wake!: () => void;
-      const waiting = new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      status = { waiting, wake };
+      if (fromHistory) suspend("history");
+    },
+    refreshProjection() {
+      suspend("projection");
+    },
+    finishProjection(next: DesktopAutoRunState | null) {
+      if (!checkingProjection()) return;
+      settle(acceptsProjection(next));
     },
     observeHistory(latest: History | null) {
-      if (fromHistory) settle(!!latest && matches(latest));
+      if (fromHistory && !checkingProjection()) settle(!!latest && matches(latest));
     },
     observeRun(next: DesktopAutoRunState) {
-      if (sameAutoRunVersion(state, next)) return;
-      settle(sameRetrySnapshot(history, next) && (!fromHistory || acceptsBlock(next.retryBlock)));
+      if (checkingProjection()) return;
+      if ((!ref || fromHistory) && sameAutoRunVersion(state, next)) return;
+      settle(acceptsProjection(next));
     }
   };
 }

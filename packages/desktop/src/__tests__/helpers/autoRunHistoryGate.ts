@@ -18,13 +18,21 @@ import {
   target
 } from "../workspaceAgentEndpointBlockRetryFixture";
 import { deferred } from "./desktopProjectFixtures";
+import {
+  holdHistoryReceipt,
+  registerDirectGrantChecks,
+  registerLiveRetryChecks,
+  type HistoryStage
+} from "./autoRunLiveGrant";
 
 export function registerHistoryGateChecks() {
+  registerLiveRetryChecks();
   it.each(["current", "revoked"] as const)(
     "reports a remote scope already completed on disk only while its grant is %s",
     verifySatisfiedScope
   );
   for (const endpoint of ["online", "local"] as const) {
+    registerDirectGrantChecks(endpoint);
     it.each([
       "denied",
       "unknown",
@@ -84,8 +92,6 @@ export async function openHistoricalRetry(endpoint: "online" | "local") {
   expect(h.current().autoRunRetrospective).toEqual(before);
   return { viewer, history, h, root, before };
 }
-
-type HistoryStage = "capture" | "admission" | "preview";
 
 async function verifySatisfiedScope(mode: "current" | "revoked") {
   const { viewer, history, h, root } = await openHistoricalRetry("online");
@@ -151,41 +157,6 @@ async function verifySatisfiedScope(mode: "current" | "revoked") {
   expect(bridge.startAutoRun).not.toHaveBeenCalled();
   expect(h.setError).not.toHaveBeenCalled();
   expect(await h.disk()).toBe(disk);
-}
-
-function holdHistoryReceipt(
-  h: Awaited<ReturnType<typeof renderRetry>>,
-  endpoint: "online" | "local",
-  stage: HistoryStage,
-  failure?: Error
-) {
-  const entered = deferred<void>();
-  const release = deferred<void>();
-  async function hold<T>(receipt: Promise<T>) {
-    const value = await receipt;
-    entered.resolve();
-    await release.promise;
-    if (failure) throw failure;
-    return value;
-  }
-  if (stage === "capture") {
-    const capture = bridge.captureAutoRunRetry.getMockImplementation();
-    if (!capture) throw new Error("missing Runtime capture");
-    bridge.captureAutoRunRetry.mockImplementationOnce((...args) => hold(capture(...args)));
-  } else if (stage === "preview") {
-    const preview = h.previewClaimNext.getMockImplementation();
-    if (!preview) throw new Error("missing Runtime claim preview");
-    h.previewClaimNext.mockImplementationOnce((...args) => hold(preview(...args)));
-  } else if (endpoint === "local") {
-    const preflight = bridge.preflightAutoRunRetry.getMockImplementation();
-    if (!preflight) throw new Error("missing Runtime preflight");
-    bridge.preflightAutoRunRetry.mockImplementationOnce((...args) => hold(preflight(...args)));
-  } else {
-    const unblock = bridge.unblockBlock.getMockImplementation();
-    if (!unblock) throw new Error("missing Runtime release");
-    bridge.unblockBlock.mockImplementationOnce((...args) => hold(unblock(...args)));
-  }
-  return { entered: entered.promise, release: release.resolve };
 }
 
 async function verifyUninterruptedFailure(endpoint: "local" | "online", stage: HistoryStage) {

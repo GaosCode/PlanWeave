@@ -9,29 +9,76 @@ import {
 
 const maximumUnconfirmedExecutions = 32;
 
-export type ActiveLookup = { owner: DesktopAutoRunState; pending: boolean };
+type ActiveGroup = {
+  pending: WeakRef<ActiveLookup>[];
+  recent: DesktopAutoRunState[];
+};
 
-export function recordActiveLookup(owner: DesktopAutoRunState, previous?: ActiveLookup[]) {
-  if (previous?.some((entry) => sameExecution(entry.owner, owner))) return null;
-  const attempts = previous && previous.length < maximumUnconfirmedExecutions ? previous : [];
-  attempts.push({ owner, pending: true });
-  return attempts;
+export type ActiveLookup = {
+  group: ActiveGroup;
+  owner: DesktopAutoRunState;
+  observation: Observation;
+};
+
+function pendingObservation(group: ActiveGroup | undefined, owner: DesktopAutoRunState) {
+  if (!group) return;
+  for (const entry of group.pending) {
+    const request = entry.deref();
+    if (request && sameExecution(request.owner, owner)) return request.observation;
+  }
 }
 
-export function settleActiveLookup(attempts: ActiveLookup[], owner: DesktopAutoRunState) {
-  const entry = attempts.find((item) => sameExecution(item.owner, owner));
-  if (!entry?.pending) return "retired";
-  entry.pending = false;
-  return attempts.some((item) => item.pending) ? "pending" : "settled";
+export function recordActiveLookup(observation: Observation, previous?: ActiveLookup) {
+  const owner = observation.state;
+  const group: ActiveGroup = previous?.group ?? { pending: [], recent: [] };
+  group.pending = group.pending.filter((entry) => entry.deref());
+  if (group.recent.some((entry) => sameExecution(entry, owner)) || pendingObservation(group, owner))
+    return null;
+  const request = { group, owner, observation };
+  group.pending.push(new WeakRef(request));
+  return request;
+}
+
+export function settleActiveLookup(request: ActiveLookup) {
+  const { group } = request;
+  const index = group.pending.findIndex((entry) => entry.deref() === request);
+  if (index < 0) return "retired";
+  group.pending.splice(index, 1);
+  if (group.recent.length >= maximumUnconfirmedExecutions) group.recent.shift();
+  group.recent.push(request.owner);
+  return group.pending.some((entry) => entry.deref()) ? "pending" : "settled";
+}
+
+export function retainActiveLookups(
+  { group }: ActiveLookup,
+  keep: (owner: DesktopAutoRunState) => boolean
+): ActiveLookup | undefined {
+  let newest: ActiveLookup | undefined;
+  group.pending = group.pending.filter((entry) => {
+    const request = entry.deref();
+    if (!request || !keep(request.owner)) return false;
+    if (!newest || newest.owner.startedAt < request.owner.startedAt) newest = request;
+    return true;
+  });
+  group.recent = group.recent.filter(keep);
+  return newest;
+}
+
+export function retireActiveLookups({ group }: ActiveLookup) {
+  group.pending = [];
+  group.recent = [];
 }
 
 type Observation = {
   state: DesktopAutoRunState;
   witnessed: boolean;
+  terminalReceipt: boolean;
+  rejectedBefore?: number;
 };
 
-export function createAutoRunEvidence() {
+export function createAutoRunEvidence(active: () => ActiveLookup | undefined) {
   let observations: Observation[] = [];
+  let compactedRejections: { before: number; through: string } | undefined;
   let terminalThrough: string | undefined;
   let compactedThrough: string | undefined;
   let resetThrough: string | undefined;
@@ -63,7 +110,20 @@ export function createAutoRunEvidence() {
     return retainRetired([...owners, owner], null);
   }
   const find = (state: DesktopAutoRunState) =>
+    pendingObservation(active()?.group, state) ??
     observations.find((entry) => sameExecution(entry.state, state));
+  function rejectHandoff(state: DesktopAutoRunState, before: number) {
+    const entry = find(state) ?? observe(state, state);
+    entry.rejectedBefore = before;
+  }
+  function rejectsRead(state: DesktopAutoRunState, epoch: number) {
+    return (
+      epoch < (find(state)?.rejectedBefore ?? 0) ||
+      (compactedRejections !== undefined &&
+        epoch < compactedRejections.before &&
+        state.startedAt <= compactedRejections.through)
+    );
+  }
   function canRestore(state: DesktopAutoRunState) {
     return (
       !terminalThrough ||
@@ -71,30 +131,60 @@ export function createAutoRunEvidence() {
       isResourceTerminalAutoRunPhase(state.phase)
     );
   }
-  function strengthen(state: DesktopAutoRunState) {
+  function strengthen(
+    state: DesktopAutoRunState,
+    original: DesktopAutoRunState,
+    target?: DesktopAutoRunState
+  ) {
     const prior = find(state);
-    if (prior && compareRunProgress(prior.state, state) === "newer") prior.state = state;
+    const order = compareRunProgress(prior?.state ?? original, state);
+    if (order !== "newer" && order !== "equal") return;
+    const terminal = isResourceTerminalAutoRunPhase(state.phase);
+    if (prior) {
+      if (order === "newer") prior.state = state;
+      if (terminal) prior.terminalReceipt = true;
+    } else if (terminal) remember({ state, witnessed: false, terminalReceipt: true }, target);
   }
-  function observe(state: DesktopAutoRunState, target?: DesktopAutoRunState, eventType?: string) {
-    const prior = find(state);
+  function observe(
+    state: DesktopAutoRunState,
+    target?: DesktopAutoRunState,
+    eventType?: string,
+    prior = find(state)
+  ) {
     if (prior) {
       if (eventType) {
         prior.witnessed = true;
         if (acceptsRunEvent(prior.state, state, eventType)) prior.state = state;
       } else prior.state = mergeRunEvidence(prior.state, state);
-      return prior.state;
+      return prior;
     }
-    observations.push({ state, witnessed: eventType !== undefined });
+    return remember({ state, witnessed: eventType !== undefined, terminalReceipt: false }, target);
+  }
+  function remember(observation: Observation, target?: DesktopAutoRunState) {
+    observations.push(observation);
     if (observations.length > maximumUnconfirmedExecutions) {
       const active = target && find(target);
-      const oldest = observations
-        .filter((entry) => entry !== active)
+      const available = observations.filter((entry) => entry !== active);
+      const strength = (entry: Observation) =>
+        Number(isResourceTerminalAutoRunPhase(entry.state.phase)) + Number(entry.terminalReceipt);
+      const weakest = Math.min(...available.map(strength));
+      const candidates = available.filter((entry) => strength(entry) === weakest);
+      const oldest = candidates
         .map(({ state }) => state.startedAt)
         .reduce((min, time) => (time < min ? time : min));
       if (!compactedThrough || oldest > compactedThrough) compactedThrough = oldest;
       observations = observations.filter((entry) => {
         const { state } = entry;
-        if (entry === active || state.startedAt > oldest) return true;
+        if (!candidates.includes(entry) || state.startedAt > oldest) return true;
+        if (entry.rejectedBefore !== undefined) {
+          compactedRejections = {
+            before: Math.max(compactedRejections?.before ?? 0, entry.rejectedBefore),
+            through:
+              compactedRejections && compactedRejections.through > oldest
+                ? compactedRejections.through
+                : oldest
+          };
+        }
         if (
           isResourceTerminalAutoRunPhase(state.phase) &&
           (!terminalThrough || oldest > terminalThrough)
@@ -103,7 +193,7 @@ export function createAutoRunEvidence() {
         return false;
       });
     }
-    return state;
+    return observation;
   }
   function advance(owner: DesktopAutoRunState) {
     const displaced: DesktopAutoRunState[] = [];
@@ -115,6 +205,8 @@ export function createAutoRunEvidence() {
       }
       return state.startedAt > owner.startedAt;
     });
+    if (compactedRejections && owner.startedAt > compactedRejections.through)
+      compactedRejections = undefined;
     if (terminalThrough && owner.startedAt > terminalThrough) terminalThrough = undefined;
     if (compactedThrough && owner.startedAt > compactedThrough) compactedThrough = undefined;
     if (resetThrough && owner.startedAt > resetThrough) resetThrough = undefined;
@@ -125,6 +217,7 @@ export function createAutoRunEvidence() {
     if (reset && compactedThrough && (!resetThrough || compactedThrough > resetThrough))
       resetThrough = compactedThrough;
     compactedThrough = undefined;
+    compactedRejections = undefined;
     observations = [];
     terminalThrough = undefined;
     return previous;
@@ -137,6 +230,8 @@ export function createAutoRunEvidence() {
   return {
     find,
     hasConflict,
+    rejectHandoff,
+    rejectsRead,
     observe,
     strengthen,
     canRestore,
