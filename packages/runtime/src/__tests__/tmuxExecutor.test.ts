@@ -1,13 +1,15 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTmuxSessionInfo,
   isTmuxAvailable,
   killActiveTmuxSessions,
   killTmuxSessionsForRun,
+  tmuxSessionsForRun,
   runCommandInTmux
 } from "../autoRun/tmuxExecutor.js";
 
@@ -74,6 +76,69 @@ afterEach(async () => {
 });
 
 describe("tmux executor", () => {
+  it.each([
+    "server",
+    "owner"
+  ])("refuses a replaced %s at the terminating request", async (change) => {
+    if (!(await isTmuxAvailable())) return;
+    const dir = await mkdtemp(join(tmpdir(), "pw-tmux-"));
+    tempDirs.push(dir);
+    const socket = join(dir, "s");
+    const binary = execFileSync("which", ["tmux"], { encoding: "utf8" }).trim();
+    const run = (...args: string[]) =>
+      execFileSync(binary, ["-S", socket, ...args], { encoding: "utf8" }).trim();
+    const token = randomUUID();
+    const replacement = randomUUID();
+    const sessionName = "original";
+    const signals = vi.spyOn(process, "kill");
+    try {
+      const pid = Number(
+        run(
+          "new-session",
+          "-d",
+          "-P",
+          "-F",
+          "#{pid}",
+          "-s",
+          sessionName,
+          ";",
+          "set-option",
+          "-t",
+          sessionName,
+          "@planweave_owner",
+          token
+        )
+      );
+      await writeFile(
+        join(dir, "tmux"),
+        `#!/bin/sh
+set -e
+run() { "$TEST_TMUX" -S "$TEST_SOCKET" "$@"; }
+if [ "$3" = kill-session ] || [ "$3" = if-shell ]; then
+  ${change === "server" ? "run kill-server\n  run new-session -d -s original" : ""}
+  run set-option -t original @planweave_owner ${replacement}
+fi
+exec "$TEST_TMUX" -S "$TEST_SOCKET" "$@"
+`,
+        { mode: 0o700 }
+      );
+      vi.stubEnv("TEST_TMUX", binary);
+      vi.stubEnv("TEST_SOCKET", socket);
+      vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+      await expect(
+        killTmuxSessionsForRun("owner", [{ sessionName, token, server: { pid, socket } }])
+      ).rejects.toThrow("ownership");
+      expect(run("show-options", "-t", sessionName, "-v", "@planweave_owner")).toBe(replacement);
+      expect(
+        signals.mock.calls.filter(([, signal]) => signal === "SIGTERM" || signal === "SIGKILL")
+      ).toHaveLength(0);
+    } finally {
+      signals.mockRestore();
+      vi.unstubAllEnvs();
+      spawnSync(binary, ["-S", socket, "kill-server"], { timeout: 3000 });
+    }
+  });
+
   it("does not create a session when tmux monitoring is disabled", async () => {
     const dir = await mkdtemp(join(tmpdir(), "planweave-tmux-disabled-"));
     tempDirs.push(dir);
@@ -294,6 +359,18 @@ describe("tmux executor", () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 250));
+    const [owner] = tmuxSessionsForRun("AUTO-RUN-A");
+    if (!owner?.server) throw Error("Missing original tmux server");
+    for (const server of [
+      undefined,
+      { ...owner.server, socket: `${owner.server.socket}.different` },
+      { ...owner.server, pid: owner.server.pid + 1 }
+    ]) {
+      await expect(killTmuxSessionsForRun("AUTO-RUN-A", [{ ...owner, server }])).rejects.toThrow(
+        "original tmux server"
+      );
+      expect(await hasTmuxSession(owner.sessionName)).toBe(true);
+    }
     await expect(killTmuxSessionsForRun("AUTO-RUN-A")).resolves.toEqual([runATmux!.sessionName]);
     await expect(runA).resolves.toMatchObject({ exitCode: 130, timedOut: false });
     await expect(killActiveTmuxSessions()).resolves.toContain(runBTmux!.sessionName);

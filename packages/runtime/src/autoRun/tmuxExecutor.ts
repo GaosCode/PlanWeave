@@ -1,8 +1,8 @@
 import { beginExecutorResultsWriter } from "./executorResultsLifecycle.js";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { isNodeFileNotFoundError, optionalStat } from "../fs/optionalFile.js";
 import {
   agentProcessEnv,
@@ -17,7 +17,11 @@ export type TmuxSessionInfo = {
   readOnlyAttachCommand: string;
 };
 
+type TmuxServer = { socket: string; pid: number };
+
 type ActiveTmuxSessionRecord = {
+  server?: TmuxServer;
+  token: string;
   sessionName: string;
   tmuxOwnerRunId?: string;
 };
@@ -97,142 +101,171 @@ async function runCommand(
   });
 }
 
-async function hasTmuxSession(sessionName: string): Promise<boolean> {
-  const result = await runCommand("tmux", ["has-session", "-t", sessionName]);
+async function hasTmuxSession(sessionName: string, socket: string): Promise<boolean> {
+  const result = await runCommand("tmux", ["-S", socket, "has-session", "-t", sessionName]);
   return result.exitCode === 0;
 }
 
-function trySignalProcess(pid: number, signal: NodeJS.Signals): boolean {
-  try {
-    process.kill(pid, signal);
-    return true;
-  } catch {
-    return false;
-  }
-}
+type TmuxTarget = TmuxServer & { sessionName: string; token: string };
 
-function signalProcessGroupOrProcess(pid: number, signal: NodeJS.Signals): void {
-  if (!trySignalProcess(-pid, signal)) {
-    trySignalProcess(pid, signal);
-  }
-}
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function tmuxPanePid(sessionName: string): Promise<number | null> {
+async function tmuxPanePid({
+  sessionName,
+  socket,
+  pid: serverPid,
+  token
+}: TmuxTarget): Promise<number | null> {
   const result = await runCommand("tmux", [
+    "-S",
+    socket,
     "display-message",
     "-p",
     "-t",
     sessionName,
-    "#{pane_pid}"
+    "#{session_id}\t#{pid}\t#{@planweave_owner}\t#{pane_pid}"
   ]);
-  if (result.exitCode !== 0) {
-    return null;
-  }
-  const pid = Number.parseInt(result.stdout.trim(), 10);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
+  if (result.exitCode !== 0) return null;
+  const [session, server, owner, pane] = result.stdout.trimEnd().split("\t");
+  if (session !== sessionName) return null;
+  if (server !== String(serverPid) || owner !== token)
+    throw new Error("Cannot confirm original tmux session ownership.");
+  const pid = Number(pane);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
-async function descendantPids(rootPid: number): Promise<number[]> {
-  const result = await runCommand("ps", ["-axo", "pid=,ppid="]);
-  if (result.exitCode !== 0) {
-    return [];
+type PaneProcess = { pid: number; parent: number; started: string };
+
+async function processSnapshot() {
+  const result = await runCommand("ps", ["-axo", "pid=,ppid=,lstart="]);
+  if (result.exitCode !== 0)
+    throw new Error(result.stderr || "Cannot inspect tmux process ownership.");
+  const processes = new Map<number, PaneProcess>();
+  for (const row of result.stdout.trim().split("\n")) {
+    const [id, parent, ...start] = row.trim().split(/\s+/);
+    const pid = Number(id);
+    if (Number.isSafeInteger(pid) && pid > 0 && start.length)
+      processes.set(pid, { pid, parent: Number(parent), started: start.join(" ") });
   }
-  const childrenByParent = new Map<number, number[]>();
-  for (const line of result.stdout.split("\n")) {
-    const [pidText, ppidText] = line.trim().split(/\s+/);
-    const pid = Number.parseInt(pidText, 10);
-    const ppid = Number.parseInt(ppidText, 10);
-    if (!Number.isInteger(pid) || !Number.isInteger(ppid)) {
-      continue;
+  return processes;
+}
+
+async function paneProcesses(panePid: number) {
+  const snapshot = await processSnapshot();
+  const children = new Map<number, PaneProcess[]>();
+  for (const child of snapshot.values()) {
+    const group = children.get(child.parent) ?? [];
+    group.push(child);
+    children.set(child.parent, group);
+  }
+  const root = snapshot.get(panePid);
+  if (!root) throw new Error("Cannot confirm tmux pane process.");
+  const tree = [root];
+  for (const member of tree) tree.push(...(children.get(member.pid) ?? []));
+  return tree.reverse();
+}
+
+async function signalPaneProcesses(tree: PaneProcess[], signal: NodeJS.Signals) {
+  const current = await processSnapshot();
+  for (const { pid, started } of tree) {
+    if (current.get(pid)?.started !== started) continue;
+    try {
+      process.kill(pid, signal);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
     }
-    const children = childrenByParent.get(ppid) ?? [];
-    children.push(pid);
-    childrenByParent.set(ppid, children);
   }
-  const descendants: number[] = [];
-  const queue = [...(childrenByParent.get(rootPid) ?? [])];
-  while (queue.length > 0) {
-    const pid = queue.shift()!;
-    descendants.push(pid);
-    queue.push(...(childrenByParent.get(pid) ?? []));
-  }
-  return descendants;
 }
 
-async function terminateTmuxSession(
-  sessionName: string,
-  confirmedStopped?: () => void
-): Promise<boolean> {
-  const panePid = await tmuxPanePid(sessionName);
-  const pids = panePid === null ? [] : [panePid, ...(await descendantPids(panePid))];
-  for (const pid of pids.slice().reverse()) {
-    signalProcessGroupOrProcess(pid, "SIGTERM");
-  }
-  const killedSession = await runCommand("tmux", ["kill-session", "-t", sessionName]);
+async function terminateTmuxSession(target: TmuxTarget, confirmedStopped?: () => void) {
+  const { sessionName, socket, pid, token } = target;
+  const panePid = await tmuxPanePid(target);
+  if (!panePid) return;
+  const tree = await paneProcesses(panePid);
+  const matches = `#{&&:#{==:#{pid},${pid}},#{&&:#{==:#{session_id},${sessionName}},#{&&:#{==:#{@planweave_owner},${token}},#{==:#{pane_pid},${panePid}}}}}`;
+  const result = await runCommand("tmux", [
+    "-S",
+    socket,
+    "if-shell",
+    "-F",
+    "-t",
+    sessionName,
+    matches,
+    `display-message -p confirmed ; kill-session -t '${sessionName}'`,
+    "display-message -p refused"
+  ]);
+  if (result.exitCode !== 0 || result.stdout.trim() !== "confirmed")
+    throw new Error(result.stderr.trim() || "Cannot confirm original tmux session ownership.");
+  await signalPaneProcesses(tree, "SIGTERM");
   await sleep(TMUX_TERMINATE_FORCE_KILL_GRACE_MS);
-  for (const pid of pids.slice().reverse()) {
-    if (isProcessAlive(pid)) {
-      signalProcessGroupOrProcess(pid, "SIGKILL");
-    }
+  await signalPaneProcesses(tree, "SIGKILL");
+  if (confirmedStopped && !(await hasTmuxSession(sessionName, socket))) {
+    const current = await processSnapshot();
+    if (tree.every(({ pid, started }) => current.get(pid)?.started !== started)) confirmedStopped();
   }
-  if (await hasTmuxSession(sessionName)) {
-    await runCommand("tmux", ["kill-session", "-t", sessionName]);
-  }
-  if (
-    confirmedStopped &&
-    pids.length > 0 &&
-    pids.every((pid) => {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (error) {
-        return error instanceof Error && "code" in error && error.code === "ESRCH";
-      }
-    }) &&
-    !(await hasTmuxSession(sessionName))
-  )
-    confirmedStopped?.();
-  return killedSession.exitCode === 0 || pids.length > 0;
 }
 
 export async function killActiveTmuxSessions(): Promise<string[]> {
-  const sessionNames = [...activeTmuxSessions.keys()];
-  const killed: string[] = [];
-  await Promise.all(
-    sessionNames.map(async (sessionName) => {
-      const terminated = await terminateTmuxSession(sessionName);
-      activeTmuxSessions.delete(sessionName);
-      if (terminated) {
-        killed.push(sessionName);
-      }
-    })
-  );
-  return killed;
+  return killOwnedTmuxSessions([...activeTmuxSessions.values()]);
 }
 
-export async function killTmuxSessionsForRun(runId: string): Promise<string[]> {
-  const records = [...activeTmuxSessions.values()].filter(
-    (record) => record.tmuxOwnerRunId === runId
-  );
-  const killed: string[] = [];
-  await Promise.all(
-    records.map(async (record) => {
-      const terminated = await terminateTmuxSession(record.sessionName);
-      activeTmuxSessions.delete(record.sessionName);
-      if (terminated) {
-        killed.push(record.sessionName);
+export function tmuxSessionsForRun(runId: string) {
+  return [...activeTmuxSessions.values()]
+    .filter((record) => record.tmuxOwnerRunId === runId)
+    .map(({ sessionName, token, server }) => ({ sessionName, token, server }));
+}
+
+async function ownedTmuxTarget({ token, server }: ActiveTmuxSessionRecord) {
+  if (!server) throw new Error("Missing original tmux server identity.");
+  const { socket, pid } = server;
+  const listed = await runCommand("tmux", [
+    "list-sessions",
+    "-F",
+    "#{socket_path}\t#{pid}\t#{session_id}\t#{@planweave_owner}"
+  ]);
+  if (listed.exitCode !== 0) {
+    const reason = listed.stderr.trim();
+    if (
+      reason === `no server running on ${socket}` ||
+      reason === `error connecting to ${socket} (No such file or directory)`
+    ) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return null;
+        throw error;
       }
-    })
-  );
+    }
+    throw new Error(reason || "Cannot confirm tmux session ownership.");
+  }
+  const rows = listed.stdout.trimEnd().split("\n");
+  if (rows.some((row) => !row.startsWith(`${socket}\t${pid}\t`)))
+    throw new Error("Cannot verify original tmux server. Retry Stop on the original server.");
+  const ids = rows.filter((line) => line.endsWith(`\t${token}`)).map((line) => line.split("\t")[2]);
+  if (ids.length === 0) return null;
+  if (ids.length !== 1 || !ids[0] || !/^\$\d+$/.test(ids[0]))
+    throw new Error("Ambiguous tmux session ownership.");
+  return { socket, pid, token, sessionName: ids[0] };
+}
+
+export async function killTmuxSessionsForRun(
+  runId: string,
+  records: ActiveTmuxSessionRecord[] = tmuxSessionsForRun(runId)
+): Promise<string[]> {
+  return killOwnedTmuxSessions(records);
+}
+
+async function killOwnedTmuxSessions(records: ActiveTmuxSessionRecord[]) {
+  const killed: string[] = [];
+  for (const record of records) {
+    const target = await ownedTmuxTarget(record);
+    if (target) {
+      await terminateTmuxSession(target);
+      if (await ownedTmuxTarget(record))
+        throw new Error(`Could not release tmux session ${record.sessionName}`);
+      killed.push(record.sessionName);
+    }
+    if (activeTmuxSessions.get(record.sessionName)?.token === record.token)
+      activeTmuxSessions.delete(record.sessionName);
+  }
   return killed;
 }
 
@@ -426,9 +459,27 @@ exit "$runner_exit"
   );
   await chmod(scriptPath, 0o755);
 
+  const token = randomUUID();
   const started = await runCommand(
     "tmux",
-    ["new-session", "-d", "-s", options.tmux.sessionName, "-c", options.cwd, scriptPath],
+    [
+      "new-session",
+      "-P",
+      "-F",
+      "#{pid}\t#{socket_path}",
+      "-d",
+      "-s",
+      options.tmux.sessionName,
+      "-c",
+      options.cwd,
+      scriptPath,
+      ";",
+      "set-option",
+      "-t",
+      options.tmux.sessionName,
+      "@planweave_owner",
+      token
+    ],
     options.cwd
   );
   if (started.exitCode !== 0) {
@@ -436,11 +487,18 @@ exit "$runner_exit"
       started.stderr.trim() || `tmux failed to start session '${options.tmux.sessionName}'.`
     );
   }
+  const [pidText, socket] = started.stdout.trimEnd().split("\t");
+  const pid = Number(pidText);
+  if (!socket || !isAbsolute(socket) || !Number.isSafeInteger(pid) || pid <= 0)
+    throw new Error("Cannot identify the original tmux server.");
   const finishResultsWriter = beginExecutorResultsWriter();
-  activeTmuxSessions.set(options.tmux.sessionName, {
+  const record = {
+    token,
+    server: { pid, socket },
     sessionName: options.tmux.sessionName,
     tmuxOwnerRunId: options.tmux.tmuxOwnerRunId
-  });
+  };
+  activeTmuxSessions.set(options.tmux.sessionName, record);
 
   let stdoutOffset = 0;
   let stderrOffset = 0;
@@ -448,7 +506,8 @@ exit "$runner_exit"
   try {
     while (!(await tmuxPathExists(donePath))) {
       if (options.signal?.aborted) {
-        await terminateTmuxSession(options.tmux.sessionName, finishResultsWriter);
+        const target = await ownedTmuxTarget(record);
+        if (target) await terminateTmuxSession(target, finishResultsWriter);
         return {
           stdoutPath: options.stdoutPath,
           stderrPath: options.stderrPath,
@@ -480,7 +539,7 @@ exit "$runner_exit"
           limitBytes: options.maxStderrBytes
         };
       }
-      if (!(await hasTmuxSession(options.tmux.sessionName))) {
+      if (!(await hasTmuxSession(options.tmux.sessionName, socket))) {
         await waitForDoneFile(donePath);
         const finalStdoutTail = await flushTail({
           path: options.stdoutPath,
@@ -552,10 +611,12 @@ exit "$runner_exit"
       limitExceeded
     };
   } catch (error) {
-    await terminateTmuxSession(options.tmux.sessionName, finishResultsWriter);
+    const target = await ownedTmuxTarget(record);
+    if (target) await terminateTmuxSession(target, finishResultsWriter);
     throw error;
   } finally {
     await writeFile(releasePath, "release\n", "utf8").catch(() => undefined);
-    activeTmuxSessions.delete(options.tmux.sessionName);
+    if (activeTmuxSessions.get(options.tmux.sessionName)?.token === token)
+      activeTmuxSessions.delete(options.tmux.sessionName);
   }
 }
