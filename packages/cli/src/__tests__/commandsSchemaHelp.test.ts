@@ -167,10 +167,13 @@ it.each([
     expect(block.retryRelease).toMatchObject({
       description: expect.stringMatching(/optional.*remote.*(ready|planned)/i),
       owner: expect.stringMatching(/SHA-256/i),
+      attempt: expect.stringMatching(/optional.*SHA-256.*legacy/i),
       version: expect.stringMatching(/UUID.*SHA-256/i)
     });
     expect(formatSchemaHelp(topic)).toContain('"blockedRecordId"');
     expect(formatSchemaHelp(topic)).toContain('"retryRelease"');
+    expect(block.retryClaim).toMatch(/optional.*SHA-256.*remote operation/i);
+    expect(formatSchemaHelp(topic)).toContain('"retryClaim"');
   } finally {
     log.mockRestore();
   }

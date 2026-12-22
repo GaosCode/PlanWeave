@@ -705,7 +705,7 @@ export class CanvasRuntimeService {
       case "inspect":
         return runtime.inspect(remoteBlockInspectInputSchema.parse(operation.input));
       case "claim": {
-        const input = remoteBlockClaimInputSchema.parse(operation.input);
+        const input = remoteBlockClaimInputSchema.omit({ retry: true }).parse(operation.input);
         this.beginCommit(command, active, operation.runtimeLeaseId);
         return runtime.claim(input);
       }

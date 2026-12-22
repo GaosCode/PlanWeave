@@ -1,3 +1,4 @@
+import { remoteRetryVersionSchema } from "./remoteRetry.js";
 import { z } from "zod";
 import {
   blockStatuses,
@@ -39,9 +40,14 @@ export const blockStateSchema = z
     blockedReason: z.string().nullable().optional(),
     blockedRecordId: z.uuid().optional(),
     retryRelease: z
-      .object({ owner: z.hash("sha256"), version: z.union([z.uuid(), z.hash("sha256")]) })
+      .object({
+        owner: z.hash("sha256"),
+        version: remoteRetryVersionSchema,
+        attempt: z.hash("sha256").optional()
+      })
       .strict()
       .optional(),
+    retryClaim: z.hash("sha256").optional(),
     divergenceReason: z.string().nullable().optional(),
     completionReason: z.enum(["passed", "max_cycles_reached"]).nullable().optional(),
     passedWorkRevision: z.string().nullable().optional(),
@@ -52,6 +58,13 @@ export const blockStateSchema = z
   })
   .strict()
   .superRefine((block, context) => {
+    if (block.retryClaim && (!block.remoteOwnership || block.retryRelease)) {
+      context.addIssue({
+        code: "custom",
+        path: ["retryClaim"],
+        message: "A consumed retry requires remote ownership and no pending release."
+      });
+    }
     if (block.submissionRunId && !block.submissionAttemptId) {
       context.addIssue({
         code: "custom",

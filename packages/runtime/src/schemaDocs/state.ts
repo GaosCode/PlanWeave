@@ -47,9 +47,13 @@ export const stateSchemaDocument: SchemaDocument<"state"> = {
           description:
             "Optional remote retry receipt on a ready or planned block. Correlates a release with its run until claim, reset or a new block. Legacy records may omit it. It cannot authorize another release.",
           owner: "SHA-256 digest of the releasing run snapshot",
+          attempt:
+            "Optional SHA-256 digest binding the project, canvas, execution and retry request. Legacy releases without it cannot authorize a remote retry.",
           version:
             "UUID of the released blocked record or SHA-256 snapshot digest for a legacy record"
         },
+        retryClaim:
+          "Optional SHA-256 receipt for replaying the same retry and remote operation. Consumes retryRelease on claim and expires when remote ownership ends.",
         divergenceReason: "string | null, optional",
         completionReason: ["passed", "max_cycles_reached", null],
         passedWorkRevision: "string | null, optional",

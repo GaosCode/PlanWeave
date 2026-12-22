@@ -1,3 +1,4 @@
+export { remoteRetryClaimSchema, type RemoteRetryClaim } from "./schema/remoteRetry.js";
 export {
   captureAutoRunRetry,
   checkAutoRunRetry,

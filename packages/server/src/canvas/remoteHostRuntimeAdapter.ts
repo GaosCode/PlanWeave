@@ -690,7 +690,7 @@ export class RemoteHostCanvasRuntimeAdapter
         );
       },
       claim: async (rawInput) => {
-        const input = remoteBlockClaimInputSchema.parse(rawInput);
+        const input = remoteBlockClaimInputSchema.omit({ retry: true }).parse(rawInput);
         return parseGenericResult(
           await call({
             operation: "claim",

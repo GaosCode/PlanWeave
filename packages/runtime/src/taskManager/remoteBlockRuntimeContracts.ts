@@ -1,3 +1,4 @@
+import { remoteRetryClaimSchema } from "../schema/remoteRetry.js";
 import {
   artifactRefSchema,
   blockRefSchema,
@@ -143,6 +144,7 @@ export const remoteBlockDispatchCandidateSchema = z
 
 export const remoteBlockClaimInputSchema = z
   .object({
+    retry: remoteRetryClaimSchema.optional(),
     ref: blockRefSchema,
     operationId: opaqueIdentifierSchema,
     controlPlane: remoteExecutionControlPlaneSchema,

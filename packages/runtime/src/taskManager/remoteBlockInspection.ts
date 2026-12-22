@@ -1,3 +1,5 @@
+import type { RemoteRetryClaim } from "../schema/remoteRetry.js";
+import { assertRemoteRetryClaim } from "./remoteRetryClaim.js";
 import type { PackageWorkspaceRef } from "../types.js";
 import { releaseCurrentBlockPointers } from "./blockStatusMutations.js";
 import { commandCanvasIdForWorkspace } from "./canvasCommandScope.js";
@@ -116,9 +118,12 @@ export async function assertRemoteBlockDispatchable(
 
 export async function assertRemoteBlockDispatchableInWorkspace(
   projectRoot: PackageWorkspaceRef,
-  ref: string
+  ref: string,
+  retry?: RemoteRetryClaim
 ): Promise<void> {
-  await assertRemoteBlockDispatchable(await loadRuntimeReadonly({ projectRoot }), ref);
+  const context = await loadRuntimeReadonly({ projectRoot });
+  if (retry) await assertRemoteRetryClaim(context, ref, retry);
+  await assertRemoteBlockDispatchable(context, ref);
 }
 
 export async function inspectRemoteBlockCandidate(

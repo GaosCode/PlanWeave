@@ -532,6 +532,7 @@ export function withoutRemoteBlockOwnership(
 export function clearRemoteBlockOperationState(blockState: BlockState): BlockState {
   const {
     retryRelease: _release,
+    retryClaim: _claim,
     remoteOwnership: _remoteOwnership,
     remoteInterruption: _remoteInterruption,
     remoteRetryReceipt: _remoteRetryReceipt,

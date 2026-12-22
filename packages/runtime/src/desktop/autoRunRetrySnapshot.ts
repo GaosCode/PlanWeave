@@ -1,3 +1,4 @@
+import type { RemoteRetryClaim } from "../schema/remoteRetry.js";
 import { readLatestAutoRunStatePointer } from "./runStatePointer.js";
 import { listPersistedAutoRunStates, readRawPersistedAutoRunState } from "./runStateRepository.js";
 import { sameAutoRunOwner } from "./autoRunIdentity.js";
@@ -27,6 +28,36 @@ export function retryReleaseOwner(state: DesktopAutoRunState) {
       ])
     )
     .digest("hex");
+}
+
+export async function remoteRetryRelease(
+  workspace: ProjectWorkspace,
+  ref: string,
+  retry: RemoteRetryClaim
+) {
+  const { current, effective } = await readRetryRuns(workspace, retry.runId);
+  if (!current || !effective || effective.runId !== retry.runId || retryRef(effective) !== ref)
+    throw new Error("auto_run_retry_stale");
+  const owner = retryReleaseOwner(effective);
+  const attempt = createHash("sha256")
+    .update(
+      JSON.stringify([
+        workspace.id,
+        workspace.rootPath,
+        workspace.projectCreatedAt,
+        workspace.stateFile,
+        workspace.packageStorageIdentity,
+        workspace.resultsStorageIdentity,
+        ref,
+        owner,
+        retryReleaseOwner(current),
+        retry.runVersion,
+        retry.version,
+        retry.requestId
+      ])
+    )
+    .digest("hex");
+  return { owner, version: retry.version, attempt };
 }
 
 export async function readBlockedRecord(
@@ -83,6 +114,7 @@ export function effectiveAutoRunForCanvas(
 
 export async function readRetryRuns(workspace: ProjectWorkspace, runId?: string) {
   const pointer = await readLatestAutoRunStatePointer(workspace);
+  if (pointer && !pointer.selectedRunId) return { current: null, effective: null };
   const current = pointer?.selectedRunId
     ? await readRawPersistedAutoRunState(workspace, pointer.selectedRunId)
     : (await listPersistedAutoRunStates(workspace))[0];

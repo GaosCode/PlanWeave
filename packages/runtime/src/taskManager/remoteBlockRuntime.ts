@@ -1,3 +1,4 @@
+import { assertRemoteRetryClaim } from "./remoteRetryClaim.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveResultsPath } from "./resultPaths.js";
@@ -223,6 +224,11 @@ export function createRemoteBlockRuntimePort(options: {
     claim: async (rawInput) => {
       const input = remoteBlockClaimInputSchema.parse(rawInput);
       return withLock(async (context) => {
+        if (input.retry && (input.controlPlane !== "owner" || input.restoration))
+          throw new Error("auto_run_retry_stale");
+        const retryClaim = input.retry
+          ? await assertRemoteRetryClaim(context, input.ref, input.retry, input.operationId)
+          : undefined;
         const projectGuard = await createProjectGraphClaimGuard(context);
         if (projectGuard.invalidGraphReason !== null) {
           throw new RemoteBlockRuntimeError(
@@ -279,7 +285,7 @@ export function createRemoteBlockRuntimePort(options: {
             `Inspected source for '${input.ref}' is no longer current.`
           );
         }
-        context.state.blocks[input.ref] = prepared;
+        context.state.blocks[input.ref] = { ...prepared, retryRelease: undefined, retryClaim };
         if (reviewForm?.kind === "resume") {
           const clearCurrentFeedback = Boolean(
             context.state.currentFeedbackId &&
