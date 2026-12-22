@@ -12,8 +12,14 @@ export type OwnerRecoveryErrors = {
 
 export type OwnerRecovery = {
   retries: NonNullable<DesktopWorkspaceExecutionCancellationRecovery["pendingOwnerRetries"]>;
-  replace?: (message: string | null) => void;
+  notice?: { blockRef: string; message: string; replace?: (message: string | null) => void };
 };
+
+function clearNotice(owner?: OwnerRecovery) {
+  if (!owner?.notice) return;
+  owner.notice.replace?.(null);
+  delete owner.notice;
+}
 
 export function rememberOwnerRecovery(
   pending: Map<string, OwnerRecovery>,
@@ -24,27 +30,43 @@ export function rememberOwnerRecovery(
   const previous = pending.get(key);
   const retries = recovered.pendingOwnerRetries;
   if (!retries?.length) {
-    previous?.replace?.(null);
+    clearNotice(previous);
     pending.delete(key);
     return;
   }
-  const current: OwnerRecovery = { retries, replace: previous?.replace };
+  const current: OwnerRecovery = { retries, notice: previous?.notice };
   pending.set(key, current);
-  const failed = retries.find((item) => item.error);
-  const prior = previous?.retries.find((item) => item.error);
-  if (!failed || !errors) {
-    current.replace?.(null);
-    current.replace = undefined;
-    return;
-  }
-  if (failed.blockRef === prior?.blockRef && failed.error === prior.error) return;
+  const failed =
+    retries.find((item) => item.blockRef === current.notice?.blockRef && item.error) ??
+    retries.find((item) => item.error);
+  if (!failed || !errors) return clearNotice(current);
+  publishNotice(current, failed, errors, false);
+}
+
+function publishNotice(
+  current: OwnerRecovery,
+  failed: OwnerRecovery["retries"][number],
+  errors: OwnerRecoveryErrors,
+  onLaunch: boolean
+) {
   const message = `owner_recovery_pending:${failed.error}:${failed.blockRef}`;
-  if (current.replace) return current.replace(message);
-  if (!errors.captureErrorClear) return errors.setError(message);
+  const notice = { blockRef: failed.blockRef, message };
+  if (!onLaunch || !errors.captureErrorClear) {
+    if (current.notice?.message === message) return;
+    if (current.notice?.replace) {
+      const { replace } = current.notice;
+      current.notice = { ...notice, replace };
+      return replace(message);
+    }
+  }
+  if (!errors.captureErrorClear) {
+    current.notice = notice;
+    return errors.setError(message);
+  }
   errors.captureErrorClear("backgroundIfClear")(
     () => errors.setError(message),
     (replace) => {
-      current.replace = replace;
+      current.notice = { ...notice, replace };
     }
   );
 }
@@ -74,15 +96,18 @@ export function useWorkspaceOwnerRecovery(
     return () => {
       disposed = true;
       clearTimeout(timer);
+      clearNotice(pendingOwnerRefs.current.get(executionScopeIdentity));
     };
   }, [executionScopeIdentity, recoveryLocatorKey, pendingOwnerRefs]);
 }
-export function recoveringOwnerInScope(
+export function blockPendingOwnerLaunch(
   refs: OwnerRecovery | undefined,
   scope: DesktopAutoRunScope,
-  graph: DesktopGraphViewModel
+  graph: DesktopGraphViewModel,
+  errors: OwnerRecoveryErrors
 ) {
-  return refs?.retries.some(
+  if (!refs) return false;
+  const matches = refs.retries.filter(
     ({ blockRef: ref }) =>
       scope.kind === "project" ||
       (scope.kind === "block"
@@ -91,4 +116,9 @@ export function recoveringOwnerInScope(
             (task) => task.taskId === scope.taskId && task.blocks.some((block) => block.ref === ref)
           ))
   );
+  if (!matches.length) return false;
+  const failed = matches.find((item) => item.error);
+  if (failed) publishNotice(refs, failed, errors, true);
+  else errors.setError("agent_endpoint_scope_run_already_active");
+  return true;
 }

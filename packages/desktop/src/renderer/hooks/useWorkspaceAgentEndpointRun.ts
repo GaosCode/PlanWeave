@@ -3,7 +3,7 @@ import {
   type OwnerRecovery,
   type OwnerRecoveryErrors,
   rememberOwnerRecovery,
-  recoveringOwnerInScope
+  blockPendingOwnerLaunch
 } from "./useWorkspaceOwnerRecovery";
 import { workspaceSelectionStart } from "../collaboration/workspaceSelectionStart";
 import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
@@ -438,12 +438,15 @@ export function useWorkspaceAgentEndpointRun(
       )
         return;
       if (!input.graph || !input.selectedCanvasId) return;
+      const owner = pendingOwnerRefs.current.get(executionScopeIdentity);
       if (
-        recoveringOwnerInScope(
-          pendingOwnerRefs.current.get(executionScopeIdentity),
-          scope,
-          input.graph
-        ) ||
+        blockPendingOwnerLaunch(owner, scope, input.graph, {
+          setError: input.setError,
+          captureErrorClear: input.captureErrorClear
+        })
+      )
+        return;
+      if (
         recoveryUnconfirmed.current.has(executionScopeIdentity) ||
         retainedRuns.current.has(executionScopeIdentity)
       ) {
@@ -958,6 +961,7 @@ export function useWorkspaceAgentEndpointRun(
     [
       api,
       executionScopeIdentity,
+      input.captureErrorClear,
       input.activeProjectId,
       input.agentEndpoints,
       input.collaborationController,

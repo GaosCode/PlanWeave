@@ -4,7 +4,13 @@ import { act, renderHook } from "@testing-library/react";
 import { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
 import type { RemoteOperationObservation } from "@planweave-ai/collaboration-protocol/remote-run";
 import { describe, expect, it, vi } from "vitest";
-import { operation, renderRun } from "./workspaceAgentEndpointRunTestFixture";
+import { deferred } from "./helpers/desktopProjectFixtures";
+import { useWorkspaceAgentEndpointRun } from "../renderer/hooks/useWorkspaceAgentEndpointRun";
+import type {
+  DesktopWorkspaceExecutionCancellationRecovery as Recovery,
+  PlanWeaveWorkspaceExecutionApi
+} from "../shared/workspaceExecution";
+import { graph, project, operation, renderRun } from "./workspaceAgentEndpointRunTestFixture";
 
 describe("workspace Agent Endpoint cancellation", () => {
   const message = "owner_recovery_pending:offline:T-001#B-001";
@@ -377,5 +383,229 @@ describe("workspace Agent Endpoint cancellation", () => {
     );
     expect(lifecycle.onCancelled).toHaveBeenCalledOnce();
     expect(setError).not.toHaveBeenCalled();
+  });
+});
+
+describe("local owner recovery identity", () => {
+  const initial = { canvasId: "canvas-main", operatorProfileId: "op1", humanPrincipalId: "human" };
+  const blockRef = "T-001#B-001";
+  const empty: Recovery = {
+    version: "planweave.workspace-cancellation-recovery/v1",
+    starts: [],
+    sessions: [],
+    pendingOwnerRetries: []
+  };
+  const pending = {
+    ...empty,
+    pendingOwnerRetries: [{ blockRef, error: "remote_observation_unavailable" }]
+  };
+  const message = "owner_recovery_pending:remote_observation_unavailable:T-001#B-001";
+
+  function setup() {
+    vi.useFakeTimers();
+    const first = deferred<Recovery>();
+    const next = deferred<Recovery>();
+    const recover = vi
+      .fn<PlanWeaveWorkspaceExecutionApi["recoverWorkspaceExecutionCancellations"]>()
+      .mockResolvedValue(empty)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise);
+    const workspaceExecutionApi = {
+      recoverWorkspaceExecutionCancellations: recover,
+      cancelWorkspaceExecutionStart: vi.fn(),
+      startWorkspaceExecution: vi.fn(),
+      followWorkspaceExecution: vi.fn(),
+      respondWorkspaceExecution: vi.fn(),
+      cancelWorkspaceExecution: vi.fn(),
+      remoteAcpConversation: vi.fn()
+    };
+    const start = vi.fn(async () => null);
+    const published = vi.fn();
+    const hook = renderHook(
+      ({ canvasId, operatorProfileId, humanPrincipalId }) => {
+        const errors = useDesktopErrorState();
+        const run = useWorkspaceAgentEndpointRun({
+          activeProjectId: graph.projectId,
+          canvasBinding: null,
+          canvasLocator: { kind: "local", projectId: graph.projectId, canvasId },
+          selectedProject: { ...project, activeCanvasId: canvasId },
+          selectedCanvasId: canvasId,
+          graph,
+          operatorProfileId,
+          humanPrincipalId,
+          workspaceExecutionApi,
+          agentEndpoints: [
+            {
+              id: "local:codex",
+              source: "local",
+              executorName: "codex",
+              displayName: "Codex",
+              locationName: "",
+              available: true,
+              unavailableReason: null,
+              capabilities: ["acp.codex"],
+              localExecutorName: "codex"
+            }
+          ],
+          preferences: {},
+          collaborationController: null,
+          runtimeAvailability: { kind: "available" },
+          captureErrorClear: errors.captureErrorClear,
+          setError(value) {
+            published(value);
+            errors.setError(value);
+          }
+        });
+        return { ...errors, run };
+      },
+      { initialProps: initial }
+    );
+    return {
+      ...hook,
+      first,
+      next,
+      recover,
+      published,
+      start,
+      launch: () => hook.result.current.run({ kind: "block", blockRef }, start),
+      close() {
+        hook.unmount();
+        vi.useRealTimers();
+      }
+    };
+  }
+  const poll = () =>
+    act(async () => {
+      await vi.advanceTimersToNextTimerAsync();
+    });
+  it.each([
+    false,
+    true
+  ])("restores only the requested notice on launch after dismissal, additional block %s", async (multiple) => {
+    const h = setup();
+    try {
+      const result = multiple
+        ? {
+            ...empty,
+            pendingOwnerRetries: [
+              { blockRef: "T-002#B-001", error: "offline" },
+              ...pending.pendingOwnerRetries
+            ]
+          }
+        : pending;
+      await act(async () => h.first.resolve(result));
+      expect(h.result.current.error).toBe(
+        multiple ? "owner_recovery_pending:offline:T-002#B-001" : message
+      );
+      act(() => h.result.current.setError("foreground"));
+      await act(h.launch);
+      expect(h.result.current.error).toBe("foreground");
+      act(() => h.result.current.setError(null));
+      h.next.resolve(result);
+      await poll();
+      expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).not.toHaveBeenCalled();
+      expect(h.result.current.error).toBe(message);
+      await act(h.launch);
+      expect(h.published).toHaveBeenCalledTimes(2);
+      h.recover.mockResolvedValueOnce(result);
+      await poll();
+      expect(h.result.current.error).toBe(message);
+      expect(h.start).not.toHaveBeenCalled();
+      if (multiple) {
+        const other = result.pendingOwnerRetries[0];
+        h.recover.mockResolvedValueOnce({
+          ...empty,
+          pendingOwnerRetries: [...result.pendingOwnerRetries].reverse()
+        });
+        await poll();
+        expect(h.result.current.error).toBe(message);
+        h.recover.mockResolvedValueOnce({
+          ...empty,
+          pendingOwnerRetries: [other, { blockRef, error: "unavailable" }]
+        });
+        await poll();
+        expect(h.result.current.error).toBe("owner_recovery_pending:unavailable:T-001#B-001");
+        h.recover.mockResolvedValueOnce({ ...empty, pendingOwnerRetries: [other] });
+        await poll();
+        expect(h.result.current.error).toBe("owner_recovery_pending:offline:T-002#B-001");
+        expect(h.published).toHaveBeenCalledTimes(2);
+        expect(h.start).not.toHaveBeenCalled();
+      }
+      await poll();
+      expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+  it.each([
+    message,
+    "foreground"
+  ])("keeps a newer error across canvas changes: %s", async (error) => {
+    const h = setup();
+    try {
+      await act(async () => {
+        h.first.resolve(pending);
+      });
+      expect(h.result.current.error).toBe(message);
+      act(() => h.result.current.setError(error));
+      h.rerender({ ...initial, canvasId: "other" });
+      await act(async () => {
+        h.next.resolve(empty);
+      });
+      h.recover.mockResolvedValueOnce(pending);
+      h.rerender(initial);
+      await act(async () => {});
+      await act(h.launch);
+      expect(h.start).not.toHaveBeenCalled();
+      await poll();
+      expect(h.result.current.error).toBe(error);
+      expect(h.published).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+  it.each([
+    "stay",
+    "return"
+  ])("publishes a pending failure once per visible canvas: %s", async (mode) => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      if (mode === "return") {
+        h.rerender({ ...initial, canvasId: "other" });
+        await act(async () => {
+          h.next.resolve(empty);
+        });
+      } else h.next.resolve(pending);
+      await act(async () => {
+        h.first.resolve(pending);
+      });
+      if (mode === "return") {
+        expect(h.result.current.error).toBeNull();
+        h.recover.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending);
+        h.rerender(initial);
+        await act(async () => {});
+      }
+      await poll();
+      expect(h.recover.mock.calls.map(([{ locator }]) => locator.canvasId)).toEqual(
+        mode === "return"
+          ? ["canvas-main", "other", "canvas-main", "canvas-main"]
+          : ["canvas-main", "canvas-main"]
+      );
+      expect(h.result.current.error).toBe(message);
+      expect(h.published).toHaveBeenCalledExactlyOnceWith(message);
+      await act(h.launch);
+      expect(h.start).not.toHaveBeenCalled();
+      await poll();
+      expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
   });
 });
