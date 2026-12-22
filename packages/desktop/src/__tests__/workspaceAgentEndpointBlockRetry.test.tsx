@@ -30,7 +30,7 @@ import {
   type DesktopAutoRunState
 } from "@planweave-ai/runtime";
 import { useState, useSyncExternalStore } from "react";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { createTestWorkspace, writeReport } from "../../../runtime/src/__tests__/promptTestHelpers";
 import {
@@ -299,11 +299,10 @@ it.each([
   expect(bridge.startAutoRun).toHaveBeenCalledExactlyOnceWith(h.ref, review, 1, {
     tmuxEnabled: false
   });
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
-    paused.runId,
-    paused.statePath,
-    h.ref.expectedIdentity
-  );
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(paused.runId, paused.statePath, {
+    ...h.ref.expectedIdentity,
+    command: autoRunCommand(paused, "unit")
+  });
   expect(h.previewClaimNext.mock.calls).toEqual([
     [h.ref, review],
     [h.ref, review]
@@ -840,11 +839,10 @@ it("stops only the persisted successor after eventless Runtime summaries overtak
       await pending;
     });
     expect(bridge.getAutoRunState).toHaveBeenCalledExactlyOnceWith(next.runId);
-    expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
-      next.runId,
-      next.statePath,
-      projectInstanceIdentity(selectedProject)
-    );
+    expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+      ...projectInstanceIdentity(selectedProject),
+      command: autoRunCommand(next)
+    });
     for (const run of [first, next])
       expect(await read(run)).toMatchObject({
         runId: run.runId,

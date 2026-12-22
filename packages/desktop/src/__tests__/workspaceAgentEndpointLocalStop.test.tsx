@@ -1,3 +1,4 @@
+import { autoRunCommand } from "@planweave-ai/runtime/browser";
 import { target, sibling, task } from "./helpers/localStopEndpoint";
 import { act, cleanup, render } from "@testing-library/react";
 import type { DesktopAutoRunState, DesktopBridgeApi } from "@planweave-ai/runtime";
@@ -481,7 +482,10 @@ it("does not replay the previous owner when a new run takes over before the repl
   bridge.getAutoRunState.mockResolvedValue(next);
   bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
   await h.stop();
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
 });
 
 it.each([
@@ -524,7 +528,10 @@ it("stops the successor while the previous start reply is still pending", async 
   bridge.getAutoRunState.mockResolvedValue(next);
   bridge.stopAutoRun.mockResolvedValue(stopped);
   await h.stop();
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
   await h.release();
   expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
   expect(h.publish.mock.calls).toEqual([[h.stopped], [next], [stopped]]);
@@ -756,7 +763,10 @@ it.each([
   bridge.getAutoRunState.mockResolvedValue(next);
   bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
   await h.stop();
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
 });
 
 it.each([
@@ -778,11 +788,10 @@ it.each([
     gate.resolve(retained);
     await pending;
   });
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
-    h.running.runId,
-    h.running.statePath,
-    identity
-  );
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(h.running.runId, h.running.statePath, {
+    ...identity,
+    command: autoRunCommand(h.running)
+  });
   expect(h.result.current.autoRunState).toEqual(h.stopped);
   expect(h.setError).not.toHaveBeenCalled();
 });
@@ -908,7 +917,10 @@ it.each([
   const stopped = { ...next, phase: "stopped" as const };
   bridge.stopAutoRun.mockResolvedValue(stopped);
   await h.stop();
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
   await h.release(mode === "reject" ? "superseded" : undefined);
   expect(bridge.stopAutoRun).toHaveBeenCalledOnce();
   expect(h.result.current.autoRunState).toEqual(stopped);
@@ -970,7 +982,10 @@ it.each([
   await h.stop();
   await h.stop();
   await h.release(reject ? "obsolete" : undefined);
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
   expect(h.result.current.autoRunState).toEqual(stopped);
   expect(h.setError).not.toHaveBeenCalled();
 });
@@ -987,7 +1002,10 @@ it("does not compensate a cancelled start after an authoritative handoff", async
   await h.stop();
   await h.release();
   expect(bridge.getAutoRunState).toHaveBeenCalledExactlyOnceWith(next.runId);
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
   expect(h.result.current.autoRunState).toEqual(stopped);
   expect(h.setError).not.toHaveBeenCalled();
 });
@@ -1021,11 +1039,10 @@ it.each([
     bridge.stopAutoRun.mockResolvedValue({ ...next, phase: "stopped" });
     await h.stop();
     await h.stop();
-    expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
-      next.runId,
-      next.statePath,
-      identity
-    );
+    expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+      ...identity,
+      command: autoRunCommand(next)
+    });
   }
   expect(h.setError).not.toHaveBeenCalled();
 });
@@ -1051,7 +1068,7 @@ it.each([
     expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
       h.running.runId,
       h.running.statePath,
-      identity
+      { ...identity, command: autoRunCommand(h.running) }
     );
   } else {
     const c = {
@@ -1109,7 +1126,10 @@ it.each([
   await act(async () => {
     await Promise.all([h.result.current.stopAutoRunClick(), h.result.current.stopAutoRunClick()]);
   });
-  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, identity);
+  expect(bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(next.runId, next.statePath, {
+    ...identity,
+    command: autoRunCommand(next)
+  });
   expect(h.result.current.autoRunState).toEqual({ ...next, phase: "stopped" });
   expect(h.setError).not.toHaveBeenCalled();
 });

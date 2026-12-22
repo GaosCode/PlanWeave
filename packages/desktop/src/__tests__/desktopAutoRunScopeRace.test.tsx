@@ -23,6 +23,7 @@ import {
   registerOwnerChecks,
   verifyRuntimeDiagnostics,
   sessionHarness,
+  controlOwner,
   verifyStoppedIntermediateSession
 } from "./helpers/autoRunSessionHarness";
 import type { AutoRunNextActionDescriptor } from "../renderer/run/autoRunNextActions";
@@ -398,7 +399,7 @@ describe("Desktop Auto Run selection ownership", () => {
     expect(bridge.pauseAutoRun).toHaveBeenCalledWith(
       state.runId,
       state.statePath,
-      projectInstanceIdentity(project)
+      controlOwner(state)
     );
     rerender({ canvas: "canvas-b" });
     await act(async () => {
@@ -957,7 +958,7 @@ it.each([
     expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
       candidate.runId,
       candidate.statePath,
-      projectInstanceIdentity(project)
+      controlOwner(candidate)
     );
     expect(h.result.current.autoRunState?.phase).toBe("stopped");
   } else expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();

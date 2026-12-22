@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import type { DesktopAutoRunState } from "@planweave-ai/runtime";
@@ -608,11 +608,10 @@ describe("auto run control hook actions", () => {
       await result.current.handleAutoRunNextAction(result.current.autoRunNextAction!);
     });
 
-    expect(bridge.resumeAutoRun).toHaveBeenCalledWith(
-      pausedState.runId,
-      pausedState.statePath,
-      projectInstanceIdentity(project)
-    );
+    expect(bridge.resumeAutoRun).toHaveBeenCalledWith(pausedState.runId, pausedState.statePath, {
+      ...projectInstanceIdentity(project),
+      command: autoRunCommand(pausedState)
+    });
     expect(result.current.autoRunState).toEqual(runningState);
   });
 

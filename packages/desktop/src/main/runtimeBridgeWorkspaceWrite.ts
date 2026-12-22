@@ -60,9 +60,14 @@ export function invokeWorkspaceCommand<T>(
         invoke
       );
     }
+    const { command, ...owner } = isRecord(expectedIdentity) ? expectedIdentity : {};
     return getAutoRunState(first).then((run) =>
       withDesktopWorkspaceWrite(
-        { expectedIdentity, projectRoot: run.projectRoot, checkSession },
+        {
+          expectedIdentity: command === undefined ? expectedIdentity : owner,
+          projectRoot: run.projectRoot,
+          checkSession
+        },
         invoke
       )
     );

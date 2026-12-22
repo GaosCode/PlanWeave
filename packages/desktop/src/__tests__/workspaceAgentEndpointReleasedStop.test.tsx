@@ -22,7 +22,7 @@ import {
   type DesktopAutoRunState,
   type DesktopBridgeApi
 } from "@planweave-ai/runtime";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import {
   basicManifest,
   createTestWorkspace,
@@ -457,6 +457,15 @@ it("stops a retained manual owner once and rejects damaged cancellation authorit
       })
     ).rejects.toThrow("auto_run_scope_mismatch");
     const original = await readFile(statePath, "utf8");
+    const args: Parameters<DesktopBridgeApi["stopAutoRun"]> = [
+      runId,
+      statePath,
+      { ...identity, command: { ...autoRunCommand(manual), runSessionId: "other" } }
+    ];
+    await expect(
+      invokeWorkspaceCommand("stopAutoRun", event, args, () => handlers.stopAutoRun(event, ...args))
+    ).rejects.toThrow("auto_run_scope_mismatch");
+    expect(await readFile(statePath, "utf8")).toBe(original);
     const broken = JSON.stringify({ ...manual, eventLogPath: undefined });
     await writeFile(statePath, broken);
     await expect(stop()).rejects.toThrow("auto_run_scope_mismatch");

@@ -262,7 +262,14 @@ describe("claim-bus local Auto Run unit semantics", () => {
         initial: expect.objectContaining({ phase: "running", runId: "DESKTOP-RUN-LOCAL" })
       })
     );
-    expect(stopLocal).toHaveBeenCalledWith("DESKTOP-RUN-LOCAL", "/workspace/run/state.json");
+    expect(stopLocal).toHaveBeenCalledWith(
+      "DESKTOP-RUN-LOCAL",
+      "/workspace/run/state.json",
+      expect.objectContaining({
+        runId: "DESKTOP-RUN-LOCAL",
+        statePath: "/workspace/run/state.json"
+      })
+    );
     expect(settled).toMatchObject({
       phase: "paused",
       error: CLAIM_BUS_STEP_LIMIT_ERROR
@@ -366,7 +373,7 @@ describe("captured local run ownership", () => {
         }
       })
     ).rejects.toThrow("auto_run_scope_mismatch");
-    expect(stopLocal).toHaveBeenCalledWith(started.runId, started.statePath);
+    expect(stopLocal).toHaveBeenCalledWith(started.runId, started.statePath, started);
   });
 
   it.each([
@@ -423,6 +430,6 @@ describe("captured local run ownership", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(stopLocal).toHaveBeenCalledExactlyOnceWith(started.runId, started.statePath);
+    expect(stopLocal).toHaveBeenCalledExactlyOnceWith(started.runId, started.statePath, started);
   });
 });

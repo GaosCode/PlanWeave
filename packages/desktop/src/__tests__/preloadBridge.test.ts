@@ -112,7 +112,11 @@ describe("preload bridge invocation", () => {
       const bridgeMethod = api[method as DesktopBridgeInvokeMethod] as InvokeForwarder;
 
       const args = ["pauseAutoRun", "resumeAutoRun", "stopAutoRun"].includes(method)
-        ? ["DESKTOP-RUN-0001", "/home-a/run/state.json"]
+        ? [
+            "DESKTOP-RUN-0001",
+            "/home-a/run/state.json",
+            { command: { phase: "running", runSessionId: "session-a", source: "control" } }
+          ]
         : [ref, "arg-1", { nested: true }];
       await bridgeMethod(...args);
 

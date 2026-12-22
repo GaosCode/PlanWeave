@@ -13,7 +13,11 @@ export function createLocalAgentEndpointBlockExecutor(input: {
     scope: DesktopAutoRunScope,
     options?: { stepLimit?: number }
   ) => Promise<DesktopAutoRunState | null | undefined>;
-  stopLocal: (runId: string, expectedStatePath: string) => Promise<unknown>;
+  stopLocal: (
+    runId: string,
+    expectedStatePath: string,
+    started: DesktopAutoRunState
+  ) => Promise<unknown>;
   localAutoRunApi?: LocalAutoRunObserver | null;
   waitForLocalUnit?: typeof waitForClaimBusLocalAutoRunUnit;
 }): (selection: AgentEndpointBlockSelection, signal?: AbortSignal) => Promise<void> {

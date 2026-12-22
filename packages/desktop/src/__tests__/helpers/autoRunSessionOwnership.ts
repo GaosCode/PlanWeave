@@ -1,6 +1,6 @@
 import { act } from "@testing-library/react";
 import type { DesktopAutoRunState, DesktopLatestAutoRunSummary } from "@planweave-ai/runtime";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { autoRunEvent } from "./autoRunControlHarness";
 import { laterExecution, recheck, resetAfterCompaction, sequentialRuns } from "./autoRunHandoff";
@@ -337,11 +337,10 @@ async function expectSessionStop(
     await Promise.all([click(), click()]);
   });
   expect(byId).toHaveBeenCalledExactlyOnceWith(owner.runId);
-  expect(stop).toHaveBeenCalledExactlyOnceWith(
-    owner.runId,
-    owner.statePath,
-    projectInstanceIdentity(project)
-  );
+  expect(stop).toHaveBeenCalledExactlyOnceWith(owner.runId, owner.statePath, {
+    ...projectInstanceIdentity(project),
+    command: autoRunCommand(owner)
+  });
   expect(control.result.current.autoRunState).toEqual(ended);
   expect(h.result.current.autoRunState).toEqual(ended);
   return ended;

@@ -3,7 +3,7 @@ import type {
   DesktopAutoRunState,
   DesktopProjectSummary
 } from "@planweave-ai/runtime";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { useCallback, useEffect, useLayoutEffect, useMemo } from "react";
 import { shouldRefreshGraphForAutoRunEvent } from "../autoRunEvents";
 import { bridge, desktopCanvasReference } from "../bridge";
@@ -146,6 +146,7 @@ export function useAutoRunPublication({
       if (!authority) return;
       try {
         const identity = projectInstanceIdentity(selectedProject);
+        const request = { ...identity, command: autoRunCommand(owner) };
         const cancellation = cancelledStart && {
           ...identity,
           cancelledStart: {
@@ -165,10 +166,10 @@ export function useAutoRunPublication({
         if (decision !== "dispatch") return;
         const next =
           command === "pause"
-            ? await bridge.pauseAutoRun(runId, statePath, identity)
+            ? await bridge.pauseAutoRun(runId, statePath, request)
             : command === "resume"
-              ? await bridge.resumeAutoRun(runId, statePath, identity)
-              : await bridge.stopAutoRun(runId, statePath, cancellation ?? identity);
+              ? await bridge.resumeAutoRun(runId, statePath, request)
+              : await bridge.stopAutoRun(runId, statePath, cancellation ?? request);
         if (authority.acceptsReceipt(next))
           await applyAutoRunState(next, { start: Boolean(cancelledStart) });
       } catch (caught) {

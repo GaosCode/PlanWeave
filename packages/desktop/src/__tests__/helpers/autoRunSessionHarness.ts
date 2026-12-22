@@ -5,7 +5,7 @@ import type {
   DesktopAutoRunState
 } from "@planweave-ai/runtime";
 import { useSyncExternalStore } from "react";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { expect, it, vi } from "vitest";
 import { createDesktopBridgeMock } from "../desktopBridgeMock";
 import { deferred, project, projectSnapshot } from "./desktopProjectFixtures";
@@ -14,23 +14,35 @@ import { createTranslator } from "../../renderer/i18n";
 import { sequentialRuns } from "./autoRunHandoff";
 import { registerOwnershipRaces, verifyDelayedOwner } from "./autoRunSessionOwnership";
 
-export async function sessionHarness() {
+export function controlOwner(state: DesktopAutoRunState) {
+  return { ...projectInstanceIdentity(project), command: autoRunCommand(state) };
+}
+
+export async function sessionHarness(
+  empty = false,
+  installBridge?: (api: DesktopBridgeApi) => void
+) {
   const bridge = createDesktopBridgeMock({
     listProjects: vi.fn().mockResolvedValue([]),
     getDesktopProjectSnapshot: vi.fn().mockResolvedValue(projectSnapshot()),
     getLatestAutoRunSummaryWithDiagnostics: vi.fn<
       DesktopBridgeApi["getLatestAutoRunSummaryWithDiagnostics"]
     >(async (ref) => ({
-      state: autoRunState({
-        projectRoot: ref.projectRoot,
-        canvasId: ref.canvasId ?? null,
-        runId: `RUN-${ref.projectRoot}-${ref.canvasId}`
-      }),
+      state: empty
+        ? null
+        : autoRunState({
+            projectRoot: ref.projectRoot,
+            canvasId: ref.canvasId ?? null,
+            runId: `RUN-${ref.projectRoot}-${ref.canvasId}`
+          }),
       diagnostics: [{ code: `diag-${ref.canvasId}`, message: "Current" }]
     }))
   });
-  vi.stubGlobal("planweave", bridge);
-  vi.resetModules();
+  if (installBridge) installBridge(bridge);
+  else {
+    vi.stubGlobal("planweave", bridge);
+    vi.resetModules();
+  }
   const { useDesktopProject } = await import("../../renderer/hooks/useDesktopProject");
   const { useDesktopProjectSession } = await import(
     "../../renderer/hooks/useDesktopProjectSession"
@@ -470,11 +482,7 @@ async function verifyRepeatedSessionRead(
     await Promise.all([click(), click()]);
   });
   expect(byId).toHaveBeenCalledExactlyOnceWith(a.runId);
-  expect(stop).toHaveBeenCalledExactlyOnceWith(
-    a.runId,
-    a.statePath,
-    projectInstanceIdentity(project)
-  );
+  expect(stop).toHaveBeenCalledExactlyOnceWith(a.runId, a.statePath, controlOwner(a));
   expect(trace).toEqual([ended]);
   expect(h.setError).not.toHaveBeenCalled();
 }

@@ -1,5 +1,5 @@
 import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
-import { projectInstanceIdentity } from "@planweave-ai/runtime/browser";
+import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceScopeCancellation } from "../collaboration/workspaceScopeCancellation";
 import {
   restoreWorkspaceScopeCancellation,
@@ -185,7 +185,11 @@ type WorkspaceAgentEndpointRunInput = {
   waitForLocalUnit?: typeof waitForClaimBusLocalAutoRunUnit;
   workspaceExecutionApi?: PlanWeaveWorkspaceExecutionApi | null;
   /** Injectable stop for claim-bus one-unit release (defaults to bridge.stopAutoRun). */
-  stopLocal?: (runId: string, expectedStatePath: string) => Promise<unknown>;
+  stopLocal?: (
+    runId: string,
+    expectedStatePath: string,
+    started: DesktopAutoRunState
+  ) => Promise<unknown>;
   /**
    * Injectable dry-run claim preview (defaults to desktop bridge.previewClaimNext).
    * Used by claim-bus coordinated scopes only.
@@ -547,14 +551,13 @@ export function useWorkspaceAgentEndpointRun(
       const remoteDispatchGate = createRemoteEndpointDispatchGate();
       const stopLocal =
         input.stopLocal ??
-        (async (runId: string, expectedStatePath: string) => {
+        (async (runId: string, expectedStatePath: string, started: DesktopAutoRunState) => {
           if (!bridge) throw new Error("desktop_bridge_unavailable");
           if (!selectedProject) throw new Error("content_local_canvas_binding_required");
-          return bridge.stopAutoRun(
-            runId,
-            expectedStatePath,
-            projectInstanceIdentity(selectedProject)
-          );
+          return bridge.stopAutoRun(runId, expectedStatePath, {
+            ...projectInstanceIdentity(selectedProject),
+            command: autoRunCommand(started, "unit")
+          });
         });
       const previewClaimNext =
         input.previewClaimNext ??

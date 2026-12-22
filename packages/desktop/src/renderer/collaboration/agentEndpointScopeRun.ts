@@ -167,7 +167,11 @@ export async function runClaimBusLocalAutoRunUnit(input: {
     scope: DesktopAutoRunScope,
     options?: { stepLimit?: number }
   ) => Promise<DesktopAutoRunState | null | undefined>;
-  stopLocal: (runId: string, expectedStatePath: string) => Promise<unknown>;
+  stopLocal: (
+    runId: string,
+    expectedStatePath: string,
+    started: DesktopAutoRunState
+  ) => Promise<unknown>;
   api: LocalAutoRunObserver;
   workspaceRoot: string;
   unitLabel: string;
@@ -189,7 +193,7 @@ export async function runClaimBusLocalAutoRunUnit(input: {
     });
   } catch (caught) {
     try {
-      await input.stopLocal(started.runId, started.statePath);
+      await input.stopLocal(started.runId, started.statePath, started);
     } catch {
       // Prefer the settle/abort error; stop is best-effort release.
     }
@@ -199,7 +203,7 @@ export async function runClaimBusLocalAutoRunUnit(input: {
   if (!isClaimBusLocalUnitSuccess(settled)) {
     if (!RESOURCE_TERMINAL_LOCAL_PHASES.has(settled.phase)) {
       try {
-        await input.stopLocal(started.runId, started.statePath);
+        await input.stopLocal(started.runId, started.statePath, started);
       } catch {
         // still report the unit failure
       }
@@ -209,7 +213,7 @@ export async function runClaimBusLocalAutoRunUnit(input: {
 
   // Successful step-limit runs remain non-terminal (paused) and block the next startAutoRun.
   if (!RESOURCE_TERMINAL_LOCAL_PHASES.has(settled.phase)) {
-    await input.stopLocal(started.runId, started.statePath);
+    await input.stopLocal(started.runId, started.statePath, started);
   }
   return settled;
 }

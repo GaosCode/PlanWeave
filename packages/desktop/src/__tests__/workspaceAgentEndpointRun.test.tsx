@@ -565,7 +565,14 @@ describe("workspace Agent Endpoint routing", () => {
       { kind: "block", blockRef: "T-001#B-001" },
       { stepLimit: 1 }
     );
-    expect(stopLocal).toHaveBeenCalledWith("DESKTOP-RUN-LOCAL", "/workspace/run/state.json");
+    expect(stopLocal).toHaveBeenCalledWith(
+      "DESKTOP-RUN-LOCAL",
+      "/workspace/run/state.json",
+      expect.objectContaining({
+        runId: "DESKTOP-RUN-LOCAL",
+        statePath: "/workspace/run/state.json"
+      })
+    );
     expect(lifecycle.onCompleted).toHaveBeenCalled();
     expect(setError).not.toHaveBeenCalled();
   });
@@ -606,7 +613,14 @@ describe("workspace Agent Endpoint routing", () => {
 
     expect(startLocal).toHaveBeenCalledWith({ kind: "task", taskId: "T-001" }, { stepLimit: 1 });
     expect(waitForLocalUnit).toHaveBeenCalled();
-    expect(stopLocal).toHaveBeenCalledWith("DESKTOP-RUN-LOCAL", "/workspace/run/state.json");
+    expect(stopLocal).toHaveBeenCalledWith(
+      "DESKTOP-RUN-LOCAL",
+      "/workspace/run/state.json",
+      expect.objectContaining({
+        runId: "DESKTOP-RUN-LOCAL",
+        statePath: "/workspace/run/state.json"
+      })
+    );
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ blockRef: "T-001#B-001" }));
     expect(lifecycle.onCompleted).toHaveBeenCalled();
     expect(setError).not.toHaveBeenCalled();
