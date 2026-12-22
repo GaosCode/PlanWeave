@@ -10,10 +10,24 @@ import {
   type DesktopWorkspaceExecutionStartInput
 } from "../shared/workspaceExecution.js";
 
+const ownerSettlementSchema = z.strictObject({
+  startRequestId: z.string().min(1),
+  sessionId: z.string().regex(/^SESSION-\d{4,}$/),
+  phase: z.enum(["completed", "failed", "stopped"]),
+  bindingId: z.string().min(1),
+  operationId: z.string().min(1),
+  dispatchId: z.string().min(1),
+  executionAttemptId: z.string().min(1),
+  sourceRevision: z.string().min(1),
+  graphFingerprint: z.string().min(1)
+});
+export type OwnerSettlement = z.infer<typeof ownerSettlementSchema>;
+
 const intentSchema = z
   .object({
     input: desktopWorkspaceExecutionStartInputSchema,
     settled: z.boolean(),
+    ownerSettlement: ownerSettlementSchema.optional(),
     owner: z
       .object({ pid: z.number().int().positive(), instanceId: z.string().uuid() })
       .strict()

@@ -1,4 +1,15 @@
 import { dispatchIdSchema, executionAttemptIdSchema } from "@planweave-ai/agent-host-protocol";
+import { isDeepStrictEqual } from "node:util";
+import {
+  remoteRetryStartId,
+  type DesktopWorkspaceExecutionStartInput
+} from "../shared/workspaceExecution.js";
+import type {
+  OwnerSettlement,
+  WorkspaceExecutionStartIntents
+} from "./workspaceExecutionStartIntents.js";
+import { workspaceStartDispatchKey } from "./workspaceExecutionStartIntents.js";
+import type { DesktopWorkspaceExecutionSessionRepository } from "./workspaceExecutionDesktopSessionRepository.js";
 import {
   RemoteOwnershipConflictError,
   createRemoteBlockRuntimePort,
@@ -11,6 +22,7 @@ import {
 } from "@planweave-ai/runtime";
 import {
   ownerCanvasSessionBinding,
+  ownerSessionStorage,
   type OwnerCanvasExecutionInput,
   type OwnerCanvasRemoteOperations
 } from "./workspaceExecutionOwnerCanvas.js";
@@ -49,21 +61,27 @@ function matchesOwnerOperation(
   );
 }
 
-export async function hasSettledOwnerRetry(
+function settlementIdentity(
   input: OwnerCanvasExecutionInput,
   session: WorkspaceExecutionSessionRecord
-) {
+): OwnerSettlement | undefined {
   const state = session.workspaceExecution;
   const handle = state?.handle;
   if (
     handle?.target !== "remote" ||
     !handle.executionAttemptId ||
-    !["completed", "failed", "stopped"].includes(session.phase)
+    (session.phase !== "completed" && session.phase !== "failed" && session.phase !== "stopped")
   )
-    return false;
+    return;
   const binding = ownerCanvasSessionBinding(input, state);
   if (
     !binding ||
+    !input.retry ||
+    !input.startRequestId ||
+    state?.dispatchIntent?.idempotencyKey !== workspaceStartDispatchKey(input.startRequestId) ||
+    state.dispatchIntent.agentEndpointId !== input.agentEndpointId ||
+    session.scope.kind !== "block" ||
+    session.scope.blockRef !== input.blockRef ||
     handle.runSessionId !== session.sessionId ||
     handle.agentEndpointId !== input.agentEndpointId ||
     session.canvasId !== input.locator.canvasId ||
@@ -72,6 +90,60 @@ export async function hasSettledOwnerRetry(
     binding.graphFingerprint !== binding.contentAuthority.expected.graphFingerprint
   )
     throw new Error("workspace_execution_resume_mismatch");
+  return {
+    startRequestId: input.startRequestId,
+    sessionId: session.sessionId,
+    phase: session.phase,
+    bindingId: binding.bindingId,
+    operationId: handle.operationId,
+    dispatchId: handle.dispatchId,
+    executionAttemptId: handle.executionAttemptId,
+    sourceRevision: binding.contentRevision,
+    graphFingerprint: binding.graphFingerprint
+  };
+}
+
+export async function recordOwnerSettlement(
+  starts: WorkspaceExecutionStartIntents,
+  sessions: DesktopWorkspaceExecutionSessionRepository,
+  input: OwnerCanvasExecutionInput,
+  session: Pick<WorkspaceExecutionSessionRecord, "sessionId" | "stateVersion" | "phase">,
+  handle: WorkspaceExecutionCoordinatorView["handle"]
+) {
+  const storage = ownerSessionStorage(input.locator);
+  await sessions.withMutation(storage, async () => {
+    const record = await starts.read(input);
+    const latest = (await sessions.get(storage, session.sessionId)).session;
+    if (
+      !record ||
+      latest.stateVersion !== session.stateVersion ||
+      latest.phase !== session.phase ||
+      !isDeepStrictEqual(latest.workspaceExecution?.handle, handle)
+    )
+      throw new Error("workspace_execution_resume_mismatch");
+    const ownerSettlement = settlementIdentity(input, latest);
+    if (
+      !ownerSettlement ||
+      (record.ownerSettlement && !isDeepStrictEqual(record.ownerSettlement, ownerSettlement))
+    )
+      throw new Error("workspace_execution_resume_mismatch");
+    if (!record.ownerSettlement) await starts.write({ ...record, ownerSettlement });
+  });
+}
+
+export async function hasSettledOwnerRetry(
+  input: OwnerCanvasExecutionInput,
+  session: WorkspaceExecutionSessionRecord,
+  stored: OwnerSettlement | undefined
+) {
+  const identity = settlementIdentity(input, session);
+  if (stored) {
+    if (!isDeepStrictEqual(stored, identity))
+      throw new Error("workspace_execution_resume_mismatch");
+    return true;
+  }
+  const handle = session.workspaceExecution?.handle;
+  if (!identity || handle?.target !== "remote") return false;
   const workspace = await resolveTaskCanvasWorkspace(
     input.locator.projectRoot,
     input.locator.canvasId
@@ -84,7 +156,11 @@ export async function hasSettledOwnerRetry(
     return (
       !view.ownership &&
       receipt?.outcome === (session.phase === "completed" ? "completed" : "failed") &&
-      matchesOwnerOperation(receipt, binding.contentAuthority.expected, handle)
+      matchesOwnerOperation(
+        receipt,
+        { contentRevision: identity.sourceRevision, graphFingerprint: identity.graphFingerprint },
+        handle
+      )
     );
   } catch (error) {
     if (
@@ -98,8 +174,30 @@ export async function hasSettledOwnerRetry(
 }
 
 export async function writeBackOwnerCanvasExecution(
-  input: OwnerLocalWritebackContext
+  input: OwnerLocalWritebackContext,
+  start: DesktopWorkspaceExecutionStartInput,
+  starts: WorkspaceExecutionStartIntents,
+  sessions: DesktopWorkspaceExecutionSessionRepository
 ): Promise<void> {
+  const committed = await writeBack(input);
+  if (!committed || !input.retry || start.locator.kind !== "owner_canvas") return;
+  await recordOwnerSettlement(
+    starts,
+    sessions,
+    {
+      locator: start.locator,
+      blockRef: start.blockRef,
+      agentEndpointId: start.agentEndpointId,
+      effectiveExecutor: start.effectiveExecutor,
+      retry: input.retry,
+      startRequestId: remoteRetryStartId(input.retry.requestId)
+    },
+    input.view.session,
+    input.view.handle
+  );
+}
+
+async function writeBack(input: OwnerLocalWritebackContext) {
   if (input.view.handle.target !== "remote" || input.request.scope.kind !== "block") {
     throw new Error("owner_canvas_remote_block_handle_required");
   }
@@ -116,7 +214,16 @@ export async function writeBackOwnerCanvasExecution(
     const owner = existing.terminalReceipt ?? existing.ownership;
     if (!matchesOwnerOperation(owner, source, handle))
       throw new Error("workspace_execution_resume_mismatch");
-    if (existing.terminalReceipt) return;
+    if (existing.terminalReceipt) {
+      const phase = input.view.session.phase;
+      return (
+        !existing.ownership &&
+        (phase === "completed"
+          ? existing.terminalReceipt.outcome === "completed"
+          : (phase === "failed" || phase === "stopped") &&
+            existing.terminalReceipt.outcome === "failed")
+      );
+    }
     if (input.retry)
       await input.runtime.claim({
         ref,
@@ -176,7 +283,7 @@ export async function writeBackOwnerCanvasExecution(
       reportArtifactRef: metadata.reportArtifactRef,
       reportBytes: new Uint8Array(result.reportBytes)
     });
-    return;
+    return true;
   }
   if (input.view.session.phase === "failed" || input.view.session.phase === "stopped") {
     await input.runtime.fail({
@@ -197,5 +304,6 @@ export async function writeBackOwnerCanvasExecution(
         ? { agentId: input.request.effectiveExecutor.agentId }
         : {})
     });
+    return true;
   }
 }

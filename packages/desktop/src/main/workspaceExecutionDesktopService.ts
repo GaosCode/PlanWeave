@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { remoteHumanExecutionActionCommandSchema } from "@planweave-ai/collaboration-protocol/remote-run";
 import {
   hasSettledOwnerRetry,
+  recordOwnerSettlement,
   writeBackOwnerCanvasExecution,
   obsoleteOwnerRetry,
   type OwnerLocalWritebackContext
@@ -288,7 +289,7 @@ export class WorkspaceExecutionDesktopService {
             )
           );
           if (localRuntime && request.authority.kind === "owner_canvas") {
-            await writeBackOwnerCanvasExecution({
+            await this.writeBackOwner(input, {
               request: request as OwnerLocalWritebackContext["request"],
               view,
               runtime: localRuntime,
@@ -398,7 +399,7 @@ export class WorkspaceExecutionDesktopService {
           await coordinator.follow(request, input.sessionId)
         );
         if (localRuntime && request.authority.kind === "owner_canvas") {
-          await writeBackOwnerCanvasExecution({
+          await this.writeBackOwner(input, {
             request: request as OwnerLocalWritebackContext["request"],
             view,
             runtime: localRuntime,
@@ -499,7 +500,7 @@ export class WorkspaceExecutionDesktopService {
           await coordinator.follow(request, input.sessionId)
         );
         if (localRuntime && request.authority.kind === "owner_canvas") {
-          await writeBackOwnerCanvasExecution({
+          await this.writeBackOwner(input, {
             request: request as OwnerLocalWritebackContext["request"],
             view,
             runtime: localRuntime,
@@ -549,6 +550,13 @@ export class WorkspaceExecutionDesktopService {
     }
   }
 
+  private writeBackOwner(
+    input: DesktopWorkspaceExecutionStartInput,
+    context: OwnerLocalWritebackContext
+  ) {
+    return writeBackOwnerCanvasExecution(context, input, this.starts, this.sessions);
+  }
+
   private async resumeOwnerRetries(
     storage: WorkspaceExecutionSessionStorage,
     locator: OwnerCanvasExecutionInput["locator"]
@@ -592,13 +600,14 @@ export class WorkspaceExecutionDesktopService {
             input,
             session,
             startRequestId: input.startRequestId,
-            cancellation: record.cancellation
+            cancellation: record.cancellation,
+            ownerSettlement: record.ownerSettlement
           }
         ];
       });
     });
     const pending: PendingOwnerRetries = [];
-    for (const { input, session, startRequestId, cancellation } of candidates) {
+    for (const { input, session, startRequestId, cancellation, ownerSettlement } of candidates) {
       if (cancellation) {
         await this.cancelStart(cancellation);
         continue;
@@ -614,12 +623,16 @@ export class WorkspaceExecutionDesktopService {
         });
       let cancel: boolean;
       try {
-        if (await hasSettledOwnerRetry(input, session)) {
-          if (await canProceed(session.stateVersion))
+        if (await hasSettledOwnerRetry(input, session, ownerSettlement)) {
+          if (await canProceed(session.stateVersion)) {
             await this.starts.ownerRetryForSession(
               input,
               session.workspaceExecution?.dispatchIntent?.idempotencyKey
             );
+            const handle = session.workspaceExecution?.handle;
+            if (!ownerSettlement && handle)
+              await recordOwnerSettlement(this.starts, this.sessions, input, session, handle);
+          }
           continue;
         }
         cancel = await withOwnerCanvasExecutionCoordinator({
@@ -642,7 +655,7 @@ export class WorkspaceExecutionDesktopService {
             const terminal = ["completed", "failed", "stopped"].includes(view.session.phase);
             if (!(await canProceed(view.session.stateVersion))) return false;
             try {
-              await writeBackOwnerCanvasExecution({
+              await this.writeBackOwner(input, {
                 request: request as OwnerLocalWritebackContext["request"],
                 retry,
                 view,
@@ -820,7 +833,7 @@ export class WorkspaceExecutionDesktopService {
         }
         if (localRuntime && request.authority.kind === "owner_canvas") {
           try {
-            await writeBackOwnerCanvasExecution({
+            await this.writeBackOwner(input, {
               request: request as OwnerLocalWritebackContext["request"],
               view,
               runtime: localRuntime,
