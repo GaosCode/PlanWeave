@@ -1,6 +1,7 @@
 import type { agentEndpointRunEnCatalog } from "./i18nAgentEndpointRunEn";
 
 export const agentEndpointRunZhCnCatalog = {
+  ownerRecoveryPending: "尚未确认 {block} 的远端结果。PlanWeave 会继续查询，不会重复启动。[{code}]",
   workspaceExecutionConflictError:
     "运行状态发生冲突。请刷新画布，查看已有运行的状态后重试。[{code}]",
   workspaceExecutionRequestFailedError:

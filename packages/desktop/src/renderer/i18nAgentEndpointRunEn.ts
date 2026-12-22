@@ -1,4 +1,6 @@
 export const agentEndpointRunEnCatalog = {
+  ownerRecoveryPending:
+    "The remote result for {block} is still unconfirmed. PlanWeave will check again without starting another run. [{code}]",
   workspaceExecutionConflictError:
     "The requested run conflicts with the current execution state. Refresh the canvas and check the existing run before retrying. [{code}]",
   workspaceExecutionRequestFailedError:

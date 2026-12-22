@@ -1,3 +1,4 @@
+import { registerRemoteRetryClaims } from "./autoRunRemoteRetryClaim";
 import {
   bridge,
   canvasId,
@@ -32,6 +33,7 @@ import { deferred } from "./desktopProjectFixtures";
 import { openHistoricalRetry, registerHistoryGateChecks } from "./autoRunHistoryGate";
 
 export function registerNoWorkHistoryRefresh() {
+  registerRemoteRetryClaims();
   registerHistoryGateChecks();
   it("freezes a released remote retry while the external reset history read is pending", () =>
     verifyHistoricalRelease("reset", "during"));

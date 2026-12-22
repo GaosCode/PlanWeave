@@ -1,11 +1,103 @@
 /* @vitest-environment jsdom */
 
-import { act } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
 import type { RemoteOperationObservation } from "@planweave-ai/collaboration-protocol/remote-run";
 import { describe, expect, it, vi } from "vitest";
 import { operation, renderRun } from "./workspaceAgentEndpointRunTestFixture";
 
 describe("workspace Agent Endpoint cancellation", () => {
+  const message = "owner_recovery_pending:offline:T-001#B-001";
+  it.each([
+    { mode: "settled", pending: false, expected: null },
+    {
+      mode: "another pending",
+      pending: true,
+      expected: "owner_recovery_pending:unavailable:T-002#B-001"
+    },
+    { mode: "new error", pending: true, expected: "new error" },
+    { mode: "same text republished", pending: false, expected: message }
+  ])("retires only the owned recovery notice on $mode", async ({ mode, pending, expected }) => {
+    const errors = renderHook(useDesktopErrorState);
+    const first = { blockRef: "T-001#B-001", error: "offline" };
+    const second = { blockRef: "T-002#B-001", error: "unavailable" };
+    const recovered = (pendingOwnerRetries: (typeof first)[]) => ({
+      version: "planweave.workspace-cancellation-recovery/v1",
+      starts: [],
+      sessions: [],
+      pendingOwnerRetries
+    });
+    const recover = vi
+      .fn(async () => recovered(pending ? [second] : []))
+      .mockResolvedValueOnce(recovered(pending ? [first, second] : [first]));
+    const h = renderRun({
+      errors: errors.result.current,
+      recoverWorkspaceExecutionCancellations: recover
+    });
+    try {
+      await act(async () => {});
+      expect(errors.result.current.error).toBe(message);
+      if (mode === "new error") act(() => errors.result.current.setError("new error"));
+      if (mode === "same text republished") act(() => errors.result.current.setError(message));
+      await act(async () =>
+        vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2), { timeout: 3000 })
+      );
+      expect(errors.result.current.error).toBe(expected);
+    } finally {
+      h.unmount();
+      errors.unmount();
+    }
+  });
+  it("keeps an unresolved retry scoped to its original block and reports the same failure once", async () => {
+    const recover = vi.fn(async () => ({
+      version: "planweave.workspace-cancellation-recovery/v1",
+      starts: [],
+      sessions: [],
+      pendingOwnerRetries: [{ blockRef: "T-002#B-001", error: "remote_observation_unavailable" }]
+    }));
+    const h = renderRun({ recoverWorkspaceExecutionCancellations: recover });
+    try {
+      await act(async () =>
+        vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2), { timeout: 3000 })
+      );
+      expect(h.setError).toHaveBeenCalledExactlyOnceWith(
+        "owner_recovery_pending:remote_observation_unavailable:T-002#B-001"
+      );
+      await act(() => h.result.current({ kind: "block", blockRef: "T-001#B-001" }));
+      expect(h.startWorkspaceExecution).toHaveBeenCalledOnce();
+    } finally {
+      h.unmount();
+    }
+  });
+  it("tracks a recovered owner without redispatching or cancelling it", async () => {
+    const blockRef = "T-001#B-001";
+    const recover = vi
+      .fn(async () => ({
+        version: "planweave.workspace-cancellation-recovery/v1",
+        starts: [],
+        sessions: [],
+        pendingOwnerRetries: [] as { blockRef: string; error: string | null }[]
+      }))
+      .mockResolvedValueOnce({
+        version: "planweave.workspace-cancellation-recovery/v1",
+        starts: [],
+        sessions: [],
+        pendingOwnerRetries: [{ blockRef, error: null }]
+      });
+    const h = renderRun({ recoverWorkspaceExecutionCancellations: recover });
+    try {
+      await act(() => h.result.current({ kind: "block", blockRef }));
+      expect(h.startWorkspaceExecution).not.toHaveBeenCalled();
+      expect(h.cancelWorkspaceExecution).not.toHaveBeenCalled();
+      await act(async () =>
+        vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2), { timeout: 3000 })
+      );
+      await act(() => h.result.current({ kind: "block", blockRef }));
+      expect(h.startWorkspaceExecution).toHaveBeenCalledOnce();
+    } finally {
+      h.unmount();
+    }
+  });
   it.each([
     "Stop",
     "scope switch"

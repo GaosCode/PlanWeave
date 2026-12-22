@@ -444,6 +444,7 @@ export function ProjectWorkspaceProvider({
     humanPrincipalId: canvasAgentAuthority.humanPrincipalId,
     runtimeAvailability: collaborationRuntime.availability,
     workspaceRuntimeAuthorityKey: collaborationRuntime.workspaceRuntimeAuthorityKey,
+    captureErrorClear,
     setError
   });
 

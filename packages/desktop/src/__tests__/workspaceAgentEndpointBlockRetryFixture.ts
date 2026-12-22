@@ -230,12 +230,13 @@ async function renderRetry(
     );
     return captured;
   });
-  bridge.preflightAutoRunRetry.mockImplementation(async (ref, retry) => {
-    await checkAutoRunRetry(
+  bridge.preflightAutoRunRetry.mockImplementation(async (ref, retry, coordinatedScope) => {
+    const needsRelease = await checkAutoRunRetry(
       await resolveTaskCanvasWorkspace(ref.projectRoot, ref.canvasId),
       retry.scope,
       retry
     );
+    if (coordinatedScope && needsRelease) throw new Error("auto_run_retry_single_block_required");
   });
   bridge.unblockBlock.mockImplementation(async (ref, blockRef, reason, condition) => {
     if (

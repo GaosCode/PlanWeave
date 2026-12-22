@@ -20,6 +20,9 @@ function matchPrefix(message: string, prefix: string): { rest: string } | null {
  * Unknown messages pass through unchanged.
  */
 export function formatAgentEndpointRunError(message: string, t: Translator): string {
+  const pending = /^owner_recovery_pending:([^:]+):(.+)$/.exec(message);
+  if (pending)
+    return withPlaceholders(t("ownerRecoveryPending"), { code: pending[1], block: pending[2] });
   if (message === "human_remote_operation_conflict") {
     return withPlaceholders(t("workspaceExecutionConflictError"), { code: message });
   }

@@ -1,3 +1,11 @@
+import {
+  useWorkspaceOwnerRecovery,
+  type OwnerRecovery,
+  type OwnerRecoveryErrors,
+  rememberOwnerRecovery,
+  recoveringOwnerInScope
+} from "./useWorkspaceOwnerRecovery";
+import { workspaceSelectionStart } from "../collaboration/workspaceSelectionStart";
 import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
 import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceScopeCancellation } from "../collaboration/workspaceScopeCancellation";
@@ -10,6 +18,7 @@ import {
 } from "../collaboration/workspaceScopeCancellationRecovery";
 export type { EndpointScopeCancellationState } from "../collaboration/workspaceScopeCancellationRecovery";
 import type {
+  AutoRunRetry,
   ClaimResult,
   DesktopAutoRunScope,
   DesktopAutoRunState,
@@ -29,10 +38,7 @@ import {
   workspaceExecutionBridge
 } from "../bridge";
 import type { CanvasLocator } from "../../shared/canvasLocator";
-import type {
-  DesktopWorkspaceExecutionStartInput,
-  PlanWeaveWorkspaceExecutionApi
-} from "../../shared/workspaceExecution";
+import type { PlanWeaveWorkspaceExecutionApi } from "../../shared/workspaceExecution";
 import { projectWorkspaceExecutionTimeline } from "@planweave-ai/runtime/browser";
 import {
   createAgentEndpointRunPlan,
@@ -160,7 +166,7 @@ function waitForWorkspaceExecutionFollow(input: {
   });
 }
 
-type WorkspaceAgentEndpointRunInput = {
+type WorkspaceAgentEndpointRunInput = OwnerRecoveryErrors & {
   activeProjectId: string | null;
   agentEndpoints: readonly AvailableAgentEndpoint[];
   collaborationController: object | null;
@@ -174,7 +180,6 @@ type WorkspaceAgentEndpointRunInput = {
   humanPrincipalId?: string | null;
   runtimeAvailability: CollaborationRuntimeAvailabilityView;
   workspaceRuntimeAuthorityKey?: string | null;
-  setError: (message: string | null) => void;
   api?: Pick<
     PlanWeaveCollaborationApi,
     "onCollaborationObserverSignal" | "readCollaborationCanvasBindingRuntimeAvailability"
@@ -206,7 +211,12 @@ export type LocalAutoRunScopeStarter = (
 ) => Promise<DesktopAutoRunState | null | undefined>;
 
 type ScopeLifecycle = WorkspaceAgentEndpointScopeLifecycle & {
-  remoteRetry?: { grant: AutoRunRetryGrant; release: () => Promise<boolean> };
+  admitMixedRetry?: () => Promise<boolean>;
+  remoteRetry?: {
+    authorization: AutoRunRetry;
+    grant: AutoRunRetryGrant;
+    release: () => Promise<boolean>;
+  };
 };
 
 export type WorkspaceAgentEndpointScopeStarter = {
@@ -343,6 +353,7 @@ export function useWorkspaceAgentEndpointRun(
             canvasId: input.canvasLocator.canvasId
           }
         : null;
+  const pendingOwnerRefs = useRef(new Map<string, OwnerRecovery>());
   const recoveryPending = useRef(new Map<string, Promise<void>>());
   const recoveryUnconfirmed = useRef(new Set<string>());
   const recoveryInput = useRef({ executionApi, recoveryLocator, executionScopeIdentity });
@@ -360,7 +371,10 @@ export function useWorkspaceAgentEndpointRun(
     if (pending) return pending;
     const recovery = Promise.resolve().then(async () => {
       recoveryUnconfirmed.current.add(executionScopeIdentity);
-      if (activeExecutionScopeIdentity.current === executionScopeIdentity)
+      if (
+        !pendingOwnerRefs.current.has(executionScopeIdentity) &&
+        activeExecutionScopeIdentity.current === executionScopeIdentity
+      )
         setCancellation({
           scopeIdentity: executionScopeIdentity,
           phase: "recovering",
@@ -369,6 +383,14 @@ export function useWorkspaceAgentEndpointRun(
       try {
         const recovered = await currentApi.recoverWorkspaceExecutionCancellations({ locator });
         recoveryUnconfirmed.current.delete(executionScopeIdentity);
+        rememberOwnerRecovery(
+          pendingOwnerRefs.current,
+          executionScopeIdentity,
+          recovered,
+          activeExecutionScopeIdentity.current === executionScopeIdentity
+            ? { setError: input.setError, captureErrorClear: input.captureErrorClear }
+            : undefined
+        );
         if (retainedRuns.current.has(executionScopeIdentity)) return;
         const run = restoreWorkspaceScopeCancellation({
           recovered,
@@ -394,18 +416,13 @@ export function useWorkspaceAgentEndpointRun(
     });
     recoveryPending.current.set(executionScopeIdentity, recovery);
     return recovery;
-  }, [executionScopeIdentity, input.setError, publishCancellation]);
-  const recoveryCallback = useRef(recoverCancellation);
-  recoveryCallback.current = recoverCancellation;
-  const recoveryLocatorKey = JSON.stringify(recoveryLocator);
-  useEffect(() => {
-    if (
-      activeExecutionScopeIdentity.current !== executionScopeIdentity ||
-      JSON.stringify(recoveryInput.current.recoveryLocator) !== recoveryLocatorKey
-    )
-      return;
-    void recoveryCallback.current().catch(() => undefined);
-  }, [executionScopeIdentity, recoveryLocatorKey]);
+  }, [executionScopeIdentity, input.setError, input.captureErrorClear, publishCancellation]);
+  useWorkspaceOwnerRecovery(
+    executionScopeIdentity,
+    recoveryLocator && JSON.stringify(recoveryLocator),
+    recoverCancellation,
+    pendingOwnerRefs
+  );
 
   const startScope = useCallback(
     async (
@@ -422,6 +439,11 @@ export function useWorkspaceAgentEndpointRun(
         return;
       if (!input.graph || !input.selectedCanvasId) return;
       if (
+        recoveringOwnerInScope(
+          pendingOwnerRefs.current.get(executionScopeIdentity),
+          scope,
+          input.graph
+        ) ||
         recoveryUnconfirmed.current.has(executionScopeIdentity) ||
         retainedRuns.current.has(executionScopeIdentity)
       ) {
@@ -572,59 +594,46 @@ export function useWorkspaceAgentEndpointRun(
             ? new Map([[plan.selection.block.ref, plan.selection]])
             : plan.selectionByBlockRef;
         const workspaceStartInput = (selection: AgentEndpointBlockSelection) => {
-          if (!executionApi || !input.canvasLocator) {
+          if (!executionApi || !input.canvasLocator)
             throw new Error("workspace_execution_bridge_unavailable");
-          }
-          const endpointId = selection.endpoint.remoteEndpointId;
-          const agentId = selection.endpoint.agentId;
-          if (!endpointId || !agentId) {
-            throw new Error(`agent_endpoint_selection_missing:${selection.block.ref}`);
-          }
-          const effectiveExecutor = {
-            name: selection.endpoint.executorName,
-            agentId
-          };
-          let startInput: DesktopWorkspaceExecutionStartInput;
-          if (input.canvasLocator.kind === "workspace") {
-            startInput = {
-              locator: input.canvasLocator,
-              blockRef: selection.block.ref,
-              agentEndpointId: endpointId,
-              effectiveExecutor
-            };
-          } else {
-            if (!input.selectedProject || !input.operatorProfileId || !input.humanPrincipalId) {
-              throw new Error("owner_canvas_execution_authority_unavailable");
-            }
-            startInput = {
-              locator: {
-                kind: "owner_canvas",
-                operatorProfileId: input.operatorProfileId,
-                humanPrincipalId: input.humanPrincipalId,
-                projectRoot: input.selectedProject.rootPath,
-                projectId: graphProjectId,
-                canvasId: input.canvasLocator.canvasId
-              },
-              blockRef: selection.block.ref,
-              agentEndpointId: endpointId,
-              effectiveExecutor
-            };
-          }
-          return startInput;
+          return workspaceSelectionStart(
+            selection,
+            {
+              canvasLocator: input.canvasLocator,
+              selectedProject,
+              graphProjectId,
+              operatorProfileId: input.operatorProfileId,
+              humanPrincipalId: input.humanPrincipalId
+            },
+            retry?.authorization
+          );
         };
         const retryInput =
           plan.kind === "coordinated_block" && retry ? workspaceStartInput(plan.selection) : null;
+        let mixed = plan.kind === "coordinated_scope" ? lifecycle?.admitMixedRetry : undefined;
+        if (mixed) {
+          if (!(await mixed())) return;
+          assertCurrentRequest();
+        }
         if (retry) {
           if (!(await retry.release())) return;
           assertCurrentRequest();
-        } else if (lifecycle?.onStarted() === false) return;
+        } else if (!mixed && lifecycle?.onStarted() === false) return;
+        let firstDispatch: Promise<boolean> | undefined;
         const dispatch = (execute: () => Promise<void>) =>
-          afterRetryCheck(retry?.grant, () => {
+          afterRetryCheck(retry?.grant, async () => {
             assertCurrentRequest();
-            if (retry && !lifecycle?.onStarted()) {
+            if (mixed) firstDispatch ??= mixed();
+            if (mixed && !(await firstDispatch)) {
+              controller.abort();
+              return;
+            }
+            assertCurrentRequest();
+            if ((retry || mixed) && !lifecycle?.onStarted()) {
               controller.abort();
               return Promise.resolve();
             }
+            mixed = undefined;
             retry = undefined;
             return execute();
           });
@@ -633,7 +642,7 @@ export function useWorkspaceAgentEndpointRun(
           signal: AbortSignal
         ) => {
           if (!executionApi) throw new Error("workspace_execution_bridge_unavailable");
-          const startRequestId = createId();
+          const startRequestId = retryInput?.startRequestId ?? createId();
           const startInput = { ...(retryInput ?? workspaceStartInput(selection)), startRequestId };
           activeRun.workspaceStarts.set(startRequestId, {
             input: startInput,
@@ -785,7 +794,7 @@ export function useWorkspaceAgentEndpointRun(
           const selection = selectionByBlockRef.get(ref);
           if (!selection) throw new Error(`agent_endpoint_selection_missing:${ref}`);
           if (selection.endpoint.source === "local") {
-            await executeLocalBlock(selection, signal);
+            await dispatch(() => executeLocalBlock(selection, signal));
             return;
           }
           if (!signal) throw new Error("workspace_execution_abort_signal_required");

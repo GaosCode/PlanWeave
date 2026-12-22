@@ -271,6 +271,7 @@ export const zhCnCatalog = {
   manualCommandUnavailable: "没有可复制的手动提交命令",
   recordUnavailable: "没有可打开的运行记录或路径",
   currentBlockReason: "当前阻塞原因",
+  retrySingleBlockRequired: "请先单独重试阻塞块，再运行整个范围。",
   retryRefUnavailable: "当前没有可重试的阻塞块",
   runUnavailable: "没有可恢复的 Auto Run 状态",
   retrospective: "运行复盘",

@@ -647,7 +647,11 @@ export type DesktopBridgeApi = {
     expectedIdentity: DesktopWriteOwner | "inspector"
   ): Promise<DesktopAgentPromptTurnCancelResult>;
   cancelPendingAutoRunRetry(requestId: string): Promise<void>;
-  preflightAutoRunRetry(ref: DesktopCanvasWriteReference, retry: AutoRunRetry): Promise<void>;
+  preflightAutoRunRetry(
+    ref: DesktopCanvasWriteReference,
+    retry: AutoRunRetry,
+    coordinatedScope?: boolean
+  ): Promise<void>;
   captureAutoRunRetry(
     ref: DesktopCanvasWriteReference,
     scope: DesktopAutoRunScope,

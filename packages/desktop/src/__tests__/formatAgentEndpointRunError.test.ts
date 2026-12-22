@@ -7,6 +7,9 @@ describe("formatAgentEndpointRunError", () => {
   const zh = createTranslator("zh-CN");
 
   it("explains execution conflicts and request failures in the user's language", () => {
+    const pending = "owner_recovery_pending:remote_observation_unavailable:T-001#B-001";
+    expect(formatAgentEndpointRunError(pending, zh)).toContain("尚未确认 T-001#B-001 的远端结果");
+    expect(formatAgentEndpointRunError(pending, en)).toContain("remote result for T-001#B-001");
     expect(formatAgentEndpointRunError("human_remote_operation_conflict", zh)).toContain(
       "运行状态发生冲突"
     );

@@ -670,9 +670,35 @@ export function useAutoRunControl({
             if (!canStart()) return Promise.resolve();
             request.local = false;
             return startAutoRunScope(scope, startLocal, {
+              admitMixedRetry:
+                scope.kind !== "block" && authorization && authority
+                  ? async () => {
+                      if (!bridge || !selectedProject || !authorization) return false;
+                      try {
+                        await bridge.preflightAutoRunRetry(
+                          desktopCanvasReference(selectedProject, selectedCanvasId),
+                          authorization,
+                          true
+                        );
+                        return afterRetryCheck(authority, async () => canStart());
+                      } catch (error) {
+                        return afterRetryCheck(authority, async () => {
+                          const message = error instanceof Error ? error.message : String(error);
+                          if (canStart())
+                            setError(
+                              message.includes("auto_run_retry_single_block_required")
+                                ? t("retrySingleBlockRequired")
+                                : message
+                            );
+                          return false;
+                        });
+                      }
+                    }
+                  : undefined,
               remoteRetry:
-                retry && scope.kind === "block" && authority
+                retry && scope.kind === "block" && authority && authorization
                   ? {
+                      authorization,
                       grant: authority,
                       release: () =>
                         afterRetryCheck(authority, async () => {
@@ -743,6 +769,8 @@ export function useAutoRunControl({
       retryStatus,
       t,
       captureRetry,
+      selectedProject,
+      selectedCanvasId,
       retryHistory,
       published,
       cancelRetry,

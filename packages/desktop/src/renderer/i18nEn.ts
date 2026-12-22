@@ -284,6 +284,8 @@ export const enCatalog = {
   manualCommandUnavailable: "Manual command unavailable",
   recordUnavailable: "No run record or path available",
   currentBlockReason: "Current block reason",
+  retrySingleBlockRequired:
+    "Retry the blocked item separately using Block Retry before running this scope.",
   retryRefUnavailable: "There is no blocked item to retry right now.",
   runUnavailable: "No Auto Run state available",
   retrospective: "Retrospective",

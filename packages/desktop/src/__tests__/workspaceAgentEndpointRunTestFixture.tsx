@@ -4,6 +4,7 @@ import type { PlanWeaveCollaborationApi } from "../shared/collaboration";
 import type { DesktopWorkspaceExecutionCancelInput } from "../shared/workspaceExecution";
 import type { WorkspaceCanvasLocator } from "../shared/canvasLocator";
 import { renderHook } from "@testing-library/react";
+import type { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
 import type {
   ClaimResult,
   DesktopAutoRunScope,
@@ -223,6 +224,7 @@ export function feedbackClaim(feedbackId = "FE-001"): Extract<ClaimResult, { kin
 }
 
 export function renderRun(input?: {
+  errors?: ReturnType<typeof useDesktopErrorState>;
   workspaceLocator?: WorkspaceCanvasLocator;
   createId?: () => string;
   endpoint?: AvailableAgentEndpoint;
@@ -455,7 +457,8 @@ export function renderRun(input?: {
         selectedProject: input?.remoteCanvasOnly ? null : project,
         workspaceRuntimeAuthorityKey: authorityKey,
         runtimeAvailability: input?.runtimeAvailability ?? { kind: "available" },
-        setError,
+        setError: input?.errors?.setError ?? setError,
+        captureErrorClear: input?.errors?.captureErrorClear,
         api: input?.useCollaborationBridge ? undefined : api,
         createId: input?.createId ?? (() => "operation-1"),
         localAutoRunApi: {

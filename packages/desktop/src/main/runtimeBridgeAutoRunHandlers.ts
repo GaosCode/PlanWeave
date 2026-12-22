@@ -37,13 +37,15 @@ const expectedAutoRunStatePathSchema = z.string().min(1).optional();
 
 export const runtimeBridgeAutoRunHandlers = {
   cancelPendingAutoRunRetry: async (event, id) => cancelRetryAdmission(event.sender, id),
-  preflightAutoRunRetry: async (_event, ref, input) => {
+  preflightAutoRunRetry: async (_event, ref, input, coordinatedScope) => {
     const retry = autoRunRetrySchema.parse(input);
-    await checkAutoRunRetry(
+    const needsRelease = await checkAutoRunRetry(
       await resolveDesktopCanvasReference(desktopCanvasReferenceSchema.parse(ref)),
       retry.scope,
       retry
     );
+    if (z.boolean().optional().parse(coordinatedScope) && needsRelease)
+      throw new Error("auto_run_retry_single_block_required");
   },
   captureAutoRunRetry: async (_event, ref, scope, blockRef, owner) =>
     captureAutoRunRetry(
