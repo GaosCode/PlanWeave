@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { remoteHumanExecutionActionCommandSchema } from "@planweave-ai/collaboration-protocol/remote-run";
 import {
+  hasSettledOwnerRetry,
   writeBackOwnerCanvasExecution,
   obsoleteOwnerRetry,
   type OwnerLocalWritebackContext
@@ -603,55 +604,63 @@ export class WorkspaceExecutionDesktopService {
         continue;
       }
       if (session.workspaceExecution?.cancellationIntent) continue;
-      const cancel = await withOwnerCanvasExecutionCoordinator({
-        requestInput: input,
-        starts: this.starts,
-        operatorControl: this.operatorControl,
-        sessions: this.sessions,
-        sessionId: session.sessionId,
-        operation: async ({ coordinator, request, retry, localRuntime, remoteOperations }) => {
-          if (!retry || request.authority.kind !== "owner_canvas")
+      const canProceed = (stateVersion: number) =>
+        this.sessions.withMutation(storage, async () => {
+          const record = await this.starts.read(input);
+          const latest = (await this.sessions.get(storage, session.sessionId)).session;
+          if (!record || !this.starts.ownerHasEnded(record) || latest.stateVersion !== stateVersion)
             throw new Error("workspace_execution_resume_mismatch");
-          const handle = session.workspaceExecution?.handle;
-          const result =
-            handle?.target === "remote" &&
-            ["completed", "failed", "stopped"].includes(session.phase)
-              ? { session, handle, events: [] }
-              : await coordinator.recoverForCancellation(request, session.sessionId);
-          if (!result) throw new Error("workspace_execution_start_unconfirmed");
-          const view = projectWorkspaceExecutionCoordinatorView(result);
-          const terminal = ["completed", "failed", "stopped"].includes(view.session.phase);
-          const proceed = await this.sessions.withMutation(storage, async () => {
-            const record = await this.starts.read(input);
-            const latest = (await this.sessions.get(storage, session.sessionId)).session;
-            if (
-              !record ||
-              !this.starts.ownerHasEnded(record) ||
-              latest.stateVersion !== view.session.stateVersion
-            )
-              throw new Error("workspace_execution_resume_mismatch");
-            return !record.cancellation && !latest.workspaceExecution?.cancellationIntent;
-          });
-          if (!proceed) return false;
-          try {
-            await writeBackOwnerCanvasExecution({
-              request: request as OwnerLocalWritebackContext["request"],
-              retry,
-              view,
-              runtime: localRuntime,
-              remoteOperations
-            });
-          } catch (error) {
-            if (!obsoleteOwnerRetry(error)) throw error;
-            return !terminal;
-          }
-          if (!terminal) pending.push({ blockRef: input.blockRef, error: null });
-          return false;
+          return !record.cancellation && !latest.workspaceExecution?.cancellationIntent;
+        });
+      let cancel: boolean;
+      try {
+        if (await hasSettledOwnerRetry(input, session)) {
+          if (await canProceed(session.stateVersion))
+            await this.starts.ownerRetryForSession(
+              input,
+              session.workspaceExecution?.dispatchIntent?.idempotencyKey
+            );
+          continue;
         }
-      }).catch((error: unknown) => {
+        cancel = await withOwnerCanvasExecutionCoordinator({
+          requestInput: input,
+          starts: this.starts,
+          operatorControl: this.operatorControl,
+          sessions: this.sessions,
+          sessionId: session.sessionId,
+          operation: async ({ coordinator, request, retry, localRuntime, remoteOperations }) => {
+            if (!retry || request.authority.kind !== "owner_canvas")
+              throw new Error("workspace_execution_resume_mismatch");
+            const handle = session.workspaceExecution?.handle;
+            const result =
+              handle?.target === "remote" &&
+              ["completed", "failed", "stopped"].includes(session.phase)
+                ? { session, handle, events: [] }
+                : await coordinator.recoverForCancellation(request, session.sessionId);
+            if (!result) throw new Error("workspace_execution_start_unconfirmed");
+            const view = projectWorkspaceExecutionCoordinatorView(result);
+            const terminal = ["completed", "failed", "stopped"].includes(view.session.phase);
+            if (!(await canProceed(view.session.stateVersion))) return false;
+            try {
+              await writeBackOwnerCanvasExecution({
+                request: request as OwnerLocalWritebackContext["request"],
+                retry,
+                view,
+                runtime: localRuntime,
+                remoteOperations
+              });
+            } catch (error) {
+              if (!obsoleteOwnerRetry(error)) throw error;
+              return !terminal;
+            }
+            if (!terminal) pending.push({ blockRef: input.blockRef, error: null });
+            return false;
+          }
+        });
+      } catch (error) {
         pending.push({ blockRef: input.blockRef, error: safeWorkspaceExecutionErrorCode(error) });
-        return false;
-      });
+        continue;
+      }
       if (cancel)
         await this.cancelStart({
           input,

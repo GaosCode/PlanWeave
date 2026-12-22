@@ -18,6 +18,7 @@ import {
   resolveTaskCanvasWorkspace,
   type RemoteBlockRuntimePort,
   type WorkspaceExecutionRequest,
+  type WorkspaceExecutionSessionRecord,
   type WorkspaceExecutionSessionStorage
 } from "@planweave-ai/runtime";
 import type { DesktopWorkspaceExecutionStartInput } from "../shared/workspaceExecution.js";
@@ -240,6 +241,26 @@ export function ownerSessionStorage(
   };
 }
 
+export function ownerCanvasSessionBinding(
+  input: OwnerCanvasExecutionInput,
+  state: WorkspaceExecutionSessionRecord["workspaceExecution"]
+) {
+  const binding = state?.binding;
+  const { locator } = input;
+  if (
+    binding &&
+    (binding.kind !== "remote" ||
+      !isOwnerCanvasRemoteAuthorityBinding(binding) ||
+      binding.connectionProfileId !== locator.operatorProfileId ||
+      binding.humanPrincipalId !== locator.humanPrincipalId ||
+      binding.projectId !== locator.projectId ||
+      binding.canvasId !== locator.canvasId ||
+      binding.blockRef !== input.blockRef)
+  )
+    throw new Error("workspace_execution_resume_mismatch");
+  return binding;
+}
+
 export async function withOwnerCanvasExecutionCoordinator<T>(input: {
   requestInput: OwnerCanvasExecutionInput;
   starts?: WorkspaceExecutionStartIntents;
@@ -260,7 +281,6 @@ export async function withOwnerCanvasExecutionCoordinator<T>(input: {
     ? (await input.sessions.get(ownerSessionStorage(locator), input.sessionId)).session
         .workspaceExecution
     : null;
-  const sessionBinding = existing?.binding;
   const retry =
     input.sessionId && input.starts
       ? await input.starts.ownerRetryForSession(
@@ -284,23 +304,7 @@ export async function withOwnerCanvasExecutionCoordinator<T>(input: {
       }
     : undefined;
   if (!input.sessionId && checkRetry) await checkRetry();
-  if (
-    sessionBinding &&
-    (sessionBinding.kind !== "remote" || !isOwnerCanvasRemoteAuthorityBinding(sessionBinding))
-  ) {
-    throw new Error("workspace_execution_resume_mismatch");
-  }
-  const persistedBinding = sessionBinding;
-  if (
-    persistedBinding &&
-    (persistedBinding.connectionProfileId !== locator.operatorProfileId ||
-      persistedBinding.humanPrincipalId !== locator.humanPrincipalId ||
-      persistedBinding.projectId !== locator.projectId ||
-      persistedBinding.canvasId !== locator.canvasId ||
-      persistedBinding.blockRef !== input.requestInput.blockRef)
-  ) {
-    throw new Error("workspace_execution_resume_mismatch");
-  }
+  const persistedBinding = ownerCanvasSessionBinding(input.requestInput, existing);
   const startContent = persistedBinding
     ? null
     : await Promise.all([

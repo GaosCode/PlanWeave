@@ -1,13 +1,18 @@
 import { dispatchIdSchema, executionAttemptIdSchema } from "@planweave-ai/agent-host-protocol";
 import {
   RemoteOwnershipConflictError,
+  createRemoteBlockRuntimePort,
+  resolveTaskCanvasWorkspace,
+  type RemoteBlockBindingView,
+  type WorkspaceExecutionSessionRecord,
   type WorkspaceExecutionRequest,
   type WorkspaceExecutionCoordinatorView,
   type RemoteBlockRuntimePort
 } from "@planweave-ai/runtime";
-import type {
-  OwnerCanvasExecutionInput,
-  OwnerCanvasRemoteOperations
+import {
+  ownerCanvasSessionBinding,
+  type OwnerCanvasExecutionInput,
+  type OwnerCanvasRemoteOperations
 } from "./workspaceExecutionOwnerCanvas.js";
 
 export function obsoleteOwnerRetry(error: unknown) {
@@ -27,6 +32,71 @@ export type OwnerLocalWritebackContext = {
   remoteOperations: OwnerCanvasRemoteOperations;
 };
 
+function matchesOwnerOperation(
+  owner: RemoteBlockBindingView["terminalReceipt"] | RemoteBlockBindingView["ownership"],
+  source: OwnerLocalWritebackContext["request"]["authority"]["expected"],
+  handle: Extract<WorkspaceExecutionCoordinatorView["handle"], { target: "remote" }>
+) {
+  return (
+    owner &&
+    owner.operationId === handle.operationId &&
+    owner.sourceRevision === source.contentRevision &&
+    owner.graphFingerprint === source.graphFingerprint &&
+    owner.controlPlane === "owner" &&
+    (!("dispatchId" in owner) ||
+      (owner.dispatchId === handle.dispatchId &&
+        owner.executionAttemptId === handle.executionAttemptId))
+  );
+}
+
+export async function hasSettledOwnerRetry(
+  input: OwnerCanvasExecutionInput,
+  session: WorkspaceExecutionSessionRecord
+) {
+  const state = session.workspaceExecution;
+  const handle = state?.handle;
+  if (
+    handle?.target !== "remote" ||
+    !handle.executionAttemptId ||
+    !["completed", "failed", "stopped"].includes(session.phase)
+  )
+    return false;
+  const binding = ownerCanvasSessionBinding(input, state);
+  if (
+    !binding ||
+    handle.runSessionId !== session.sessionId ||
+    handle.agentEndpointId !== input.agentEndpointId ||
+    session.canvasId !== input.locator.canvasId ||
+    binding.contentAuthority.packageWorkspace !== input.locator.projectRoot ||
+    binding.contentRevision !== binding.contentAuthority.expected.contentRevision ||
+    binding.graphFingerprint !== binding.contentAuthority.expected.graphFingerprint
+  )
+    throw new Error("workspace_execution_resume_mismatch");
+  const workspace = await resolveTaskCanvasWorkspace(
+    input.locator.projectRoot,
+    input.locator.canvasId
+  );
+  if (workspace.id !== input.locator.projectId) throw new Error("auto_run_retry_stale");
+  const runtime = createRemoteBlockRuntimePort({ projectRoot: workspace });
+  try {
+    const view = await runtime.query({ ref: input.blockRef, operationId: handle.operationId });
+    const receipt = view.terminalReceipt;
+    return (
+      !view.ownership &&
+      receipt?.outcome === (session.phase === "completed" ? "completed" : "failed") &&
+      matchesOwnerOperation(receipt, binding.contentAuthority.expected, handle)
+    );
+  } catch (error) {
+    if (
+      error instanceof RemoteOwnershipConflictError &&
+      (error.code === "remote_ownership_not_active" ||
+        error.code === "remote_ownership_operation_conflict")
+    )
+      return false;
+    throw error;
+  }
+}
+
 export async function writeBackOwnerCanvasExecution(
   input: OwnerLocalWritebackContext
 ): Promise<void> {
@@ -44,15 +114,7 @@ export async function writeBackOwnerCanvasExecution(
   try {
     const existing = await input.runtime.query({ ref, operationId: handle.operationId });
     const owner = existing.terminalReceipt ?? existing.ownership;
-    if (
-      !owner ||
-      owner.sourceRevision !== source.contentRevision ||
-      owner.graphFingerprint !== source.graphFingerprint ||
-      owner.controlPlane !== "owner" ||
-      ("dispatchId" in owner &&
-        (owner.dispatchId !== handle.dispatchId ||
-          owner.executionAttemptId !== handle.executionAttemptId))
-    )
+    if (!matchesOwnerOperation(owner, source, handle))
       throw new Error("workspace_execution_resume_mismatch");
     if (existing.terminalReceipt) return;
     if (input.retry)

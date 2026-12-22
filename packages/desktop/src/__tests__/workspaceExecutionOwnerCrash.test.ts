@@ -1,4 +1,9 @@
 import { unblockBlock } from "../../../runtime/src/taskManager/blockStatusMutations.js";
+import { getGraphViewModel } from "../../../runtime/src/desktop/graphApi.js";
+import { executionAttemptIdSchema } from "@planweave-ai/agent-host-protocol";
+import { readState, writeState } from "../../../runtime/src/state.js";
+import { resolveTaskCanvasWorkspace } from "@planweave-ai/runtime";
+import { blockPendingOwnerLaunch } from "../renderer/hooks/useWorkspaceOwnerRecovery.js";
 import { runOwnerRemoteExecutor } from "./helpers/ownerRemoteExecutor.js";
 import { fork } from "node:child_process";
 import { previewClaimNext } from "../../../runtime/src/desktop/claimPreviewApi.js";
@@ -152,8 +157,50 @@ it.each([
   select(h.f.workspace.home);
   const dispatch = h.f.dispatches.getRequired(operation.dispatchId);
   const reopen = () => h.create().recoverCancellations({ locator });
+  const checkUnavailableProfile = async (settled: boolean) => {
+    const before = await owner.disk();
+    const priorSessions = await sessions();
+    const intent = await journal.read(input);
+    const service = h.create();
+    const profile = vi
+      .spyOn(service["operatorControl"], "withExecutionProfile")
+      .mockRejectedValue(Error("remote_observation_unavailable"));
+    try {
+      const recovered = await service.recoverCancellations({ locator });
+      const retries = recovered.pendingOwnerRetries ?? [];
+      const setError = vi.fn();
+      const graph = await getGraphViewModel(
+        await resolveTaskCanvasWorkspace(locator.projectRoot, locator.canvasId)
+      );
+      const blocked = blockPendingOwnerLaunch({ retries }, { kind: "project" }, graph, {
+        setError
+      });
+      expect({
+        retries,
+        blocked,
+        calls: profile.mock.calls.length,
+        errors: setError.mock.calls
+      }).toEqual(
+        settled
+          ? { retries: [], blocked: false, calls: 0, errors: [] }
+          : {
+              retries: [{ blockRef: input.blockRef, error: "remote_observation_unavailable" }],
+              blocked: true,
+              calls: 1,
+              errors: [[`owner_recovery_pending:remote_observation_unavailable:${input.blockRef}`]]
+            }
+      );
+      expect(await owner.disk()).toBe(before);
+      expect(await sessions()).toEqual(priorSessions);
+      expect(await journal.read(input)).toEqual(intent);
+      expect(h.launches()).toBe(1);
+    } finally {
+      profile.mockRestore();
+    }
+  };
   if (mode === "running") {
     select(home);
+    await checkUnavailableProfile(false);
     expect(await reopen()).toMatchObject({
       pendingOwnerRetries: [{ blockRef: input.blockRef, error: null }]
     });
@@ -214,6 +261,18 @@ it.each([
       operationId: operation.id,
       outcome: "failed"
     });
+    if (mode === "failure") {
+      expect((await sessions())[0].phase).toBe("failed");
+      expect((await reopen()).pendingOwnerRetries ?? []).toEqual([]);
+      await checkUnavailableProfile(true);
+      const { stateFile } = await resolveTaskCanvasWorkspace(locator.projectRoot, locator.canvasId);
+      const state = await readState(stateFile);
+      const receipt = state.blocks[input.blockRef].remoteOperationReceipt;
+      if (!receipt) throw Error("missing receipt");
+      receipt.executionAttemptId = executionAttemptIdSchema.parse("attempt-other");
+      await writeState(stateFile, state);
+      await checkUnavailableProfile(false);
+    }
     expect(h.launches()).toBe(1);
     return;
   }
@@ -250,6 +309,11 @@ it.each([
     expect(await reopen()).toMatchObject({
       pendingOwnerRetries: [{ blockRef: input.blockRef, error: expect.any(String) }]
     });
+  if (mode === "report") {
+    expect((await sessions())[0].phase).toBe("completed");
+    expect((await owner.read()).remoteOperationReceipt).toBeUndefined();
+    await checkUnavailableProfile(false);
+  }
   const execute = h.client.executeRemoteOperationAction.bind(h.client);
   const cancel = vi.spyOn(h.client, "executeRemoteOperationAction");
   if (mode === "reset-ack") {
@@ -315,6 +379,24 @@ it.each([
     expect(await preview("T-002#B-001")).toMatchObject({ kind: "block", ref: "T-002#B-001" });
   }
   expect((await sessions())[0].phase).toBe(reset ? "stopped" : "completed");
+  if (mode === "active") {
+    const receipt = (await owner.read()).remoteOperationReceipt;
+    if (receipt?.outcome !== "completed") throw Error("missing report");
+    const path = join(
+      owner.resultsDir,
+      "T-001",
+      "blocks",
+      "B-001",
+      "runs",
+      receipt.runId,
+      "report.md"
+    );
+    const bytes = await readFile(path);
+    expect((await reopen()).pendingOwnerRetries ?? []).toEqual([]);
+    await checkUnavailableProfile(true);
+    expect(await readFile(path)).toEqual(bytes);
+    expect(report).toHaveBeenCalledOnce();
+  }
   if (execution) {
     const events = await execution.events();
     expect(events.filter((e) => e.endsWith(" spawn"))).toHaveLength(1);
