@@ -1,9 +1,35 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import type { DesktopAutoRunScope, DesktopGraphViewModel } from "@planweave-ai/runtime";
 import { workspaceExecutionSuccessPollDelay } from "../task-workspace/workspaceExecutionPollingCadence";
 
 import type { DesktopWorkspaceExecutionCancellationRecovery } from "../../shared/workspaceExecution";
+import type { CanvasLocator } from "../../shared/canvasLocator";
 import type { CaptureDesktopErrorClear } from "./useDesktopErrorState";
+
+export function workspaceRecoveryLocator(input: {
+  canvasLocator?: CanvasLocator | null;
+  selectedProject: { rootPath: string } | null;
+  operatorProfileId?: string | null;
+  humanPrincipalId?: string | null;
+  graph: DesktopGraphViewModel | null;
+}) {
+  return input.canvasLocator?.kind === "workspace"
+    ? input.canvasLocator
+    : input.canvasLocator &&
+        input.selectedProject &&
+        input.operatorProfileId &&
+        input.humanPrincipalId &&
+        input.graph
+      ? {
+          kind: "owner_canvas" as const,
+          operatorProfileId: input.operatorProfileId,
+          humanPrincipalId: input.humanPrincipalId,
+          projectRoot: input.selectedProject.rootPath,
+          projectId: input.graph.projectId,
+          canvasId: input.canvasLocator.canvasId
+        }
+      : null;
+}
 
 export type OwnerRecoveryErrors = {
   setError: (message: string | null) => void;
@@ -71,34 +97,67 @@ function publishNotice(
   );
 }
 
-export function useWorkspaceOwnerRecovery(
+export function useOwnerRecoveryContext(
   executionScopeIdentity: string,
-  recoveryLocatorKey: string | null,
-  recoverCancellation: () => Promise<void>,
-  pendingOwnerRefs: RefObject<Map<string, OwnerRecovery>>
+  recoveryLocator: ReturnType<typeof workspaceRecoveryLocator>
 ) {
-  const recoveryCallback = useRef(recoverCancellation);
-  recoveryCallback.current = recoverCancellation;
+  const checks = useRef({
+    owners: new Map<string, OwnerRecovery>(),
+    pending: new Map<string, Promise<void>>(),
+    unconfirmed: new Set<string>()
+  }).current;
+  const recoveryKey = JSON.stringify([executionScopeIdentity, recoveryLocator]);
+  const recoveryContext = useMemo(
+    () => ({ key: recoveryKey, executionScopeIdentity }),
+    [recoveryKey, executionScopeIdentity]
+  );
+  const activeRecovery = useRef<typeof recoveryContext | null>(recoveryContext);
+  activeRecovery.current = recoveryContext;
   useEffect(() => {
-    if (recoveryLocatorKey === null) return;
+    activeRecovery.current = recoveryContext;
+    return () => {
+      if (activeRecovery.current === recoveryContext) activeRecovery.current = null;
+    };
+  }, [recoveryContext]);
+  return {
+    checks,
+    recoveryKey,
+    recoveryContext,
+    activeRecovery
+  };
+}
+
+export function useWorkspaceOwnerRecovery(
+  recoveryKey: string,
+  recoverCancellation: () => Promise<void>,
+  owners: Map<string, OwnerRecovery>,
+  resume: RefObject<(() => void) | null>,
+  retained: () => boolean
+) {
+  const recoveryCallback = useRef({ recoverCancellation, retained });
+  recoveryCallback.current = { recoverCancellation, retained };
+  useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let polls = 0;
     const poll = async () => {
-      await recoveryCallback.current().catch(() => undefined);
-      if (!disposed && pendingOwnerRefs.current.has(executionScopeIdentity))
-        timer = setTimeout(
-          poll,
-          workspaceExecutionSuccessPollDelay(polls++, executionScopeIdentity)
-        );
+      if (recoveryCallback.current.retained()) {
+        resume.current = poll;
+        return;
+      }
+      resume.current = null;
+      await recoveryCallback.current.recoverCancellation().catch(() => undefined);
+      if (!disposed && owners.has(recoveryKey))
+        timer = setTimeout(poll, workspaceExecutionSuccessPollDelay(polls++, recoveryKey));
     };
     void poll();
     return () => {
       disposed = true;
+      resume.current = null;
       clearTimeout(timer);
-      clearNotice(pendingOwnerRefs.current.get(executionScopeIdentity));
+      clearNotice(owners.get(recoveryKey));
     };
-  }, [executionScopeIdentity, recoveryLocatorKey, pendingOwnerRefs]);
+  }, [recoveryKey, owners, resume]);
 }
 export function blockPendingOwnerLaunch(
   refs: OwnerRecovery | undefined,

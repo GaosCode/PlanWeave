@@ -1,6 +1,7 @@
 import {
   useWorkspaceOwnerRecovery,
-  type OwnerRecovery,
+  workspaceRecoveryLocator,
+  useOwnerRecoveryContext,
   type OwnerRecoveryErrors,
   rememberOwnerRecovery,
   blockPendingOwnerLaunch
@@ -263,47 +264,62 @@ export function useWorkspaceAgentEndpointRun(
   const executionRequestEpoch = useRef(0);
   activeExecutionScopeIdentity.current = executionScopeIdentity;
 
-  const publishCancellation = useCallback((run: ActiveEndpointScopeRun) => {
-    if (!run.controller.signal.aborted) return;
-    if (
-      run.settled &&
-      run.workspaceSessions.size === 0 &&
-      run.pendingWorkspaceStarts.size === 0 &&
-      run.workspaceStarts.size === 0
-    ) {
-      if (retainedRuns.current.get(run.scopeIdentity) !== run) return;
-      retainedRuns.current.delete(run.scopeIdentity);
-      if (activeEndpointScopeRun.current === run) activeEndpointScopeRun.current = null;
-      if (activeExecutionScopeIdentity.current === run.scopeIdentity) setCancellation(null);
-      if (!run.failed) run.lifecycle?.onCancelled?.();
-      return;
+  const resumeRecovery = useRef<(() => void) | null>(null);
+  const releaseRun = useCallback((run: ActiveEndpointScopeRun) => {
+    if (retainedRuns.current.get(run.scopeIdentity) !== run) return false;
+    retainedRuns.current.delete(run.scopeIdentity);
+    if (activeEndpointScopeRun.current === run) activeEndpointScopeRun.current = null;
+    if (activeExecutionScopeIdentity.current === run.scopeIdentity) {
+      setCancellation(null);
+      resumeRecovery.current?.();
     }
-    const cancellationRow = (
-      blockRef: string,
-      sessionId: string,
-      error: string | null
-    ): EndpointScopeCancellationState["sessions"][number] => ({
-      blockRef,
-      sessionId,
-      status: run.cancellationRequests.has(sessionId) ? "in_flight" : error ? "failed" : "pending",
-      error
-    });
-    const sessions = [
-      ...Array.from(run.workspaceSessions, ([blockRef, session]) =>
-        cancellationRow(blockRef, session.sessionId, session.error)
-      ),
-      ...Array.from(run.workspaceStarts.values(), (start) =>
-        cancellationRow(start.input.blockRef, start.startRequestId, start.error)
-      )
-    ];
-    const state: EndpointScopeCancellationState = {
-      scopeIdentity: run.scopeIdentity,
-      phase: sessions.some((session) => session.status === "failed") ? "failed" : "cancelling",
-      sessions
-    };
-    if (activeExecutionScopeIdentity.current === run.scopeIdentity) setCancellation(state);
-    run.lifecycle?.onCancellationChanged?.(state);
+    return true;
   }, []);
+  const publishCancellation = useCallback(
+    (run: ActiveEndpointScopeRun) => {
+      if (!run.controller.signal.aborted) return;
+      if (
+        run.settled &&
+        run.workspaceSessions.size === 0 &&
+        run.pendingWorkspaceStarts.size === 0 &&
+        run.workspaceStarts.size === 0
+      ) {
+        if (!releaseRun(run)) return;
+        if (!run.failed) run.lifecycle?.onCancelled?.();
+        return;
+      }
+      const cancellationRow = (
+        blockRef: string,
+        sessionId: string,
+        error: string | null
+      ): EndpointScopeCancellationState["sessions"][number] => ({
+        blockRef,
+        sessionId,
+        status: run.cancellationRequests.has(sessionId)
+          ? "in_flight"
+          : error
+            ? "failed"
+            : "pending",
+        error
+      });
+      const sessions = [
+        ...Array.from(run.workspaceSessions, ([blockRef, session]) =>
+          cancellationRow(blockRef, session.sessionId, session.error)
+        ),
+        ...Array.from(run.workspaceStarts.values(), (start) =>
+          cancellationRow(start.input.blockRef, start.startRequestId, start.error)
+        )
+      ];
+      const state: EndpointScopeCancellationState = {
+        scopeIdentity: run.scopeIdentity,
+        phase: sessions.some((session) => session.status === "failed") ? "failed" : "cancelling",
+        sessions
+      };
+      if (activeExecutionScopeIdentity.current === run.scopeIdentity) setCancellation(state);
+      run.lifecycle?.onCancellationChanged?.(state);
+    },
+    [releaseRun]
+  );
 
   const { cancelSession: cancelWorkspaceSession, abortRun } = useMemo(
     () =>
@@ -336,45 +352,26 @@ export function useWorkspaceAgentEndpointRun(
     []
   );
 
-  const recoveryLocator =
-    input.canvasLocator?.kind === "workspace"
-      ? input.canvasLocator
-      : input.canvasLocator &&
-          input.selectedProject &&
-          input.operatorProfileId &&
-          input.humanPrincipalId &&
-          input.graph
-        ? {
-            kind: "owner_canvas" as const,
-            operatorProfileId: input.operatorProfileId,
-            humanPrincipalId: input.humanPrincipalId,
-            projectRoot: input.selectedProject.rootPath,
-            projectId: input.graph.projectId,
-            canvasId: input.canvasLocator.canvasId
-          }
-        : null;
-  const pendingOwnerRefs = useRef(new Map<string, OwnerRecovery>());
-  const recoveryPending = useRef(new Map<string, Promise<void>>());
-  const recoveryUnconfirmed = useRef(new Set<string>());
-  const recoveryInput = useRef({ executionApi, recoveryLocator, executionScopeIdentity });
-  recoveryInput.current = { executionApi, recoveryLocator, executionScopeIdentity };
+  const recoveryLocator = workspaceRecoveryLocator(input);
+  const { checks, recoveryKey, recoveryContext, activeRecovery } = useOwnerRecoveryContext(
+    executionScopeIdentity,
+    recoveryLocator
+  );
+  const recoveryInput = useRef({ executionApi, recoveryLocator });
+  recoveryInput.current = { executionApi, recoveryLocator };
+  useEffect(() => {
+    if (!retainedRuns.current.has(recoveryContext.executionScopeIdentity)) setCancellation(null);
+  }, [recoveryContext]);
   const recoverCancellation = useCallback(async () => {
+    const current = () => activeRecovery.current?.key === recoveryKey;
     const { executionApi: currentApi, recoveryLocator: locator } = recoveryInput.current;
-    if (
-      !currentApi ||
-      !locator ||
-      recoveryInput.current.executionScopeIdentity !== executionScopeIdentity ||
-      retainedRuns.current.has(executionScopeIdentity)
-    )
+    if (!currentApi || !locator || !current() || retainedRuns.current.has(executionScopeIdentity))
       return;
-    const pending = recoveryPending.current.get(executionScopeIdentity);
+    const pending = checks.pending.get(recoveryKey);
     if (pending) return pending;
+    checks.unconfirmed.add(recoveryKey);
     const recovery = Promise.resolve().then(async () => {
-      recoveryUnconfirmed.current.add(executionScopeIdentity);
-      if (
-        !pendingOwnerRefs.current.has(executionScopeIdentity) &&
-        activeExecutionScopeIdentity.current === executionScopeIdentity
-      )
+      if (!checks.owners.has(recoveryKey) && current())
         setCancellation({
           scopeIdentity: executionScopeIdentity,
           phase: "recovering",
@@ -382,16 +379,16 @@ export function useWorkspaceAgentEndpointRun(
         });
       try {
         const recovered = await currentApi.recoverWorkspaceExecutionCancellations({ locator });
-        recoveryUnconfirmed.current.delete(executionScopeIdentity);
+        checks.unconfirmed.delete(recoveryKey);
         rememberOwnerRecovery(
-          pendingOwnerRefs.current,
-          executionScopeIdentity,
+          checks.owners,
+          recoveryKey,
           recovered,
-          activeExecutionScopeIdentity.current === executionScopeIdentity
+          current()
             ? { setError: input.setError, captureErrorClear: input.captureErrorClear }
             : undefined
         );
-        if (retainedRuns.current.has(executionScopeIdentity)) return;
+        if (!current() || retainedRuns.current.has(executionScopeIdentity)) return;
         const run = restoreWorkspaceScopeCancellation({
           recovered,
           locator,
@@ -399,29 +396,34 @@ export function useWorkspaceAgentEndpointRun(
         });
         if (run) {
           retainedRuns.current.set(executionScopeIdentity, run);
-          if (activeExecutionScopeIdentity.current === executionScopeIdentity)
-            activeEndpointScopeRun.current = run;
+          activeEndpointScopeRun.current = run;
           publishCancellation(run);
-        } else if (activeExecutionScopeIdentity.current === executionScopeIdentity)
-          setCancellation(null);
+        } else setCancellation(null);
       } catch (error) {
-        if (activeExecutionScopeIdentity.current === executionScopeIdentity) {
-          setCancellation({ scopeIdentity: executionScopeIdentity, phase: "failed", sessions: [] });
+        if (!current()) return;
+        setCancellation({ scopeIdentity: executionScopeIdentity, phase: "failed", sessions: [] });
+        const publish = () =>
           input.setError(error instanceof Error ? error.message : String(error));
-        }
+        if (input.captureErrorClear) input.captureErrorClear("backgroundIfClear")(publish);
+        else publish();
         throw error;
       } finally {
-        recoveryPending.current.delete(executionScopeIdentity);
+        checks.pending.delete(recoveryKey);
       }
     });
-    recoveryPending.current.set(executionScopeIdentity, recovery);
+    checks.pending.set(recoveryKey, recovery);
     return recovery;
-  }, [executionScopeIdentity, input.setError, input.captureErrorClear, publishCancellation]);
-  useWorkspaceOwnerRecovery(
+  }, [
     executionScopeIdentity,
-    recoveryLocator && JSON.stringify(recoveryLocator),
-    recoverCancellation,
-    pendingOwnerRefs
+    recoveryKey,
+    activeRecovery,
+    checks,
+    input.setError,
+    input.captureErrorClear,
+    publishCancellation
+  ]);
+  useWorkspaceOwnerRecovery(recoveryKey, recoverCancellation, checks.owners, resumeRecovery, () =>
+    retainedRuns.current.has(executionScopeIdentity)
   );
 
   const startScope = useCallback(
@@ -431,14 +433,15 @@ export function useWorkspaceAgentEndpointRun(
       lifecycle?: ScopeLifecycle
     ) => {
       const requestEpoch = executionRequestEpoch.current;
-      await recoveryPending.current.get(executionScopeIdentity);
+      await checks.pending.get(recoveryKey);
       if (
         executionRequestEpoch.current !== requestEpoch ||
+        activeRecovery.current !== recoveryContext ||
         activeExecutionScopeIdentity.current !== executionScopeIdentity
       )
         return;
       if (!input.graph || !input.selectedCanvasId) return;
-      const owner = pendingOwnerRefs.current.get(executionScopeIdentity);
+      const owner = checks.owners.get(recoveryKey);
       if (
         blockPendingOwnerLaunch(owner, scope, input.graph, {
           setError: input.setError,
@@ -446,10 +449,7 @@ export function useWorkspaceAgentEndpointRun(
         })
       )
         return;
-      if (
-        recoveryUnconfirmed.current.has(executionScopeIdentity) ||
-        retainedRuns.current.has(executionScopeIdentity)
-      ) {
+      if (checks.unconfirmed.has(recoveryKey) || retainedRuns.current.has(executionScopeIdentity)) {
         input.setError("agent_endpoint_scope_run_already_active");
         return;
       }
@@ -947,20 +947,22 @@ export function useWorkspaceAgentEndpointRun(
         if (
           activeRun.workspaceSessions.size ||
           activeRun.pendingWorkspaceStarts.size ||
-          activeRun.workspaceStarts.size
+          activeRun.workspaceStarts.size ||
+          controller.signal.aborted
         ) {
           publishCancellation(activeRun);
-        } else if (controller.signal.aborted) {
-          publishCancellation(activeRun);
         } else {
-          retainedRuns.current.delete(activeRun.scopeIdentity);
-          if (activeEndpointScopeRun.current === activeRun) activeEndpointScopeRun.current = null;
+          releaseRun(activeRun);
         }
       }
     },
     [
       api,
       executionScopeIdentity,
+      recoveryKey,
+      recoveryContext,
+      activeRecovery,
+      checks,
       input.captureErrorClear,
       input.activeProjectId,
       input.agentEndpoints,
@@ -983,12 +985,14 @@ export function useWorkspaceAgentEndpointRun(
       createId,
       abortRun,
       publishCancellation,
+      releaseRun,
       executionApi
     ]
   );
 
   const stop = useCallback(async () => {
     if (!retainedRuns.current.has(executionScopeIdentity)) await recoverCancellation();
+    if (activeRecovery.current !== recoveryContext) return;
     const activeRun = retainedRuns.current.get(executionScopeIdentity);
     if (!activeRun) return;
     activeRun.failed = false;
@@ -1001,7 +1005,14 @@ export function useWorkspaceAgentEndpointRun(
       );
     }
     publishCancellation(activeRun);
-  }, [abortRun, executionScopeIdentity, publishCancellation, recoverCancellation]);
+  }, [
+    abortRun,
+    executionScopeIdentity,
+    publishCancellation,
+    recoverCancellation,
+    recoveryContext,
+    activeRecovery
+  ]);
 
   return useMemo(
     () =>

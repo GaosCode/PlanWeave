@@ -2,6 +2,7 @@
 
 import { act, renderHook } from "@testing-library/react";
 import { useDesktopErrorState } from "../renderer/hooks/useDesktopErrorState";
+import { desktopWorkspaceExecutionCancellationRecoverySchema } from "../shared/workspaceExecution";
 import type { RemoteOperationObservation } from "@planweave-ai/collaboration-protocol/remote-run";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "./helpers/desktopProjectFixtures";
@@ -462,6 +463,7 @@ describe("local owner recovery identity", () => {
     );
     return {
       ...hook,
+      cancel: workspaceExecutionApi.cancelWorkspaceExecutionStart,
       first,
       next,
       recover,
@@ -478,6 +480,75 @@ describe("local owner recovery identity", () => {
     act(async () => {
       await vi.advanceTimersToNextTimerAsync();
     });
+  it.each([
+    true,
+    false
+  ])("checks the next owner on release after initial confirmation %s", async (confirmed) => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      const original = {
+        input: {
+          locator: h.recover.mock.calls[0][0].locator,
+          blockRef,
+          startRequestId: "request-1",
+          agentEndpointId: "endpoint-windows",
+          effectiveExecutor: { name: "codex", agentId: "codex" }
+        },
+        startRequestId: "request-1",
+        actionId: "action-1",
+        reason: "Desktop Auto Run stop requested."
+      };
+      await act(async () =>
+        h.first.resolve(
+          desktopWorkspaceExecutionCancellationRecoverySchema.parse({
+            ...empty,
+            starts: [original]
+          })
+        )
+      );
+      expect(h.result.current.run.cancellation?.phase).toBe("failed");
+      const receipt = { version: "planweave.workspace-start-cancellation/v1", confirmed: true };
+      h.cancel.mockResolvedValue(receipt);
+      h.rerender({ ...initial, operatorProfileId: "op2" });
+      if (!confirmed) {
+        h.cancel.mockResolvedValueOnce({ ...receipt, confirmed: false });
+        await act(async () => {
+          await expect(h.result.current.run.stop()).rejects.toThrow(
+            "workspace_remote_scope_cancel_failed"
+          );
+        });
+        await act(h.launch);
+        expect(h.start).not.toHaveBeenCalled();
+        expect(h.recover).toHaveBeenCalledOnce();
+        act(() => h.result.current.setError(null));
+      }
+      let launch!: Promise<void>;
+      await act(async () => {
+        await h.result.current.run.stop();
+        launch = h.launch();
+      });
+      expect(h.cancel.mock.calls).toEqual(confirmed ? [[original]] : [[original], [original]]);
+      expect(h.recover.mock.calls.map(([{ locator }]) => locator)).toMatchObject([
+        initial,
+        { ...initial, operatorProfileId: "op2" }
+      ]);
+      expect(h.start).not.toHaveBeenCalled();
+      await act(async () => {
+        h.next.resolve(pending);
+        await launch;
+      });
+      expect(h.start).not.toHaveBeenCalled();
+      expect(h.result.current.error).toBe(message);
+      await poll();
+      expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+
   it.each([
     false,
     true
@@ -535,6 +606,117 @@ describe("local owner recovery identity", () => {
       }
       await poll();
       expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+  for (const field of ["operatorProfileId", "humanPrincipalId"] as const) {
+    it.each(["empty", "pending", "reject"])(`rechecks ${field} despite late %s`, async (mode) => {
+      const h = setup();
+      try {
+        await act(async () => {});
+        const changed = { ...initial, [field]: "second" };
+        h.rerender(changed);
+        await act(async () => {});
+        expect(h.recover.mock.calls.map(([{ locator }]) => locator)).toMatchObject([
+          initial,
+          changed
+        ]);
+        let launch!: Promise<void>;
+        await act(async () => {
+          launch = h.launch();
+        });
+        expect(h.start).not.toHaveBeenCalled();
+        await act(async () => {
+          if (mode === "reject") h.first.reject(Error("old"));
+          else h.first.resolve(mode === "empty" ? empty : pending);
+        });
+        expect(h.result.current.error).toBeNull();
+        expect(h.result.current.run.cancellation?.phase).toBe("recovering");
+        await act(async () => {
+          h.next.resolve(pending);
+          await launch;
+        });
+        expect(h.start).not.toHaveBeenCalled();
+        expect(h.result.current.error).toBe(message);
+        await poll();
+        expect(h.result.current.error).toBeNull();
+        await act(h.launch);
+        expect(h.start).toHaveBeenCalledOnce();
+      } finally {
+        h.close();
+      }
+    });
+  }
+  it.each([
+    "empty",
+    "pending",
+    "reject"
+  ])("keeps the new result after the old request settles: %s", async (mode) => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      h.rerender({ ...initial, operatorProfileId: "op2" });
+      await act(async () => {
+        h.next.resolve(pending);
+      });
+      expect(h.result.current.error).toBe(message);
+      await act(async () => {
+        if (mode === "reject") h.first.reject(Error("stale"));
+        else h.first.resolve(mode === "empty" ? empty : pending);
+      });
+      expect(h.result.current.error).toBe(message);
+      expect(h.result.current.run.cancellation).toBeNull();
+      await act(h.launch);
+      expect(h.start).not.toHaveBeenCalled();
+      await poll();
+      expect(h.result.current.error).toBeNull();
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+  it("shares one pending lookup for the same owner and ignores a launch from the prior owner", async () => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      const stale = h.launch();
+      const stop = h.result.current.run.stop();
+      h.rerender({ ...initial });
+      expect(h.recover).toHaveBeenCalledOnce();
+      h.rerender({ ...initial, humanPrincipalId: "another" });
+      await act(async () => {
+        h.first.resolve(empty);
+        await Promise.all([stop, stale]);
+      });
+      expect(h.start).not.toHaveBeenCalled();
+      expect(h.result.current.run.cancellation?.phase).toBe("recovering");
+      await act(async () => {
+        h.next.resolve(empty);
+      });
+      await act(h.launch);
+      expect(h.start).toHaveBeenCalledOnce();
+    } finally {
+      h.close();
+    }
+  });
+  it("drops an old launch when returning to the same in-flight owner", async () => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      const stale = h.launch();
+      h.rerender({ ...initial, operatorProfileId: "op2" });
+      await act(async () => h.next.resolve(empty));
+      h.rerender(initial);
+      await act(async () => {
+        h.first.resolve(empty);
+        await stale;
+      });
+      expect(h.recover).toHaveBeenCalledTimes(2);
+      expect(h.start).not.toHaveBeenCalled();
       await act(h.launch);
       expect(h.start).toHaveBeenCalledOnce();
     } finally {
