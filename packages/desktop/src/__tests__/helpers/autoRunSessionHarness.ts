@@ -285,11 +285,18 @@ async function verifyCompactedRun(mode: CompactRecovery | Partial<DesktopAutoRun
       updatedAt: time
     });
   };
+  const original =
+    mode === "stopped" ? owner("run-1", 1000) : owner("real", mode === "earlier" ? 500 : 1000);
+  const target =
+    mode === "stopped"
+      ? original
+      : { ...original, updatedAt: new Date(Date.parse(original.updatedAt) + 1).toISOString() };
   const direct = deferred<DesktopAutoRunState>();
   const byId = vi.mocked(h.bridge.getAutoRunState).mockReturnValueOnce(direct.promise);
   read.mockResolvedValue({ state: null, diagnostics: [] });
   await act(async () => {
-    for (let i = 1; i <= 35; i++)
+    if (mode !== "stopped") listener(autoRunEvent(target, { eventType: "run_started" }));
+    for (let i = 1; i <= (mode === "stopped" ? 35 : 34); i++)
       listener(
         autoRunEvent(
           { ...owner(`run-${i}`, 1000 * i), phase: "stopped" },
@@ -300,8 +307,6 @@ async function verifyCompactedRun(mode: CompactRecovery | Partial<DesktopAutoRun
   expect(trace).toEqual([]);
   expect(read.mock.calls.length).toBeLessThanOrEqual(36);
   expect(byId).not.toHaveBeenCalled();
-  const target =
-    mode === "stopped" ? owner("run-1", 1000) : owner("real", mode === "earlier" ? 500 : 1000);
   const ended = { ...target, phase: "stopped" as const };
   const successor = owner("successor", 36_000);
   const refresh = async (state: DesktopAutoRunState) => {
@@ -310,7 +315,7 @@ async function verifyCompactedRun(mode: CompactRecovery | Partial<DesktopAutoRun
       await h.result.current.refreshLatestAutoRunSummary();
     });
   };
-  await refresh(target);
+  await refresh(original);
   expect(byId).toHaveBeenCalledExactlyOnceWith(target.runId);
   expect(trace).toEqual([]);
   expect(h.result.current.autoRunState).toEqual(current);

@@ -26,6 +26,247 @@ export function registerOwnershipRaces(
   open: typeof sessionHarness,
   subscribe: typeof subscribeToSession
 ) {
+  for (const source of ["summary", "runtime"] as const) {
+    for (const result of ["A", "C", "empty", "error", "fresh", "same"] as const) {
+      it.each([
+        "before",
+        "during",
+        "after"
+      ] as const)(`transfers B verification to C via ${source} (${result}, %s)`, async (timing) => {
+        const h = await open();
+        const { listener, read, control, trace } = await subscribe(h);
+        const a = h.result.current.autoRunState;
+        if (!a) throw Error("missing A");
+        const { b, c } = sequentialRuns();
+        const { startRead } = orderedReader(h, read, source);
+        const one = deferred<DesktopLatestAutoRunSummary>();
+        const two = deferred<DesktopLatestAutoRunSummary>();
+        const prior = timing === "before" ? startRead() : null;
+        read.mockReturnValueOnce(one.promise);
+        act(() => listener(autoRunEvent(b, { eventType: "run_started" })));
+        const during = timing === "during" ? startRead() : null;
+        read.mockReturnValueOnce(two.promise);
+        await act(async () => one.resolve({ state: result === "same" ? a : c, diagnostics: [] }));
+        const release = prior ?? during ?? startRead();
+        expect(trace).toEqual([]);
+        await act(async () => {
+          if (result === "error") two.reject(Error("unavailable"));
+          else
+            two.resolve({
+              state: result === "C" ? c : result === "empty" ? null : a,
+              diagnostics: []
+            });
+        });
+        await release(b);
+        expect.soft(trace).toEqual(result === "C" ? [c] : []);
+        const winner = result === "C" ? c : result === "fresh" ? b : a;
+        await startRead()(result === "fresh" ? b : a);
+        const actual = control.result.current.autoRunState;
+        if (!actual) throw Error("lost owner");
+        expect.soft(actual).toEqual(winner);
+        await expectSessionStop(h, control, actual);
+        expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+          winner.runId,
+          winner.statePath,
+          { ...projectInstanceIdentity(project), command: autoRunCommand(winner) }
+        );
+      });
+    }
+  }
+  for (const reset of ["explicit", "external"] as const) {
+    for (const via of ["event", "summary", "runtime", "direct"] as const) {
+      it.each([
+        "running",
+        "stopped"
+      ] as const)(`retains ${via} terminal after ${reset} reset despite stale %s`, async (reply) => {
+        const h = await open();
+        const session = await subscribe(h);
+        const { read, listener, control, trace } = session;
+        const { owner } = await prepareCompactedSession(h, session, reset);
+        const x = owner("X", 500);
+        const ended = { ...x, phase: "stopped" as const, stepCount: 3 };
+        const { startRead } = orderedReader(h, read, via === "runtime" ? "runtime" : "summary");
+        const first = deferred<DesktopAutoRunState>();
+        const direct = vi
+          .mocked(h.bridge.getAutoRunState)
+          .mockReturnValueOnce(first.promise)
+          .mockResolvedValue(reply === "running" ? x : ended);
+        await startRead()(x);
+        if (via === "event") act(() => listener(autoRunEvent(ended, { eventType: "run_stopped" })));
+        else if (via !== "direct") await startRead()(ended);
+        await act(async () => first.resolve(ended));
+        expect(trace).toEqual([null]);
+        await startRead()(x);
+        await act(async () => {
+          await control.result.current.stopAutoRunClick();
+        });
+        expect.soft(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+        expect.soft(direct).toHaveBeenCalledExactlyOnceWith(x.runId);
+        expect.soft(trace).toEqual([null]);
+        const later = owner("new", 40000);
+        await startRead()(later);
+        expect(h.result.current.autoRunState).toEqual(later);
+      });
+    }
+  }
+  for (const count of [31, 32, 33, 35, 48]) {
+    it.each([
+      "tie",
+      "progress"
+    ] as const)(`checks Stop after ${count} paused candidates (%s)`, async (mode) => {
+      const h = await open();
+      const { read, listener, control, trace } = await subscribe(h);
+      const a = h.result.current.autoRunState;
+      if (!a) throw Error("missing A");
+      const runs = sequentialRuns();
+      const { b, c } = runs;
+      const strong = {
+        ...b,
+        phase: "paused" as const,
+        stepCount: 3,
+        updatedAt: "2026-05-23T00:00:01.900Z"
+      };
+      const first = deferred<DesktopLatestAutoRunSummary>();
+      read.mockResolvedValue({ state: a, diagnostics: [] }).mockReturnValueOnce(first.promise);
+      const send = (state: DesktopAutoRunState, eventType: string) =>
+        listener(autoRunEvent(state, { eventType }));
+      act(() => {
+        send(b, "run_started");
+        send(strong, "run_paused");
+      });
+      const answer = async () =>
+        first.resolve({
+          state:
+            mode === "tie" ? a : { ...b, phase: "stopped", updatedAt: "2026-05-23T00:00:01.300Z" },
+          diagnostics: []
+        });
+      if (mode === "tie") await act(answer);
+      for (let i = 2; i <= count; i++)
+        await act(async () => {
+          send({ ...laterExecution(runs, i), phase: "paused", stepCount: 1 }, "run_paused");
+        });
+      expect(trace).toEqual([]);
+      const tied = { ...c, startedAt: b.startedAt };
+      if (mode === "tie") {
+        read.mockResolvedValueOnce({ state: tied, diagnostics: [] });
+        await act(async () => send(tied, "run_started"));
+        expect(trace).toEqual([tied]);
+      } else await act(answer);
+      const { startRead } = orderedReader(h, read, "summary");
+      const stale = mode === "tie" ? strong : b;
+      const direct = vi.mocked(h.bridge.getAutoRunState).mockResolvedValue(stale);
+      for (let i = 0; i < 3; i++) await startRead()(stale);
+      const winner = mode === "tie" ? tied : strong;
+      expect.soft(trace).toEqual([winner]);
+      expect.soft(direct).not.toHaveBeenCalled();
+      const actual = control.result.current.autoRunState;
+      if (!actual) throw Error("missing stop owner");
+      await expectSessionStop(h, control, actual);
+      expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(winner.runId, winner.statePath, {
+        ...projectInstanceIdentity(project),
+        command: autoRunCommand(winner)
+      });
+    });
+  }
+  for (const source of ["summary", "runtime"] as const) {
+    for (const first of ["A", "empty"] as const) {
+      for (const order of ["B-first", "C-first", "fresh", "no-C"] as const) {
+        it.each([
+          "before",
+          "during",
+          "between"
+        ] as const)(`isolates displaced B denial for ${source} after ${first} (${order}, %s)`, async (issue) => {
+          const h = await open();
+          const { listener, control, read, trace } = await subscribe(h);
+          const { b, c } = sequentialRuns();
+          const a = h.result.current.autoRunState;
+          if (!a) throw new Error("missing A");
+          const { startRead } = orderedReader(h, read, source);
+          const one = deferred<DesktopLatestAutoRunSummary>();
+          const two = deferred<DesktopLatestAutoRunSummary>();
+          const peer = deferred<DesktopLatestAutoRunSummary>();
+          const prior = issue === "before" ? startRead() : null;
+          read.mockReturnValueOnce(one.promise);
+          act(() => listener(autoRunEvent(b, { eventType: "run_started" })));
+          const during = issue === "during" ? startRead() : null;
+          read.mockReturnValueOnce(two.promise);
+          await act(async () => one.resolve({ state: first === "A" ? a : null, diagnostics: [] }));
+          const release = prior ?? during ?? startRead();
+          const answer = (value: typeof one) =>
+            act(async () => value.resolve({ state: a, diagnostics: [] }));
+          if (order !== "no-C") {
+            read
+              .mockReturnValueOnce(peer.promise)
+              .mockResolvedValueOnce({ state: a, diagnostics: [] });
+            act(() => listener(autoRunEvent(c, { eventType: "run_started" })));
+          }
+          if (order === "B-first" || order === "no-C") await answer(two);
+          if (order !== "no-C") await answer(peer);
+          if (order === "C-first" || order === "fresh") await answer(two);
+          expect(trace).toEqual([]);
+          await release(b);
+          expect.soft(trace).toEqual([]);
+          const winner = order === "fresh" ? b : a;
+          await startRead()(winner);
+          const actual = control.result.current.autoRunState;
+          expect.soft(actual).toEqual(winner);
+          if (!actual) throw new Error("missing owner");
+          expect(h.bridge.getAutoRunState).not.toHaveBeenCalled();
+          const stopped = await expectSessionStop(h, control, actual);
+          expect(h.bridge.stopAutoRun).toHaveBeenCalledExactlyOnceWith(
+            winner.runId,
+            winner.statePath,
+            { ...projectInstanceIdentity(project), command: autoRunCommand(winner) }
+          );
+          expect(trace.at(-1)).toEqual(stopped);
+        });
+      }
+    }
+  }
+  for (const reset of ["explicit", "external"] as const) {
+    it.each([
+      32, 33, 35
+    ])(`does not stop a stale X after ${reset} reset with %i active lookups`, async (count) => {
+      const h = await open();
+      const session = await subscribe(h);
+      const { listener, control, trace, read } = session;
+      const { owner } = await prepareCompactedSession(h, session, reset);
+      const x = owner("X", 500);
+      const ended = {
+        ...x,
+        phase: "stopped" as const,
+        stepCount: 3,
+        updatedAt: "2026-05-23T00:00:01.900Z"
+      };
+      const direct = vi.mocked(h.bridge.getAutoRunState);
+      const pending = Array.from({ length: count }, () => deferred<DesktopAutoRunState>());
+      const refresh = async (state: DesktopAutoRunState) => {
+        read.mockResolvedValueOnce({ state, diagnostics: [] });
+        await act(async () => {
+          await h.result.current.refreshLatestAutoRunSummary();
+        });
+      };
+      for (const [i, item] of pending.entries()) {
+        direct.mockReturnValueOnce(item.promise);
+        await refresh(i === 0 ? x : owner(`Y-${i}`, 1000));
+      }
+      expect(direct).toHaveBeenCalledTimes(count);
+      act(() => listener(autoRunEvent(ended, { eventType: "run_stopped" })));
+      await act(async () => pending[0].reject(new Error("temporary")));
+      direct.mockResolvedValue(x);
+      await refresh(x);
+      await act(async () => {
+        await control.result.current.stopAutoRunClick();
+      });
+      expect.soft(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+      expect.soft(trace).toEqual([null]);
+      expect.soft(direct).toHaveBeenCalledTimes(count);
+      await act(async () => {
+        for (const item of pending.slice(1)) item.resolve({ ...x, runSessionId: "wrong" });
+      });
+      expect(h.result.current.autoRunState).toBeNull();
+    });
+  }
   it.each([
     "same-time",
     "earlier"
@@ -35,6 +276,21 @@ export function registerOwnershipRaces(
   });
   for (const source of ["summary", "runtime"] as const) {
     for (const timing of ["same-time", "later"] as const) {
+      for (const issue of ["first", "second"] as const) {
+        it.each([
+          "early-B",
+          "late-B",
+          "later-C",
+          "fresh-B"
+        ] as const)(`gates ${timing} B for a ${source} read issued during the ${issue} verification (%s)`, async (result) => {
+          const h = await open();
+          await verifyReadAtDenial(h, await subscribe(h), source, timing, issue, result);
+        });
+      }
+      it(`keeps ${timing} A across a ${source} read spanning the first denial`, async () => {
+        const h = await open();
+        await verifyReadAtDenial(h, await subscribe(h), source, timing, "first", "between");
+      });
       it.each([
         "stale-B",
         "fresh-B",
@@ -72,6 +328,15 @@ export function registerOwnershipRaces(
     }
   }
   for (const reset of ["explicit", "external"] as const) {
+    for (const result of ["transient", "mismatch", "missing"] as const) {
+      it.each([
+        "progress",
+        "repeat"
+      ] as const)(`handles X ${result} while Y is pending after ${reset} reset (%s)`, async (update) => {
+        const h = await open();
+        await verifyActiveRetry(h, await subscribe(h), reset, result, update);
+      });
+    }
     for (const phase of ["stopped", "completed", "failed", "blocked"] as const) {
       for (const order of ["end-X-Y", "end-Y-X", "end-X-missing", "end-missing-X"] as const) {
         it.each([
@@ -458,12 +723,70 @@ export async function verifyDelayedOwner(
   expect(h.setError).not.toHaveBeenCalled();
 }
 
-async function verifyActiveOwner(
+async function verifyReadAtDenial(
   h: Session,
   { control, listener, read, trace }: Control,
+  source: Source,
+  timing: "same-time" | "later",
+  issue: "first" | "second",
+  outcome: "early-B" | "late-B" | "later-C" | "fresh-B" | "between"
+) {
+  const a = h.result.current.autoRunState;
+  if (!a) throw new Error("missing A");
+  const { b: candidate, c } = sequentialRuns();
+  const b = timing === "later" ? candidate : { ...candidate, startedAt: a.startedAt };
+  const { runtime, startRead } = orderedReader(h, read, source);
+  h.setError.mockClear();
+  const check = deferred<DesktopLatestAutoRunSummary>();
+  const again = deferred<DesktopLatestAutoRunSummary>();
+  read.mockReturnValueOnce(check.promise);
+  act(() => listener(autoRunEvent(b, { eventType: "run_started" })));
+  expect(read).toHaveBeenCalledOnce();
+  expect(trace).toEqual([]);
+  const resolveA = (value: typeof check) =>
+    act(async () => value.resolve({ state: structuredClone(a), diagnostics: [] }));
+  const prior = issue === "first" ? startRead() : null;
+  const early = outcome === "early-B";
+  const promoted = early && prior !== null;
+  if (promoted) await prior(b);
+  else read.mockReturnValueOnce(again.promise);
+  await resolveA(check);
+  expect(read).toHaveBeenCalledTimes(
+    1 + Number(prior !== null && source === "summary") + Number(!promoted)
+  );
+  expect(trace).toEqual(promoted ? [b] : []);
+  const release = prior ?? startRead();
+  if (!promoted) {
+    if (early || outcome === "between") await release(b);
+    expect(trace).toEqual(early ? [b] : []);
+    await resolveA(again);
+    expect(trace).toEqual(early ? [b] : []);
+  }
+  if (!early && outcome !== "between") await release(outcome === "later-C" ? c : b);
+  const candidateWinner = early ? b : outcome === "later-C" ? c : a;
+  expect(control.result.current.autoRunState).toEqual(candidateWinner);
+  expect(trace).toEqual(candidateWinner === a ? [] : [candidateWinner]);
+  if (candidateWinner === a) await startRead()(outcome === "fresh-B" ? b : a);
+  const winner = outcome === "fresh-B" ? b : candidateWinner;
+  expect(h.result.current.autoRunState).toEqual(winner);
+  expect(control.result.current.autoRunState).toEqual(winner);
+  for (const state of trace) expect(state).toEqual(winner);
+  const total = 1 + Number(candidateWinner === a);
+  expect(read).toHaveBeenCalledTimes(1 + Number(!promoted) + (source === "summary" ? total : 0));
+  expect(runtime).toHaveBeenCalledTimes(source === "runtime" ? total : 0);
+  expect(h.bridge.getAutoRunState).not.toHaveBeenCalled();
+  expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+  const priorTrace = [...trace];
+  const stopped = await expectSessionStop(h, control, winner);
+  expect(trace).toEqual([...priorTrace, stopped]);
+  expect(h.setError).not.toHaveBeenCalled();
+}
+
+async function prepareCompactedSession(
+  h: Session,
+  { listener, read, trace }: Control,
   reset: "explicit" | "external" | "none",
-  first: "peers" | "X",
-  timing: "earlier" | "same-time"
+  timing?: "earlier" | "same-time"
 ) {
   const { a, b } = sequentialRuns();
   h.setError.mockClear();
@@ -481,7 +804,10 @@ async function verifyActiveOwner(
   };
   read.mockResolvedValue({ state: null, diagnostics: [] });
   await act(async () => {
-    for (let i = 1; i <= 35; i++)
+    if (reset === "none")
+      for (const state of [owner("X", timing === "earlier" ? 500 : 1000), owner("Y-0", 1000)])
+        listener(autoRunEvent({ ...state, stepCount: 1 }, { eventType: "run_started" }));
+    for (let i = 1; i <= (reset === "none" ? 33 : 35); i++)
       listener(
         autoRunEvent(
           { ...owner(`old-${i}`, i * 1000), phase: "failed" },
@@ -499,7 +825,23 @@ async function verifyActiveOwner(
       else await h.result.current.refreshLatestAutoRunSummary();
     });
   expect(trace).toEqual(prefix);
-  const x = owner("X", timing === "earlier" ? 500 : 1000);
+
+  return { owner, initial, prefix };
+}
+
+async function verifyActiveOwner(
+  h: Session,
+  session: Control,
+  reset: "explicit" | "external" | "none",
+  first: "peers" | "X",
+  timing: "earlier" | "same-time"
+) {
+  const { control, listener, read, trace } = session;
+  const { owner, initial, prefix } = await prepareCompactedSession(h, session, reset, timing);
+  const x = {
+    ...owner("X", timing === "earlier" ? 500 : 1000),
+    stepCount: reset === "none" ? 1 : 0
+  };
   const peers = Array.from({ length: reset === "none" ? 1 : 34 }, (_, i) => owner(`Y-${i}`, 1000));
   const results = [x, ...peers].map((state) => ({
     state,
@@ -508,7 +850,7 @@ async function verifyActiveOwner(
   const direct = vi.mocked(h.bridge.getAutoRunState);
   for (const { state, receipt } of results) {
     direct.mockReturnValueOnce(receipt.promise);
-    read.mockResolvedValueOnce({ state, diagnostics: [] });
+    read.mockResolvedValueOnce({ state: { ...state, stepCount: 0 }, diagnostics: [] });
     await act(async () => {
       await h.result.current.refreshLatestAutoRunSummary();
     });
@@ -545,5 +887,70 @@ async function verifyActiveOwner(
   expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();
   const ended = await expectSessionStop(h, control, x);
   expect(trace).toEqual([...prefix, x, ended]);
+  expect(h.setError).not.toHaveBeenCalled();
+}
+
+async function verifyActiveRetry(
+  h: Session,
+  session: Control,
+  reset: "explicit" | "external",
+  result: "transient" | "missing" | "mismatch",
+  update: "progress" | "repeat"
+) {
+  const { control, trace, read } = session;
+  const { owner, prefix } = await prepareCompactedSession(h, session, reset);
+  const x = owner("X", 500);
+  const y = owner("Y", 1000);
+  const next =
+    update === "progress"
+      ? { ...x, stepCount: 3, phase: "paused" as const, updatedAt: "2026-05-23T00:00:01.900Z" }
+      : structuredClone(x);
+  const refresh = (state: DesktopAutoRunState) => {
+    read.mockResolvedValueOnce({ state: structuredClone(state), diagnostics: [] });
+    return act(async () => {
+      await h.result.current.refreshLatestAutoRunSummary();
+    });
+  };
+  const original = deferred<DesktopAutoRunState>();
+  const peer = deferred<DesktopAutoRunState>();
+  const retry = deferred<DesktopAutoRunState>();
+  const direct = vi
+    .mocked(h.bridge.getAutoRunState)
+    .mockReturnValueOnce(original.promise)
+    .mockReturnValueOnce(peer.promise);
+  if (result !== "missing") direct.mockReturnValueOnce(retry.promise);
+  await refresh(x);
+  await refresh(y);
+  await refresh(x);
+  expect(direct.mock.calls).toEqual([["X"], ["Y"]]);
+  await act(async () => {
+    if (result === "mismatch") original.resolve({ ...x, runSessionId: "wrong" });
+    else
+      original.reject(
+        new Error(
+          result === "missing" ? "Auto Run 'X' does not exist." : "X temporarily unavailable"
+        )
+      );
+  });
+  expect(direct.mock.calls).toEqual([["X"], ["Y"]]);
+  expect(trace).toEqual(prefix);
+  expect(h.setError).not.toHaveBeenCalled();
+  await refresh(next);
+  await refresh(next);
+  expect(direct.mock.calls).toEqual(result === "missing" ? [["X"], ["Y"]] : [["X"], ["Y"], ["X"]]);
+  expect(trace).toEqual(prefix);
+  expect(h.bridge.stopAutoRun).not.toHaveBeenCalled();
+  const winner = result === "missing" ? y : next;
+  await act(async () => {
+    if (result === "missing") peer.resolve(y);
+    else retry.resolve(next);
+  });
+  expect(trace).toEqual([...prefix, winner]);
+  expect(control.result.current.autoRunState).toEqual(winner);
+  expect(h.result.current.autoRunState).toEqual(winner);
+  if (result !== "missing")
+    await act(async () => peer.reject(new Error("Auto Run 'Y' does not exist.")));
+  const ended = await expectSessionStop(h, control, winner);
+  expect(trace).toEqual([...prefix, winner, ended]);
   expect(h.setError).not.toHaveBeenCalled();
 }

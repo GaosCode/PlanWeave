@@ -1,3 +1,10 @@
+import {
+  controlState,
+  behindVerification,
+  isLaterRun,
+  verificationReceipt,
+  verificationOutcome
+} from "./autoRunVerification";
 import type {
   DesktopAutoRunEvent,
   DesktopAutoRunScope,
@@ -66,6 +73,7 @@ type RetryVerification = VerificationRequest & {
 type ActiveVerification = VerificationRequest & {
   purpose: "active";
   lookup: ActiveLookup;
+  requiresOwner: boolean;
   before: DesktopAutoRunState | null;
 };
 
@@ -135,36 +143,6 @@ function isRetryOwner(state: DesktopAutoRunState | null) {
   return state?.phase === "blocked" || state?.phase === "failed";
 }
 
-function isLaterRun(previous: DesktopAutoRunState, next: DesktopAutoRunState) {
-  return Boolean(
-    next.runId &&
-      next.runId !== previous.runId &&
-      next.statePath &&
-      next.eventLogPath &&
-      next.projectRoot === previous.projectRoot &&
-      next.canvasId === previous.canvasId &&
-      next.startedAt > previous.startedAt
-  );
-}
-
-function behindVerification(
-  check: Verification,
-  current: DesktopAutoRunState | null,
-  next: DesktopAutoRunState | null,
-  seen: boolean,
-  freshSummary: boolean
-) {
-  if (!next) return check.purpose === "handoff" && !freshSummary;
-  if (current && sameExecution(current, next)) return false;
-  if (sameExecution(check.target, next)) return false;
-  if (check.purpose === "active" && freshSummary) return false;
-  if (check.purpose === "active" && next.startedAt === check.target.startedAt) return !freshSummary;
-  if (next.runId === check.target.runId) return true;
-  return (
-    next.startedAt < check.target.startedAt || (next.startedAt === check.target.startedAt && seen)
-  );
-}
-
 function startHandoff(
   start: AutoRunStartObservation,
   next: DesktopAutoRunState,
@@ -190,13 +168,15 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
   let revision = 0;
   let historyEpoch = 0;
   let summaryEpoch = 0;
+  let readSequence = 0;
   let contextEpoch = 0;
   let observationContext: Request | undefined;
   let verification: Verification | undefined;
   const evidence = createAutoRunEvidence(() =>
     verification?.purpose === "active" ? verification.lookup : undefined
   );
-  let displacedChecks = new WeakSet<Verification>();
+  let lookupWave = Symbol();
+  let outstanding = new WeakSet<Verification>();
   let verify: ((request: Verification) => void) | undefined;
   let projectionEpoch = 0;
   let retryReady = true;
@@ -210,9 +190,20 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     retryGrant?.refreshProjection();
     setRetryReady(false);
   }
-  function endVerification(displaced = false) {
+  function isRetired(state: DesktopAutoRunState) {
+    return evidence.isRetired(state) || !!matchingRunEvent(retired, state);
+  }
+  let rejection = { before: Infinity };
+  function endVerification(displaced = false, continuation?: "replace" | "retry") {
     if (verification?.purpose === "active") retireActiveLookups(verification.lookup);
-    if (displaced && verification?.purpose === "handoff") displacedChecks.add(verification);
+    if (verification?.purpose === "handoff") {
+      const boundary = continuation === "retry" ? { before: readSequence + 1 } : rejection;
+      evidence.rejectHandoff(verification.target, boundary, displaced);
+      if (!continuation) {
+        rejection.before = readSequence + 1;
+        rejection = { before: Infinity };
+      }
+    }
     verification = undefined;
   }
   function beginVerification(check: Verification, previous?: Verification): PublicationDecision {
@@ -225,11 +216,13 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       check.retried = verification.retried;
       check.grant = verification.grant;
     } else {
-      if (check.purpose !== "active" || verification?.purpose !== "active") endVerification(true);
+      if (check.purpose !== "active" || verification?.purpose !== "active")
+        endVerification(true, check.purpose === "handoff" ? "replace" : undefined);
       if (!previous || !sameExecution(previous.target, check.target)) summaryEpoch++;
       if (check.purpose === "retry") projectionEpoch++;
     }
     verification = check;
+    outstanding.add(check);
     check.projection = projectionEpoch;
     if (check.purpose === "retry" && retryGrant && !retryGrant.revoked) check.grant = retryGrant;
     if (check.purpose === "retry" || isRetryOwner(summary.state)) suspendRetry();
@@ -263,13 +256,13 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       sameExecution(check.target, owner) ||
       (check.purpose === "handoff" &&
         owner.runId === check.target.runId &&
-        evidence.find(owner)?.witnessed === true)
+        evidence.facts(owner)?.witnessed === true)
     );
   }
   function eligibleSuccessor(check: Verification, owner: DesktopAutoRunState) {
     return (
       check.context.matchesRun(owner) &&
-      !matchingRunEvent(retired, owner) &&
+      !isRetired(owner) &&
       (confirmsTarget(check, owner) || isLaterRun(check.target, owner))
     );
   }
@@ -297,15 +290,35 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     if (observationContext && !observationContext.isCurrent()) {
       contextEpoch++;
       endVerification();
-      displacedChecks = new WeakSet();
       retryGrant?.release();
       observationContext = undefined;
+      outstanding = new WeakSet();
       evidence.clear();
       setRetryReady(true);
     }
   }
   function publish(input: Publication): PublicationDecision {
     retireExpiredContext();
+    if ("summary" in input) {
+      const { state, controlOwner, diagnostics } = input.summary;
+      const owner = controlState(state, controlOwner);
+      if (owner !== state) {
+        if (
+          state &&
+          (!owner || !sameExecution(owner, state)) &&
+          summary.state &&
+          sameExecution(summary.state, state) &&
+          compareRunProgress(summary.state, state) === "newer" &&
+          ((input.kind === "summary" && input.current?.(state) === true) ||
+            (input.kind === "confirmation" &&
+              outstanding.has(input.check) &&
+              input.request.isCurrent() &&
+              input.check.context.isCurrent()))
+        )
+          publish({ kind: "verified", summary: { state, diagnostics } });
+        input = { ...input, summary: { state: owner, diagnostics } };
+      }
+    }
     const suspended = retryReady ? undefined : retryGrant;
     const decision = transition(input);
     if (suspended && (retryReady || !verification)) {
@@ -356,10 +369,17 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
     if (input.kind === "summaryError") return input.current() ? { error: input.error } : "ignored";
     const read = input.kind === "summary" ? input.current?.(input.summary.state) : undefined;
     if (read === false) return "ignored";
+    if (
+      input.kind === "summary" &&
+      input.summary.state &&
+      observationContext &&
+      !observationContext.matchesRun(input.summary.state)
+    )
+      return "ignored";
     if (read === "evidence" && input.kind === "summary") {
       const state = input.summary.state;
       if (state) {
-        const prior = evidence.find(state)?.state;
+        const prior = evidence.facts(state)?.state;
         const target = verification?.target;
         if (target && sameExecution(target, state)) evidence.strengthen(state, target, target);
         else if (prior) evidence.strengthen(state, prior, target);
@@ -367,8 +387,10 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       return "ignored";
     }
     if (input.kind === "event") observationContext = input.request;
+    let outcome: ReturnType<typeof verificationOutcome> | undefined;
     if (input.kind === "failure" || input.kind === "confirmation") {
       const { check } = input;
+      if (!outstanding.delete(check)) return "ignored";
       const settlement =
         check.purpose === "active" &&
         verification?.purpose === "active" &&
@@ -377,33 +399,42 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           : check === verification
             ? "settled"
             : "retired";
-      if (settlement === "retired") {
-        if (
-          displacedChecks.delete(check) &&
-          input.kind === "confirmation" &&
-          input.request.isCurrent() &&
-          check.context.isCurrent() &&
-          input.summary.state &&
-          sameExecution(check.target, input.summary.state)
-        ) {
-          const state = input.summary.state;
-          if (
-            current &&
-            sameExecution(current, state) &&
-            compareRunProgress(current, state) === "newer"
-          )
-            return publish({ kind: "verified", summary: { ...summary, state } });
-          if (current && current.startedAt <= state.startedAt && !matchingRunEvent(retired, state))
-            evidence.strengthen(state, check.target, verification?.target);
-        }
+      if (!input.request.isCurrent() || !check.context.isCurrent()) {
+        if (settlement === "settled") endVerification();
         return "ignored";
       }
-      if (settlement === "settled") endVerification();
-      if (!input.request.isCurrent() || !check.context.isCurrent()) return "ignored";
+      const reply = input.kind === "confirmation" ? input.summary.state : null;
+      if (reply && (!check.context.matchesRun(reply) || !input.request.matchesRun(reply))) {
+        if (settlement === "settled") endVerification();
+        return "ignored";
+      }
+      const receipt = reply ? verificationReceipt(current, check.target, reply) : null;
+      if (receipt === "progress" && input.kind === "confirmation") {
+        const result = publish({ kind: "verified", summary: input.summary });
+        if (settlement === "retired" || check !== verification) return result;
+      }
+      if (settlement === "retired") {
+        if (
+          receipt === "candidate" &&
+          reply &&
+          (!current || reply.startedAt >= current.startedAt) &&
+          !isRetired(reply)
+        )
+          evidence.strengthen(reply, check.target, verification?.target);
+        return "ignored";
+      }
+      if (input.kind === "confirmation")
+        outcome = verificationOutcome(
+          !!reply && eligibleSuccessor(check, reply),
+          !!reply && confirmsTarget(check, reply),
+          check.retried
+        );
+      if (settlement === "settled")
+        endVerification(false, outcome === "replace" || outcome === "retry" ? outcome : undefined);
       if (input.kind === "failure") {
         if (check.purpose === "retry" && check.grant?.revoked) return "ignored";
         if (check.purpose === "active") {
-          const prior = check.lookup.observation;
+          const prior = evidence.facts(check.target);
           const message = input.error instanceof Error ? input.error.message : String(input.error);
           const missing = message.includes(`Auto Run '${check.target.runId}' does not exist.`);
           if (missing && evidence.mayPrecedeReset(check.target)) {
@@ -414,7 +445,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           if (
             missing &&
             settlement === "settled" &&
-            prior.witnessed &&
+            prior?.witnessed &&
             isResourceTerminalAutoRunPhase(prior.state.phase)
           )
             return beginVerification({ ...check, purpose: "handoff", retried: true }, check);
@@ -425,9 +456,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       }
       if (
         input.check.purpose === "active" &&
-        (!input.summary.state ||
-          !sameExecution(input.check.target, input.summary.state) ||
-          (!current && !isNonTerminalAutoRunPhase(input.summary.state.phase)))
+        (!input.summary.state || !sameExecution(input.check.target, input.summary.state))
       )
         return "ignored";
     }
@@ -445,6 +474,24 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
             diagnostics: []
           };
     const observed = snapshot.state;
+    if (
+      current &&
+      observed &&
+      (input.kind === "summary" ||
+        input.kind === "confirmation" ||
+        (input.kind === "event" && current.phase === observed.phase)) &&
+      sameExecution(current, observed) &&
+      compareRunProgress(current, observed) === "uncertain"
+    ) {
+      if (verification || !verify || !observationContext || input.kind === "confirmation")
+        return "ignored";
+      return beginVerification({
+        purpose: "handoff",
+        target: current,
+        context: observationContext,
+        retried: true
+      });
+    }
     const activeRead =
       input.kind === "confirmation" && input.check.purpose === "active"
         ? input.check.lookup
@@ -462,23 +509,23 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           current.projectRoot === observed.projectRoot &&
           current.canvasId === observed.canvasId &&
           observed.startedAt >= current.startedAt)) &&
-      !matchingRunEvent(retired, observed);
-    const buffered = displaced ? (activeRead?.observation ?? evidence.find(observed)) : undefined;
+      !isRetired(observed);
+    const known = displaced ? evidence.facts(observed) : undefined;
     const behind =
       verification &&
       !activeRead &&
       input.kind !== "reset" &&
       !(input.kind === "summary" && observed && confirmsTarget(verification, observed)) &&
-      behindVerification(verification, current, observed, Boolean(buffered), read === verification);
+      behindVerification(verification, current, observed, Boolean(known), read === verification);
     const observation =
       displaced && (input.kind === "event" || "summary" in input)
         ? evidence.observe(
             observed,
             verification?.target,
-            input.kind === "event" ? input.event.eventType : undefined,
-            buffered
+            input.kind === "event" ? input.event.eventType : undefined
           )
         : undefined;
+
     const next = observation?.state ?? observed;
     const recheckedCurrent =
       input.kind === "confirmation" &&
@@ -496,17 +543,9 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       !snapshot.diagnostics.length;
     if (input.kind === "confirmation" && !emptyConfirmation) {
       const { check } = input;
-      if (!observed || !eligibleSuccessor(check, observed) || !confirmsTarget(check, observed)) {
-        if (
-          check.purpose === "handoff" &&
-          current &&
-          observed &&
-          sameExecution(current, observed) &&
-          !snapshot.diagnostics.length
-        )
-          evidence.rejectHandoff(check.target, summaryEpoch);
-        if (!check.retried) {
-          if (observed && eligibleSuccessor(check, observed))
+      if (outcome !== "confirmed") {
+        if (outcome === "retry" || outcome === "replace") {
+          if (observed && outcome === "replace")
             return beginVerification(
               {
                 purpose: "handoff",
@@ -551,44 +590,65 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       (input.kind === "summary" || input.kind === "confirmation")
     )
       return "ignored";
-    if (next && ((resetBefore && next.startedAt < resetBefore) || matchingRunEvent(retired, next)))
+    if (next && ((resetBefore && next.startedAt < resetBefore) || isRetired(next)))
       return "ignored";
-    const live = activeRead ? observed : next;
+    const archived = observation === null && next ? evidence.floor(next) : undefined;
+    const live = activeRead ? observed : (archived?.state ?? next);
     if (uncertainAfterReset && (!live || !isNonTerminalAutoRunPhase(live.phase))) return "ignored";
     if (
       (displaced || uncertainAfterReset) &&
       next &&
-      (uncertainAfterReset || !evidence.canRestore(next)) &&
+      (observation === null || uncertainAfterReset) &&
       !activeRead
     ) {
       if (
         !observationContext ||
-        !observation ||
         (input.kind !== "summary" &&
           input.kind !== "confirmation" &&
           !(uncertainAfterReset && input.kind === "event"))
       )
         return "ignored";
+      const entry = observation ?? archived;
+      if (entry) {
+        if (entry.attempted === lookupWave) return "ignored";
+        entry.attempted = lookupWave;
+      }
       const lookup = recordActiveLookup(
-        observation,
+        next,
         verification?.purpose === "active" ? verification.lookup : undefined
       );
       if (!lookup) return "ignored";
       return beginVerification({
         purpose: "active",
         lookup,
+        requiresOwner: input.kind === "event",
         before: current,
         target: next,
         context: observationContext,
         retried: true
       });
     }
+    if (observation === null) return "ignored";
     if (input.kind === "summary" && observed) {
-      if (displaced && !buffered && evidence.hasConflict(observed)) return "ignored";
+      if (displaced && !known && evidence.hasConflict(observed)) return "ignored";
       if (current && sameExecution(current, observed)) {
         const order = compareRunProgress(current, observed);
-        if (order === "uncertain") return "ignored";
         if (order === "equal" && verification?.purpose === "retry") {
+          if (
+            read === verification &&
+            verification.grant?.waiting &&
+            (current.retryBlockVersion !== observed.retryBlockVersion ||
+              snapshot.diagnostics.length ||
+              retryProjection(observed, null).kind === "unknown" ||
+              (sameProjection(current, observed) && !verification.concurrent))
+          ) {
+            if (snapshot.diagnostics.length || retryProjection(observed, null).kind === "unknown")
+              verification.grant.release();
+            else {
+              endVerification();
+              return transition({ kind: "verified", summary: snapshot });
+            }
+          }
           const previous = verification.concurrent;
           verification.concurrent =
             previous && (previous === "conflicting" || !sameProjection(previous, observed))
@@ -658,6 +718,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         current &&
         current.runId !== candidate.runId &&
         (isNonTerminalAutoRunPhase(current.phase) ||
+          (known && isNonTerminalAutoRunPhase(candidate.phase)) ||
           evidence.hasConflict(candidate) ||
           verification?.target.runId === candidate.runId) &&
         candidate.startedAt >= current.startedAt
@@ -705,8 +766,9 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       !projectionChanged;
     if (emptyRefresh || input.kind === "reset" || refreshEffectiveHistory) historyEpoch++;
     if (reset) {
-      displacedChecks = new WeakSet();
+      contextEpoch++;
       const invalidate = externalReset || (input.kind === "reset" && input.reason !== "endpoint");
+      outstanding = new WeakSet();
       const candidates = evidence.clear(invalidate);
       if (invalidate) {
         if (current) resetBefore = current.startedAt;
@@ -723,8 +785,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
       }
     } else if (next && (!current || !sameExecution(current, next))) {
       retired = retiredAutoRunOwners(retired, current, next);
-      for (const candidate of evidence.advance(next))
-        retired = retiredAutoRunOwners(retired, candidate, next);
+      evidence.advance(next, current);
     }
     retired = evidence.retainRetired(retired, current, verification?.target);
     if (
@@ -738,7 +799,7 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         activeRead && next && verification.purpose === "active"
           ? retainActiveLookups(
               verification.lookup,
-              (owner) => isLaterRun(next, owner) && !matchingRunEvent(retired, owner)
+              (owner) => isLaterRun(next, owner) && !isRetired(owner)
             )
           : undefined;
       if (retained && verification.purpose === "active")
@@ -837,8 +898,9 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
         listeners.delete(listener);
       };
     },
-    captureSummaryRead(current: () => boolean): AutoRunSummaryRead {
+    captureSummaryRead(current: () => boolean, refresh?: "project"): AutoRunSummaryRead {
       const context = contextEpoch;
+      const sequence = ++readSequence;
       const epoch = summaryEpoch;
       const history = historyEpoch;
       const projection = projectionEpoch;
@@ -850,6 +912,10 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
           (state !== undefined && history !== historyEpoch)
         )
           return false;
+        if (refresh && state !== undefined) {
+          lookupWave = Symbol();
+          refresh = undefined;
+        }
         const latest = summary.state;
         if (!state) {
           if (epoch !== summaryEpoch) return false;
@@ -871,18 +937,16 @@ export function createAutoRunCoordinator(canCommit: () => boolean = () => true) 
             ? overlapping
             : true;
         }
-        if (evidence.rejectsRead(state, epoch)) return "evidence";
+        if (evidence.rejectsRead(state, sequence)) return "evidence";
         if (verification?.purpose === "handoff" && confirmsTarget(verification, state))
           return overlapping === verification ? true : "evidence";
         if (epoch === summaryEpoch) return true;
         if (verification)
           return (
             eligibleSuccessor(verification, state) ||
-            (verification.purpose === "handoff" &&
-              isLaterRun(latest, state) &&
-              !matchingRunEvent(retired, state))
+            (verification.purpose === "handoff" && isLaterRun(latest, state) && !isRetired(state))
           );
-        return isLaterRun(latest, state) && !matchingRunEvent(retired, state);
+        return isLaterRun(latest, state) && !isRetired(state);
       };
     },
     captureVersion(owner: DesktopAutoRunState | null, allowStopped = false) {

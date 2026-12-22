@@ -52,7 +52,7 @@ export function handoff(previous: DesktopAutoRunState["phase"] = "running") {
       reject: () => publish({ kind: "failure", check, request, error: "failed" })
     };
   };
-  return { a, b, c, coordinator, trace, event, verify, publish, summary, leave };
+  return { a, b, c, coordinator, trace, event, verify, publish, summary, leave, request };
 }
 
 export function sequentialRuns() {
@@ -64,8 +64,7 @@ export function sequentialRuns() {
   return {
     ...h,
     b: later(h.b, 1),
-    c: later(h.c, 2),
-    request: { isCurrent: () => true, matchesRun: () => true }
+    c: later(h.c, 2)
   };
 }
 
@@ -87,7 +86,7 @@ export function verifyRepeatedUnconfirmedOwner(
     const previous = h.verify(b, "run_stopped");
     delayed = capture();
     if (outcome === "reject") expect(previous.reject()).toEqual({ error: "failed" });
-    else expect(recheck({ ...h, request: request() }, previous.resolve(a), a)).toBe("ignored");
+    else expect(recheck(h, previous.resolve(a), a)).toBe("ignored");
     expect(previous.resolve(b)).toBe("ignored");
     expect(h.trace).toEqual([a]);
   }
@@ -168,10 +167,10 @@ export function resetAfterCompaction(
     }
     expect(h.trace).toEqual([]);
   }
-  const refresh = (state: DesktopAutoRunState | null) =>
+  const refresh = (state: DesktopAutoRunState | null, refresh?: "project") =>
     h.publish({
       kind: "summary",
-      current: h.coordinator.captureSummaryRead(() => true),
+      current: h.coordinator.captureSummaryRead(() => true, refresh),
       summary: h.summary(state)
     });
   if (reset === "explicit") h.publish({ kind: "reset" });
@@ -302,8 +301,9 @@ export function registerConcurrentActiveChecks(reset: "explicit" | "external") {
     it.each([
       0.5, 1
     ])("keeps X at +%is after an empty active check with A still current", (start) => {
-      const { h, refresh } = displacedCapacity(35, "reject", true);
+      const { h, refresh } = displacedCapacity(35, "reject", true, false, start);
       const x = laterExecution(h, start);
+      const confirmed = { ...x, stepCount: 1 };
       const request = () => h.request;
       const direct = refresh(x);
       const peer = refresh(h.b);
@@ -313,11 +313,11 @@ export function registerConcurrentActiveChecks(reset: "explicit" | "external") {
       expect(h.coordinator.current).toEqual(h.a);
       expect(h.coordinator.commandAuthority("stop", x, request)).toBeNull();
       expect(h.trace).toEqual([]);
-      expect(recheck(h, direct, x)).toBe("published");
-      expect(h.trace).toEqual([x]);
+      expect(recheck(h, direct, confirmed)).toBe("published");
+      expect(h.trace).toEqual([confirmed]);
       expect(h.coordinator.commandAuthority("stop", h.a, request)).toBeNull();
-      const grant = h.coordinator.commandAuthority("stop", x, request);
-      expect(grant?.prepare(x)).toBe("dispatch");
+      const grant = h.coordinator.commandAuthority("stop", confirmed, request);
+      expect(grant?.prepare(confirmed)).toBe("dispatch");
       grant?.release();
     });
     for (const outcome of ["reject", "exhausted"] as const) {
@@ -379,12 +379,14 @@ function displacedCapacity(
   count: number,
   outcome: "reject" | "exhausted",
   terminals: boolean,
-  stopped = false
+  stopped = false,
+  peerStart?: number
 ) {
   const h = sequentialRuns();
+  if (peerStart) h.verify({ ...laterExecution(h, peerStart), stepCount: 1 }, "run_started");
   const first = stopped
     ? h.verify({ ...h.b, phase: "stopped" }, "run_stopped")
-    : h.verify(h.b, "run_started");
+    : h.verify(peerStart ? { ...h.b, stepCount: 1 } : h.b, "run_started");
   for (let i = 2; i <= count; i++) {
     const owner = laterExecution(h, i);
     const next = terminals

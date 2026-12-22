@@ -32,7 +32,7 @@ export function createDesktopBridgeMock(
       .mockResolvedValue({ latestAutoRun: null, diagnostics: [], errors: [] }),
     getLatestAutoRunSummaryWithDiagnostics: vi
       .fn()
-      .mockResolvedValue({ state: null, diagnostics: [] }),
+      .mockResolvedValue({ state: null, controlOwner: null, diagnostics: [] }),
     listActiveAutoRunBlockRefs: vi.fn().mockResolvedValue([]),
     getAutoRunActivity: vi.fn().mockResolvedValue({
       scope: { projectId: "project", canvasKey: "state.json" },

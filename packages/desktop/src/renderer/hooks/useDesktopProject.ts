@@ -31,6 +31,7 @@ import {
   useDesktopProjectSnapshot,
   type DesktopSelectionReceipt
 } from "./useDesktopProjectSnapshot";
+import { controlState } from "../run/autoRunVerification";
 import type { AutoRunCoordinator } from "../run/autoRunCoordinator";
 import { useDesktopRuntimeSubscriptions } from "./useDesktopRuntimeSubscriptions";
 
@@ -424,7 +425,10 @@ export function useDesktopProject({
       }
     };
   }, []);
-  const isRuntimeAutoRunCurrent = useCallback(() => runtimeAutoRunOwner.current(), []);
+  const isRuntimeAutoRunCurrent = useCallback<ReturnType<CaptureSummary>>(
+    (state) => runtimeAutoRunOwner.current(state),
+    []
+  );
 
   const refreshRuntimeState = useCallback(async () => {
     if (!bridge || !selectedProject || selectedCanvasId === null || !isRenderedSelectionCurrent()) {
@@ -440,9 +444,9 @@ export function useDesktopProject({
     const accepts: ReturnType<CaptureSummary> = capture?.(current) ?? current;
     try {
       const snapshot = await bridge.getDesktopRuntimeRefresh(canvasRef);
-      const { latestAutoRun } = snapshot;
-      if (!accepts(latestAutoRun)) return;
-      runtimeAutoRunOwner.current = () => accepts(latestAutoRun);
+      const owner = controlState(snapshot.latestAutoRun, snapshot.controlOwner);
+      if (!accepts(owner)) return;
+      runtimeAutoRunOwner.current = accepts;
       const graphCurrent = !accepts() && capture ? capture(current) : accepts;
       const errors = applyRuntimeRefreshSnapshot(snapshot);
       await refreshDesktopGraphDiagnostics(

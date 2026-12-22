@@ -162,7 +162,8 @@ export function useDesktopProjectSession({
       }
       const request = projectState.beginProjectRequest({ projectRoot, canvasId }, "autoRun");
       const current = autoRunCoordinator.captureSummaryRead(
-        () => request.isCurrent() && isOwnerCurrent()
+        () => request.isCurrent() && isOwnerCurrent(),
+        "project"
       );
       if (!current()) return null;
       try {
@@ -554,6 +555,7 @@ export function useDesktopProjectSession({
     publishSummary(
       {
         state: projectState.runtimeRefreshSnapshot.latestAutoRun,
+        controlOwner: projectState.runtimeRefreshSnapshot.controlOwner,
         diagnostics: projectState.runtimeRefreshSnapshot.diagnostics
       },
       projectState.isRuntimeAutoRunCurrent

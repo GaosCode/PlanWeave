@@ -52,8 +52,10 @@ export function useAutoRunPublication({
   }, [autoRunState, published, captureSelection, autoRunCoordinator]);
   const commit = useCallback(
     (input: Parameters<AutoRunCoordinator["publish"]>[0]) => {
+      const before = published.snapshot();
       const result = published.publish(input);
-      if (result === "published" && !autoRunCoordinator) setAutoRunState(published.current);
+      if (published.snapshot() !== before && !autoRunCoordinator)
+        setAutoRunState(published.current);
       return result;
     },
     [published, autoRunCoordinator, setAutoRunState]
@@ -92,7 +94,7 @@ export function useAutoRunPublication({
       let summary: Awaited<ReturnType<typeof api.getLatestAutoRunSummaryWithDiagnostics>>;
       try {
         summary =
-          check.purpose === "active"
+          check.purpose === "active" && !check.requiresOwner
             ? { state: await api.getAutoRunState(check.target.runId), diagnostics: [] }
             : await api.getLatestAutoRunSummaryWithDiagnostics(ref);
       } catch (error) {
@@ -101,8 +103,9 @@ export function useAutoRunPublication({
           setError(failure.error instanceof Error ? failure.error.message : String(failure.error));
         return;
       }
-      const result = commit({ kind: "confirmation", check, request, summary });
-      if (result === "published") void onAutoRunDerivedStateRefresh?.();
+      const before = published.snapshot();
+      commit({ kind: "confirmation", check, request, summary });
+      if (published.snapshot() !== before) void onAutoRunDerivedStateRefresh?.();
     });
     const unsubscribe = api.onAutoRunChanged((event) => {
       const result = commit({

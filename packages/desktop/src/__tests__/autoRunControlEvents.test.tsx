@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { permutations, registerHandoffMatrix } from "./helpers/autoRunHandoffMatrix";
 import { act, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { deferred } from "./helpers/desktopProjectFixtures";
@@ -20,6 +21,8 @@ import {
   verifyResetAfterCompaction,
   verifyDisplacedRuns
 } from "./helpers/autoRunHandoff";
+import { registerPressurePairs } from "./helpers/autoRunPressure";
+import { registerVerificationRaces } from "./helpers/autoRunVerification";
 import type { DesktopAutoRunEvent, DesktopAutoRunState } from "@planweave-ai/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -38,6 +41,9 @@ import {
 afterEach(() => {
   cleanupAutoRunControlTestEnvironment();
 });
+
+registerVerificationRaces();
+registerPressurePairs();
 
 for (const check of ["passive", "reject", "contradicted"] as const) {
   it.each([
@@ -763,12 +769,7 @@ it.each([
   expect(h.coordinator.current).toEqual(h.a);
 });
 
-function permutations(order: string): string[] {
-  if (!order) return [""];
-  return [...order].flatMap((key) =>
-    permutations(order.replace(key, "")).map((rest) => key + rest)
-  );
-}
+registerHandoffMatrix();
 
 it("accepts a strictly newer C from a summary read started before B verification", () => {
   const h = sequentialRuns();

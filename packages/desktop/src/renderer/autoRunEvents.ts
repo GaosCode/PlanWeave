@@ -92,7 +92,18 @@ export function missingAutoRunStateError(caught: unknown, runId: string): boolea
   return message.includes(`Auto Run '${runId}'`) && message.includes("auto_run_state_missing");
 }
 
-function autoRunFacts(state: DesktopAutoRunState | DesktopAutoRunRetrospectiveSummary) {
+type RunProgress = Pick<
+  DesktopAutoRunState,
+  | "startedAt"
+  | "updatedAt"
+  | "phase"
+  | "stepCount"
+  | "currentRef"
+  | "latestRecordId"
+  | "latestRecordPath"
+>;
+
+function autoRunFacts(state: RunProgress | DesktopAutoRunRetrospectiveSummary) {
   return JSON.stringify([
     state.startedAt,
     state.updatedAt,
@@ -178,11 +189,13 @@ export function sameAutoRunVersion(
   return sameAutoRunOwner(current, next) && autoRunRevision(current) === autoRunRevision(next);
 }
 
-export function sameExecution(a: DesktopAutoRunState, b: DesktopAutoRunState) {
+type Execution = Parameters<typeof sameAutoRunOwner>[0] & Pick<DesktopAutoRunState, "startedAt">;
+
+export function sameExecution(a: Execution, b: Execution) {
   return a.startedAt === b.startedAt && sameAutoRunOwner(a, b);
 }
 
-export function compareRunProgress(current: DesktopAutoRunState, next: DesktopAutoRunState) {
+export function compareRunProgress(current: RunProgress, next: RunProgress) {
   if (isResourceTerminalAutoRunPhase(current.phase) && !isResourceTerminalAutoRunPhase(next.phase))
     return "older";
   if (next.stepCount !== current.stepCount)
@@ -191,8 +204,7 @@ export function compareRunProgress(current: DesktopAutoRunState, next: DesktopAu
     return next.updatedAt > current.updatedAt ? "newer" : "older";
   if (!isResourceTerminalAutoRunPhase(current.phase) && isResourceTerminalAutoRunPhase(next.phase))
     return "newer";
-  const recorded = (state: DesktopAutoRunState) =>
-    Boolean(state.latestRecordId && state.latestRecordPath);
+  const recorded = (state: RunProgress) => Boolean(state.latestRecordId && state.latestRecordPath);
   if (recorded(current) !== recorded(next)) return recorded(next) ? "newer" : "older";
   return autoRunFacts(current) === autoRunFacts(next) ? "equal" : "uncertain";
 }
