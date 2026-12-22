@@ -1,3 +1,8 @@
+import { runAutoRunStep } from "../taskManager/autoRunStep.js";
+import { stateGeneration } from "../taskManager/retryGeneration.js";
+import { verifyClaimBarrier, races } from "./support/retryClaimBarrier.js";
+import { markBlockBlocked } from "../taskManager/blockStatusMutations.js";
+import { captureAutoRunRetry } from "../desktop/autoRunRetry.js";
 import type { PathLike } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -89,6 +94,121 @@ afterEach(async () => {
 });
 
 describe("desktop Auto Run initialization", () => {
+  async function prepareRetry(historical = false, parallel = false) {
+    const { init, root } = await createTestWorkspace(basicManifest({ parallel }));
+    const workspace = init.workspace;
+    const blockRef = "T-001#B-001";
+    const scope = { kind: "block", blockRef } as const;
+    await markBlockBlocked({ projectRoot: workspace, ref: blockRef, reason: "failed" });
+    const state = persistedAutoRunState(workspace, {
+      phase: "blocked",
+      canvasId: "default",
+      scope,
+      currentRef: blockRef
+    });
+    state.explanation.nextAction.ref = blockRef;
+    await writePersistedAutoRunState(state);
+    if (historical)
+      await writePersistedAutoRunState(
+        persistedAutoRunState(workspace, {
+          canvasId: "default",
+          runId: "DESKTOP-RUN-0002",
+          stepCount: 0,
+          phase: "completed",
+          updatedAt: "2026-05-23T00:00:02.000Z"
+        })
+      );
+    const retry = await captureAutoRunRetry(workspace, scope, blockRef, {
+      scope,
+      runId: state.runId,
+      runSessionId: null,
+      statePath: state.statePath,
+      eventLogPath: state.eventLogPath,
+      retryBlockVersion: (await readState(workspace.stateFile)).blocks[blockRef].blockedRecordId
+    });
+    return { workspace, root, scope, retry };
+  }
+  for (const historical of [false, true])
+    it.each(races)(
+      "rejects %s after initializing a retry, historical=" + historical,
+      async (mode) => {
+        const { workspace, root, scope, retry } = await prepareRetry(historical);
+        await verifyClaimBarrier(workspace, mode, () =>
+          startAutoRun(root, "default", scope, 1, noTmux, retry)
+        );
+      }
+    );
+  it("retains the retry across failed initialization and claims once on the next start", async () => {
+    const { workspace, root, scope, retry } = await prepareRetry();
+    const before = await readState(workspace.stateFile);
+    const start = () =>
+      startAutoRun(
+        root,
+        "default",
+        scope,
+        1,
+        { tmuxEnabled: false, executorOverride: "manual" },
+        retry
+      );
+    fsObservations.failInitializationAt = "run-session-event";
+    await expect(start()).rejects.toThrow(/injected/);
+    fsObservations.failInitializationAt = null;
+    expect(await readState(workspace.stateFile)).toEqual(before);
+    const result = await start();
+    startedRunIds.add(result.runId);
+    expect(await waitForDesktopAutoRun(result.runId, (s) => s.phase !== "running")).toMatchObject({
+      phase: "manual",
+      stepCount: 1
+    });
+    expect((await readState(workspace.stateFile)).currentRefs).toEqual([scope.blockRef]);
+    await expect(start()).rejects.toThrow();
+  });
+
+  for (const scope of [{ kind: "task", taskId: "T-001" }, { kind: "project" }] as const) {
+    it.each(["ready", "completed", "blocked"] as const)(
+      "admits parallel " + scope.kind + " retry when the original block is %s",
+      async (status) => {
+        const { workspace, root, retry: source } = await prepareRetry(false, true);
+        const retry = await captureAutoRunRetry(workspace, scope, source.blockRef, source.owner);
+        if (status !== "blocked") {
+          const state = await readState(workspace.stateFile);
+          state.blocks[source.blockRef] = { status };
+          await writeState(workspace.stateFile, state);
+        }
+        const run = await startAutoRun(
+          root,
+          "default",
+          scope,
+          1,
+          { tmuxEnabled: false, executorOverride: "manual" },
+          retry
+        );
+        startedRunIds.add(run.runId);
+        const result = await waitForDesktopAutoRun(run.runId, (s) => s.phase !== "running");
+        expect(result.stepCount).toBe(1);
+        expect((await readState(workspace.stateFile)).currentRefs).toEqual([
+          status === "completed" ? "T-001#R-001" : source.blockRef
+        ]);
+      }
+    );
+  }
+  it("carries the same generation through a no_parallel_blocks fallback", async () => {
+    const {
+      init: { workspace }
+    } = await createTestWorkspace(basicManifest({ parallel: true }));
+    const state = await readState(workspace.stateFile);
+    state.blocks["T-001#B-001"] = { status: "completed" };
+    state.blocks["T-001#R-001"] = { status: "completed" };
+    await writeState(workspace.stateFile, state);
+    const firstClaimGeneration = await stateGeneration(workspace.stateFile);
+    if (!firstClaimGeneration) throw new Error("Missing state");
+    const run = () =>
+      runAutoRunStep({ projectRoot: workspace, parallel: true, firstClaimGeneration });
+    await expect(run()).resolves.toMatchObject({ kind: "idle", claim: { kind: "none" } });
+    await writeState(workspace.stateFile, state);
+    await expect(run()).rejects.toThrow("auto_run_retry_stale");
+  });
+
   it("serializes concurrent starts without creating two active runs", async () => {
     const { root } = await createTestWorkspace(manifestTestBuilder().build());
 
@@ -393,6 +513,51 @@ describe("desktop Auto Run initialization", () => {
     expect(started.phase).toBe("running");
   });
 
+  it("admits the reset review once without unblocking twice", async () => {
+    const {
+      root,
+      init: { workspace }
+    } = await createTestWorkspace(basicManifest({ reviewMaxFeedbackCycles: 0 }));
+    const blockRef = "T-001#R-001";
+    const scope = { kind: "block", blockRef } as const;
+    const state = await readState(workspace.stateFile);
+    state.blocks["T-001#B-001"] = { status: "completed" };
+    state.blocks[blockRef] = { status: "completed", completionReason: "max_cycles_reached" };
+    await writeState(workspace.stateFile, state);
+    const owner = persistedAutoRunState(workspace, {
+      phase: "blocked",
+      canvasId: "default",
+      scope,
+      currentRef: blockRef
+    });
+    owner.explanation.nextAction.ref = blockRef;
+    await writePersistedAutoRunState(owner);
+    const retry = await captureAutoRunRetry(workspace, scope, blockRef, {
+      scope,
+      runId: owner.runId,
+      runSessionId: null,
+      statePath: owner.statePath,
+      eventLogPath: owner.eventLogPath
+    });
+    const start = () =>
+      startAutoRun(
+        root,
+        "default",
+        scope,
+        1,
+        { tmuxEnabled: false, executorOverride: "manual" },
+        retry
+      );
+    fsObservations.failInitializationAt = "run-session-event";
+    await expect(start()).rejects.toThrow(/injected/);
+    fsObservations.failInitializationAt = null;
+    expect((await readState(workspace.stateFile)).blocks[blockRef]).toEqual(state.blocks[blockRef]);
+    const run = await start();
+    startedRunIds.add(run.runId);
+    const settled = await waitForDesktopAutoRun(run.runId, (s) => s.phase !== "running");
+    expect(settled.stepCount).toBe(1);
+    expect((await readState(workspace.stateFile)).currentRefs).toEqual([blockRef]);
+  });
   it("preserves max-cycle review state when Auto Run initialization fails", async () => {
     const { root, init } = await createTestWorkspace(basicManifest({ reviewMaxFeedbackCycles: 0 }));
     const state = await readState(init.workspace.stateFile);

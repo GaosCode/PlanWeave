@@ -1,5 +1,8 @@
 import type { AutoRunRetry } from "../autoRunRetry.js";
-import type { DesktopAutoRunCancellation } from "./desktopRunInputSchemas.js";
+import type {
+  DesktopAutoRunCancellation,
+  DesktopAutoRunCommand
+} from "./desktopRunInputSchemas.js";
 import type {
   DesktopAddBlockInput,
   DesktopAddTaskInput,
@@ -693,17 +696,17 @@ export type DesktopBridgeApi = {
   pauseAutoRun(
     runId: string,
     expectedStatePath: string | undefined,
-    expectedIdentity: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner | DesktopAutoRunCommand
   ): Promise<DesktopAutoRunState>;
   resumeAutoRun(
     runId: string,
     expectedStatePath: string | undefined,
-    expectedIdentity: DesktopWriteOwner
+    expectedIdentity: DesktopWriteOwner | DesktopAutoRunCommand
   ): Promise<DesktopAutoRunState>;
   stopAutoRun(
     runId: string,
     expectedStatePath: string | undefined,
-    owner: DesktopWriteOwner | DesktopAutoRunCancellation
+    owner: DesktopWriteOwner | DesktopAutoRunCancellation | DesktopAutoRunCommand
   ): Promise<DesktopAutoRunState>;
   getAutoRunState(
     runId: string,

@@ -70,12 +70,13 @@ export function isInFlightAutoRunPhase(phase: DesktopAutoRunPhase): boolean {
 export function acceptsAutoRunCommand(
   command: "pause" | "resume" | "stop",
   phase: DesktopAutoRunPhase,
-  requestedPhase = phase
+  requestedPhase?: DesktopAutoRunPhase
 ): boolean {
   if (command === "pause") return phase === "running";
   if (command === "resume") return phase === "paused" || phase === "pausing";
   return (
-    isNonTerminalAutoRunPhase(phase) ||
+    (isNonTerminalAutoRunPhase(phase) &&
+      (requestedPhase === undefined || isNonTerminalAutoRunPhase(requestedPhase))) ||
     (requestedPhase === phase && isResourceTerminalAutoRunPhase(phase) && phase !== "stopped")
   );
 }

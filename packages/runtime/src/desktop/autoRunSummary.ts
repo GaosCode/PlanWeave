@@ -1,3 +1,4 @@
+import { pendingStopState, pendingStopMessage } from "./autoRunStopCleanup.js";
 import { resolveTaskCanvasWorkspace } from "./canvasApi.js";
 import { listExecutorProfilesForManifest } from "../autoRun/executors.js";
 import { loadPackage } from "../package/loadPackage.js";
@@ -78,7 +79,7 @@ export async function getLatestAutoRunSummaryInWorkspace(
     state: DesktopAutoRunState,
     workspace: ProjectWorkspace
   ) => DesktopAutoRunState
-): Promise<DesktopLatestAutoRunSummary> {
+): Promise<Required<DesktopLatestAutoRunSummary>> {
   const latest = memory
     .values()
     .filter((run) => run.projectRoot === projectRoot && run.canvasId === normalizedCanvasId)
@@ -137,28 +138,55 @@ export async function getLatestAutoRunSummaryInWorkspace(
     }
   }
 
-  const currentLatest = latest ? memory.get(latest.runId) : null;
-  if (currentLatest) {
+  const pending = await pendingStopState(workspace);
+  if (pending) {
+    memory.updateRecovered(pending);
+    if (pending.phase === "pausing") {
+      diagnostics.push({ code: "auto_run_cleanup_pending", message: pendingStopMessage });
+      if (!memory.get(pending.runId)) rehydratePersistedRun(pending, workspace);
+    }
     return {
-      state: await withRetrySnapshot(workspace, cloneAutoRunState(currentLatest)),
+      state: cloneAutoRunState(pending),
+      controlOwner: isNonTerminalAutoRunPhase(pending.phase) ? cloneAutoRunState(pending) : null,
       diagnostics
     };
   }
-  if (!persistedLatest) {
-    return { state: null, diagnostics };
+  const currentLatest = latest ? memory.get(latest.runId) : null;
+  const active = () => memory.values().filter((run) => isNonTerminalAutoRunPhase(run.phase));
+  let owners = active();
+  let display = currentLatest ?? persistedLatest;
+  if (!owners.length && display) {
+    const disk = await listPersistedAutoRunStatesWithDiagnostics(workspace, {
+      hasActiveLoop: memory.hasActiveLoop
+    });
+    for (const issue of disk.diagnostics) {
+      if (!diagnostics.some((d) => d.code === issue.code && d.path === issue.path))
+        diagnostics.push(issue);
+    }
+    const matching = disk.states.filter(
+      (run) =>
+        (run.projectRoot === projectRoot || run.projectRoot === workspace.rootPath) &&
+        run.canvasId === normalizedCanvasId
+    );
+    display = currentLatest ?? matching[0] ?? persistedLatest;
+    owners = active();
+    if (!owners.length) {
+      owners = matching.filter((run) => isRecoverableAutoRunPhase(run.phase));
+      if (owners.length === 1) owners = [rehydratePersistedRun(owners[0], workspace)];
+    }
   }
-  // Re-read after recovery so process-interrupt derivation runs after intent healing.
-  const { state: refreshed } = await readLatestPersistedAutoRunState(workspace, {
-    hasActiveLoop: memory.hasActiveLoop,
-    matches: (run) =>
-      (run.projectRoot === projectRoot || run.projectRoot === workspace.rootPath) &&
-      run.canvasId === normalizedCanvasId
-  });
-  const display = refreshed ?? persistedLatest;
-  const state = isRecoverableAutoRunPhase(display.phase)
-    ? rehydratePersistedRun(display, workspace)
-    : display;
-  return { state: await withRetrySnapshot(workspace, cloneAutoRunState(state)), diagnostics };
+  if (owners.length > 1)
+    diagnostics.push({
+      code: "auto_run_owner_conflict",
+      message: "Multiple non-terminal Auto Runs own this workspace."
+    });
+  const owner = owners.length === 1 ? owners[0] : null;
+  if (owner && owner.runId === display?.runId) display = owner;
+  return {
+    state: display ? await withRetrySnapshot(workspace, cloneAutoRunState(display)) : null,
+    controlOwner: owner && !diagnostics.length ? cloneAutoRunState(owner) : null,
+    diagnostics
+  };
 }
 
 /**
@@ -196,6 +224,9 @@ export async function hasAutoRunInWorkspace(
     );
   }
 
+  const pending = await pendingStopState(workspace);
+  if (pending?.phase === "pausing") return true;
+  if (pending) memory.updateRecovered(pending);
   if (
     memory
       .values()

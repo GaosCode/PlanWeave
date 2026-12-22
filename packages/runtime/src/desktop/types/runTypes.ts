@@ -65,11 +65,12 @@ export type DesktopAutoRunState = {
 };
 
 export type DesktopLatestAutoRunSummary = {
+  controlOwner?: DesktopAutoRunState | null;
   state: DesktopAutoRunState | null;
   diagnostics: ValidationIssue[];
 };
 
-export type DesktopRuntimeRefreshSnapshot = {
+export type DesktopRuntimeRefreshSnapshot = Pick<DesktopLatestAutoRunSummary, "controlOwner"> & {
   latestAutoRun: DesktopAutoRunState | null;
   diagnostics: ValidationIssue[];
   errors: string[];

@@ -3,23 +3,27 @@ import {
   getLatestAutoRunSummaryInWorkspace,
   hasAutoRunInWorkspace
 } from "./autoRunSummary.js";
-import { rm } from "node:fs/promises";
+import { rollbackAutoRunInitialization } from "./autoRunInitializationRollback.js";
 import { join, resolve } from "node:path";
-import { killTmuxSessionsForRun } from "../autoRun/tmuxExecutor.js";
+import {
+  prepareStop,
+  pendingStopProjection,
+  clearReleasedStop,
+  cleanStopResources,
+  readPendingStop,
+  recordStop,
+  type PendingStop
+} from "./autoRunStopCleanup.js";
 import { isExecutorCancelledError } from "../autoRun/executorCancellation.js";
 import {
   activeAgentRunRegistry,
-  shutdownDesktopAgentRun,
   type ActiveAgentRunActionIdentity,
   type ActiveAgentRunSessionActionIdentity
 } from "../autoRun/activeAgentRunRegistry.js";
-import {
-  type JsonRpcValue,
-  type RunnerInteractionBroker,
-  softStopAgentCleanupWarning
-} from "../autoRun/liveControl.js";
+import { type JsonRpcValue, type RunnerInteractionBroker } from "../autoRun/liveControl.js";
 import { redactRunnerEventText } from "../autoRun/runnerEventRedaction.js";
 import { withExplanation } from "./runRecovery.js";
+import { stateGeneration } from "../taskManager/retryGeneration.js";
 import { runAutoRunStep } from "../taskManager/autoRun.js";
 import {
   resetMaxCycleReviewsForRetryWithRollback,
@@ -39,7 +43,6 @@ import type {
   DesktopAutoRunActivity,
   DesktopAutoRunEventListener,
   DesktopAutoRunOptions,
-  DesktopAutoRunPhase,
   DesktopLatestAutoRunSummary,
   DesktopAutoRunScope,
   DesktopAutoRunState,
@@ -61,20 +64,8 @@ import {
   writePersistedAutoRunState
 } from "./runStateRepository.js";
 import { highestRunId } from "./autoRunIdReservations.js";
-import { mutateAutoRunTransition } from "./autoRunTransition.js";
-import {
-  claimRef,
-  claimRefs,
-  claimScope,
-  completedRefs,
-  executorName,
-  latestStatus,
-  outputSummary,
-  phaseAfterStep,
-  reviewAttemptId,
-  reviewVerdict,
-  terminalPatch
-} from "./runStepState.js";
+import { mutateAutoRunTransition, runSessionPhaseForPhase } from "./autoRunTransition.js";
+import { claimScope, latestStatus, stepTransition } from "./runStepState.js";
 import { invalidateDesktopProjectProjection } from "./graph/projectProjectionModel.js";
 import { formatDesktopDiagnostic } from "./graph/desktopDiagnostics.js";
 import {
@@ -84,13 +75,10 @@ import {
   updateRunSessionWithEvent,
   updateRunSession
 } from "../runSessions/index.js";
-import { discardRunSessionInitialization } from "../runSessions/repository.js";
-import type { RunSessionPhase } from "../runSessions/index.js";
+
 import {
   clearLatestAutoRunStateSelection,
-  latestAutoRunStatePointerPath,
-  readLatestAutoRunStatePointer,
-  writeLatestAutoRunStatePointer
+  readLatestAutoRunStatePointer
 } from "./runStatePointer.js";
 import {
   acceptsAutoRunCommand,
@@ -100,15 +88,27 @@ import {
   isResourceTerminalAutoRunPhase
 } from "./autoRunPhasePolicy.js";
 
-import { autoRunMemoryScope } from "./autoRunMemoryScope.js";
+import { assertCommandOwner, autoRunMemoryScope } from "./autoRunMemoryScope.js";
 import { cancelledAutoRunTerminal } from "./autoRunCancellation.js";
 import { checkAutoRunRetry, commitAutoRunRetry, type AutoRunRetry } from "./autoRunRetry.js";
 import { assertAutoRunOwner } from "./autoRunIdentity.js";
-import type { DesktopAutoRunCancellation } from "./types/desktopRunInputSchemas.js";
+import type {
+  DesktopAutoRunCancellation,
+  DesktopAutoRunCommand
+} from "./types/desktopRunInputSchemas.js";
 
 const runs = new Map<string, DesktopAutoRunState>();
+const firstClaimGenerations = new Map<string, string>();
 const runWorkspaces = new Map<string, ProjectWorkspace>();
-const stopOperations = new Map<string, Promise<DesktopAutoRunState>>();
+const stopOperations = new Map<
+  string,
+  {
+    owner: DesktopAutoRunState;
+    source: string;
+    admission: Promise<void>;
+    result: Promise<DesktopAutoRunState>;
+  }
+>();
 const stopIntents = new Set<string>();
 const activeLoops = new Set<string>();
 const activeStepBlockRefs = new Map<string, Set<string>>();
@@ -130,6 +130,7 @@ type DesktopRunLoopOperation = {
   handled: Promise<void>;
   error: unknown | null;
   inFlight: boolean;
+  resumeRequested: boolean;
 };
 const runLoopOperations = new Map<string, DesktopRunLoopOperation>();
 const runAbortControllers = new Map<string, AbortController>();
@@ -154,11 +155,14 @@ function normalizeAutoRunOptions(options?: DesktopAutoRunOptions): Required<Desk
 
 async function setState(
   runId: string,
-  patch: Partial<DesktopAutoRunState>,
+  patch:
+    | Partial<DesktopAutoRunState>
+    | ((state: DesktopAutoRunState) => Partial<DesktopAutoRunState>),
   eventType?: string,
   data: Record<string, unknown> = {},
-  shouldApply: (authority: DesktopAutoRunState) => boolean = () => true,
-  requireStoredIdentity = false
+  shouldApply: (authority: DesktopAutoRunState) => boolean | Promise<boolean> = (authority) =>
+    isInFlightAutoRunPhase(authority.phase),
+  requireStoredIdentity = true
 ): Promise<DesktopAutoRunState> {
   const current = runs.get(runId);
   if (!current) {
@@ -170,6 +174,7 @@ async function setState(
   stateMutations.set(runId, pendingMutations);
   try {
     const workspace = await workspaceForAutoRunState(current);
+    let pending = false;
     const mutation = await mutateAutoRunTransition({
       workspace,
       runId,
@@ -178,11 +183,28 @@ async function setState(
       eventType: eventType ?? "phase_change",
       data,
       buildSessionSummary: buildAutoRunSessionSummary,
-      mutate: (authority) =>
-        shouldApply(authority)
-          ? withExplanation({ ...authority, ...patch, updatedAt: now() })
-          : null
+      mutate: async (authority) => {
+        assertAutoRunOwner(current, authority);
+        if (current.startedAt !== authority.startedAt) throw new Error("auto_run_scope_mismatch");
+        if (
+          eventType !== "run_stopped" &&
+          (stopIntents.has(runId) || (await readPendingStop(workspace)))
+        ) {
+          pending = true;
+          return null;
+        }
+        if (!(await shouldApply(authority))) return null;
+        const changes = typeof patch === "function" ? patch(authority) : patch;
+        if (eventType === "step_finish") data.pausedAfterStep = authority.phase === "pausing";
+        return withExplanation({ ...authority, ...changes, updatedAt: now() });
+      }
     });
+    if (runWorkspaces.get(runId) !== workspace || !runs.has(runId)) return mutation.state;
+    if (pending && isNonTerminalAutoRunPhase(mutation.state.phase)) {
+      const state = pendingStopProjection(mutation.state);
+      runs.set(runId, state);
+      return state;
+    }
     runs.set(runId, mutation.state);
     if (mutation.applied && mutation.eventType) {
       emitAutoRunChanged(mutation.state, mutation.eventType, workspace);
@@ -205,19 +227,6 @@ async function workspaceForAutoRunState(state: DesktopAutoRunState): Promise<Pro
   return workspace;
 }
 
-function runSessionPhaseForAutoRunPhase(phase: DesktopAutoRunPhase): RunSessionPhase {
-  if (
-    phase === "completed" ||
-    phase === "manual" ||
-    phase === "blocked" ||
-    phase === "failed" ||
-    phase === "stopped"
-  ) {
-    return phase;
-  }
-  return "running";
-}
-
 async function appendDesktopRunSessionEvent(
   state: DesktopAutoRunState,
   eventType: string,
@@ -228,7 +237,7 @@ async function appendDesktopRunSessionEvent(
   }
   const workspace = await workspaceForAutoRunState(state);
   await appendRunSessionEvent(workspace, state.runSessionId, eventType, {
-    phase: runSessionPhaseForAutoRunPhase(state.phase),
+    phase: runSessionPhaseForPhase(state.phase),
     desktopRunId: state.runId,
     autoRunPhase: state.phase,
     stepCount: state.stepCount,
@@ -315,28 +324,41 @@ async function runLoop(runId: string): Promise<void> {
       const current = runs.get(runId);
       if (
         !current ||
+        runAbortControllers.get(runId)?.signal.aborted ||
         stopIntents.has(runId) ||
         (current.phase !== "running" && current.phase !== "pausing")
       ) {
         return;
       }
       if (current.phase === "pausing") {
-        await setState(runId, { phase: "paused" }, "pause_completed");
-        return;
+        const settled = await setState(
+          runId,
+          { phase: "paused" },
+          "pause_completed",
+          {},
+          (state) => state.phase === "pausing"
+        );
+        if (settled.phase !== "running") return;
+        continue;
       }
       if (current.stepCount >= current.stepLimit) {
         await setState(
           runId,
           { phase: "paused", error: "Step limit reached." },
-          "step_limit_reached"
+          "step_limit_reached",
+          {},
+          (state) => isInFlightAutoRunPhase(state.phase) && state.stepCount >= state.stepLimit
         );
         return;
       }
       try {
         const workspace = await workspaceForAutoRunState(current);
         const { manifest } = await loadPackage(workspace);
+        if (runs.get(runId)?.phase !== "running") continue;
         await appendAutoRunEvent(current, "step_start", { scope: current.scope });
         await appendDesktopRunSessionEvent(current, "step_start", { scope: current.scope });
+        const stop = stopOperations.get(runId);
+        if (stop) await stop.admission;
         const beforeClaim = runs.get(runId);
         const operation = runLoopOperations.get(runId);
         if (
@@ -349,6 +371,7 @@ async function runLoop(runId: string): Promise<void> {
         }
         if (operation) operation.inFlight = true;
         const step = await runAutoRunStep({
+          firstClaimGeneration: firstClaimGenerations.get(runId),
           projectRoot: workspace,
           executorName: current.options.executorOverride ?? undefined,
           parallel: manifest.execution.parallel.enabled,
@@ -363,15 +386,20 @@ async function runLoop(runId: string): Promise<void> {
           acpRecovery: current.options.acpRecovery ?? undefined,
           onClaimActivity: (refs, active) => updateActiveStepBlocks(runId, workspace, refs, active)
         }).finally(() => {
+          firstClaimGenerations.delete(runId);
           const refs = activeStepBlockRefs.get(runId);
           if (refs) updateActiveStepBlocks(runId, workspace, [...refs], false);
         });
         if (operation) operation.inFlight = false;
         invalidateDesktopProjectProjection(current.projectRoot);
         const { record, warnings } = await latestStatus(workspace);
-        const patch = terminalPatch(step, warnings);
         const afterStep = runs.get(runId);
-        if (!afterStep || stopIntents.has(runId) || afterStep.phase === "stopped") {
+        if (
+          !afterStep ||
+          stopIntents.has(runId) ||
+          runAbortControllers.get(runId)?.signal.aborted ||
+          afterStep.phase === "stopped"
+        ) {
           if (afterStep?.phase === "stopped") {
             await appendAutoRunEvent(afterStep, "stopped_step_ignored", {
               stepKind: step.kind,
@@ -384,49 +412,35 @@ async function runLoop(runId: string): Promise<void> {
           }
           return;
         }
-        const nextPhase = phaseAfterStep(afterStep, patch);
-        const completedWithoutWork = step.kind === "idle";
-        const hasExecutedStep = afterStep.stepCount > 0;
+
+        const { changes, data } = stepTransition(step, record, warnings);
         await setState(
           runId,
-          {
-            stepCount: afterStep.stepCount + (completedWithoutWork ? 0 : 1),
-            currentRef: completedWithoutWork ? afterStep.currentRef : claimRef(step),
-            currentExecutor: completedWithoutWork ? afterStep.currentExecutor : executorName(step),
-            latestOutputSummary:
-              completedWithoutWork && hasExecutedStep
-                ? afterStep.latestOutputSummary
-                : outputSummary(step),
-            latestRecordId: completedWithoutWork
-              ? afterStep.latestRecordId
-              : (record?.recordId ?? null),
-            latestRecordPath: completedWithoutWork
-              ? afterStep.latestRecordPath
-              : (record?.path ?? null),
-            ...(patch ?? {}),
-            phase: nextPhase
-          },
+          changes,
           "step_finish",
-          {
-            stepKind: step.kind,
-            claimRefs: claimRefs(step),
-            completedRefs: completedRefs(step),
-            recordId: record?.recordId ?? null,
-            recordPath: record?.path ?? null,
-            reviewAttemptId: reviewAttemptId(step),
-            reviewVerdict: reviewVerdict(step),
-            pausedAfterStep: afterStep.phase === "pausing"
-          }
+          data,
+          (state) => isInFlightAutoRunPhase(state.phase) && state.stepCount === current.stepCount
         );
       } catch (error) {
         const operation = runLoopOperations.get(runId);
         if (operation) operation.inFlight = false;
         const afterError = runs.get(runId);
-        if (!afterError || stopIntents.has(runId) || afterError.phase === "stopped") {
+        if (
+          !afterError ||
+          stopIntents.has(runId) ||
+          runAbortControllers.get(runId)?.signal.aborted ||
+          afterError.phase === "stopped"
+        ) {
           return;
         }
         if (isExecutorCancelledError(error)) {
-          await setState(runId, { phase: "stopped", error: null }, "run_stopped");
+          await setState(
+            runId,
+            { phase: "stopped", error: null },
+            "run_stopped",
+            {},
+            (state) => !stopIntents.has(runId) && isInFlightAutoRunPhase(state.phase)
+          );
           return;
         }
         await setState(
@@ -501,18 +515,31 @@ export function cancelDesktopAgentRun(
 }
 
 function launchRunLoop(runId: string): void {
-  if (runLoopOperations.has(runId)) return;
+  const active = runLoopOperations.get(runId);
+  if (active) {
+    active.resumeRequested = true;
+    return;
+  }
   const result = runLoop(runId);
   const operation: DesktopRunLoopOperation = {
     result,
     handled: Promise.resolve(),
     error: null,
+    resumeRequested: false,
     inFlight: false
   };
   operation.handled = result.then(
     () => {
       if (runLoopOperations.get(runId) === operation) {
         runLoopOperations.delete(runId);
+        if (
+          operation.resumeRequested &&
+          runs.get(runId)?.phase === "running" &&
+          !stopOperations.has(runId) &&
+          !stopIntents.has(runId) &&
+          !runAbortControllers.get(runId)?.signal.aborted
+        )
+          launchRunLoop(runId);
       }
     },
     (error: unknown) => {
@@ -603,9 +630,10 @@ function releaseRunResources(runId: string, state = runs.get(runId)): void {
   if (!state || isRunIdConflictProtected(state)) {
     return;
   }
-  if (activeLoops.has(runId)) {
+  if (activeLoops.has(runId) || stopOperations.has(runId)) {
     return;
   }
+  firstClaimGenerations.delete(runId);
   runWorkspaces.delete(runId);
   runAbortControllers.delete(runId);
   runCliAbortControllers.delete(runId);
@@ -629,45 +657,13 @@ function clearAutoRunInitializationMemory(runId: string, workspace: ProjectWorks
   if (!memoryForWorkspace(workspace).get(runId)) return;
   activeLoops.delete(runId);
   runs.delete(runId);
+  firstClaimGenerations.delete(runId);
   runWorkspaces.delete(runId);
   runAbortControllers.delete(runId);
   runCliAbortControllers.delete(runId);
   runLoopOperations.delete(runId);
   stopOperations.delete(runId);
   stopIntents.delete(runId);
-}
-
-async function rollbackAutoRunInitialization(options: {
-  workspace: ProjectWorkspace;
-  runId: string;
-  sessionId: string | null;
-  previousPointer: Awaited<ReturnType<typeof readLatestAutoRunStatePointer>>;
-  originalError: unknown;
-  admitted: boolean;
-}): Promise<never> {
-  if (options.admitted) {
-    clearAutoRunInitializationMemory(options.runId, options.workspace);
-  }
-  const cleanupOperations: Promise<unknown>[] = [
-    rm(autoRunRoot(options.workspace, options.runId), { recursive: true, force: true }),
-    options.previousPointer === null
-      ? rm(latestAutoRunStatePointerPath(options.workspace), { force: true })
-      : writeLatestAutoRunStatePointer(options.workspace, options.previousPointer)
-  ];
-  if (options.sessionId !== null) {
-    cleanupOperations.push(discardRunSessionInitialization(options.workspace, options.sessionId));
-  }
-  const cleanupResults = await Promise.allSettled(cleanupOperations);
-  const cleanupErrors = cleanupResults.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : []
-  );
-  if (cleanupErrors.length > 0) {
-    throw new AggregateError(
-      [options.originalError, ...cleanupErrors],
-      `Auto Run '${options.runId}' initialization failed and cleanup did not complete.`
-    );
-  }
-  throw options.originalError;
 }
 
 export async function initializeAutoRunUnderCanvasLock(
@@ -677,7 +673,7 @@ export async function initializeAutoRunUnderCanvasLock(
   scope: DesktopAutoRunScope = { kind: "project" },
   stepLimit = 20,
   options?: DesktopAutoRunOptions,
-  retry?: AutoRunRetry,
+  request?: AutoRunRetry | { workspaceRetryRef: string },
   retrySignal?: AbortSignal
 ): Promise<DesktopAutoRunState> {
   if (runtimeResetStateFiles.has(resolve(workspace.stateFile))) {
@@ -687,6 +683,13 @@ export async function initializeAutoRunUnderCanvasLock(
     throw new Error("Cannot start Auto Run while another Auto Run is active.");
   }
   const { manifest } = await loadPackage(workspace);
+  const retry = request && "workspaceRetryRef" in request ? undefined : request;
+  if (
+    request &&
+    "workspaceRetryRef" in request &&
+    (scope.kind !== "block" || request.workspaceRetryRef !== scope.blockRef)
+  )
+    throw new Error("auto_run_scope_mismatch");
   const releaseRetry = retry && (await checkAutoRunRetry(workspace, scope, retry));
   retrySignal?.throwIfAborted();
   const previousPointer = await readLatestAutoRunStatePointer(workspace);
@@ -767,6 +770,11 @@ export async function initializeAutoRunUnderCanvasLock(
     retrySignal?.throwIfAborted();
     if (retry && releaseRetry && !reviewReset.refs.includes(retry.blockRef))
       await commitAutoRunRetry(workspace, retry);
+    if (request && (!retry || releaseRetry || reviewReset.refs.includes(retry.blockRef))) {
+      const generation = await stateGeneration(workspace.stateFile);
+      if (!generation) throw new Error("auto_run_retry_stale");
+      firstClaimGenerations.set(runId, generation);
+    }
     emitAutoRunChanged(state, "run_started", workspace);
     return cloneAutoRunState(state);
   } catch (error) {
@@ -781,13 +789,13 @@ export async function initializeAutoRunUnderCanvasLock(
         );
       }
     }
+    if (admitted) clearAutoRunInitializationMemory(runId, workspace);
     return rollbackAutoRunInitialization({
       workspace,
       runId,
       sessionId,
       previousPointer,
-      originalError: initializationError,
-      admitted
+      originalError: initializationError
     });
   }
 }
@@ -851,11 +859,23 @@ function readOwnedAutoRunState(runId: string, expectedStatePath?: string): Deskt
   return current;
 }
 
+function commandOwner(
+  runId: string,
+  path?: string,
+  request?: DesktopAutoRunCommand | DesktopAutoRunCancellation
+) {
+  const current = readOwnedAutoRunState(runId, path);
+  if (request) assertCommandOwner(current, runWorkspaces.get(runId), path, request);
+  return current;
+}
+
 export async function pauseAutoRun(
   runId: string,
-  expectedStatePath?: string
-): Promise<DesktopAutoRunState> {
-  readOwnedAutoRunState(runId, expectedStatePath);
+  expectedStatePath?: string,
+  request?: DesktopAutoRunCommand
+) {
+  commandOwner(runId, expectedStatePath, request);
+  if (request?.command.source === "unit") throw new Error("auto_run_scope_mismatch");
   return cloneAutoRunState(
     await setState(runId, { phase: "pausing" }, "pause_requested", {}, (authority) =>
       acceptsAutoRunCommand("pause", authority.phase)
@@ -865,154 +885,151 @@ export async function pauseAutoRun(
 
 export async function resumeAutoRun(
   runId: string,
-  expectedStatePath?: string
-): Promise<DesktopAutoRunState> {
-  readOwnedAutoRunState(runId, expectedStatePath);
-  if (!runAbortControllers.has(runId)) {
-    runAbortControllers.set(runId, new AbortController());
-  }
-  if (!runCliAbortControllers.has(runId)) {
-    runCliAbortControllers.set(runId, new AbortController());
-  }
+  expectedStatePath?: string,
+  request?: DesktopAutoRunCommand
+) {
+  commandOwner(runId, expectedStatePath, request);
+  if (request?.command.source === "unit") throw new Error("auto_run_scope_mismatch");
+  let accepted = false;
   const state = await setState(
     runId,
     { phase: "running", error: null },
     "run_resumed",
     {},
-    (authority) => acceptsAutoRunCommand("resume", authority.phase)
+    (authority) => {
+      accepted = acceptsAutoRunCommand("resume", authority.phase);
+      return accepted;
+    }
   );
-  if (state.phase === "running") launchRunLoop(runId);
+  if (accepted && runs.get(runId) === state && !stopIntents.has(runId)) launchRunLoop(runId);
   return cloneAutoRunState(state);
+}
+
+async function settleStop(
+  current: DesktopAutoRunState,
+  admitted: () => void,
+  request?: DesktopAutoRunCommand | DesktopAutoRunCancellation
+) {
+  const { runId } = current;
+  const workspace = await workspaceForAutoRunState(current);
+  const loop = runLoopOperations.get(runId);
+  const command = request && "command" in request ? request.command : undefined;
+  const requestedPhase = command?.phase ?? current.phase;
+  const canStop = (authority: DesktopAutoRunState) =>
+    isNonTerminalAutoRunPhase(authority.phase) &&
+    acceptsAutoRunCommand("stop", authority.phase, requestedPhase);
+  const prepared: { stop?: PendingStop } = {};
+  let stopped: DesktopAutoRunState;
+  try {
+    const checked = await setState(
+      runId,
+      {},
+      "run_stopped",
+      {},
+      async (authority) => {
+        if (command?.source === "unit" && authority.stepLimit !== 1)
+          throw new Error("auto_run_scope_mismatch");
+        const previous = await readPendingStop(workspace);
+        if (!canStop(authority)) {
+          if (previous && isResourceTerminalAutoRunPhase(authority.phase))
+            await clearReleasedStop(workspace, authority);
+          return false;
+        }
+        prepared.stop = await prepareStop(workspace, authority, previous, !loop?.inFlight);
+        stopIntents.add(runId);
+        return false;
+      },
+      request !== undefined || !loop?.error
+    );
+    admitted();
+    const stop = prepared.stop;
+    if (!stop) return checked;
+    try {
+      await cleanStopResources(stop, runAbortControllers.get(runId));
+    } finally {
+      await withCurrentRunSessionStorage(workspace, () => recordStop(workspace, stop));
+    }
+    stopped = await setState(
+      runId,
+      { phase: "stopped" },
+      "run_stopped",
+      {
+        killedTmuxSessions: stop.killedTmuxSessions,
+        ...(stop.agentCleanupWarning ? { agentCleanupWarning: stop.agentCleanupWarning } : {})
+      },
+      canStop,
+      request !== undefined || !loop?.error
+    );
+    if (!isResourceTerminalAutoRunPhase(stopped.phase))
+      throw new Error("Auto Run cleanup has no confirmed terminal state.");
+    await withCurrentRunSessionStorage(workspace, () => clearReleasedStop(workspace, stopped));
+  } catch (error) {
+    const state = runs.get(runId);
+    if (prepared.stop && state && isNonTerminalAutoRunPhase(state.phase))
+      runs.set(runId, pendingStopProjection(state));
+    if (loop?.error) {
+      throw new AggregateError(
+        [error, loop.error],
+        `Desktop Auto Run '${runId}' stop and loop settlement both failed.`
+      );
+    }
+    throw error;
+  }
+  if (loop?.error && runLoopOperations.get(runId) === loop) runLoopOperations.delete(runId);
+  else if (loop && !loop.inFlight) {
+    try {
+      await loop.result;
+    } finally {
+      await loop.handled;
+      if (runLoopOperations.get(runId) === loop) runLoopOperations.delete(runId);
+    }
+  }
+  return stopped;
 }
 
 export async function stopAutoRun(
   runId: string,
   expectedStatePath?: string,
-  cancellation?: DesktopAutoRunCancellation
+  request?: DesktopAutoRunCancellation | DesktopAutoRunCommand
 ): Promise<DesktopAutoRunState> {
-  if (cancellation) {
-    if (cancellation.cancelledStart.statePath !== expectedStatePath)
+  if (request && "cancelledStart" in request) {
+    if (request.cancelledStart.statePath !== expectedStatePath)
       throw new Error("auto_run_scope_mismatch");
-    const terminal = cancelledAutoRunTerminal(runId, cancellation, runs.get(runId));
+    const terminal = cancelledAutoRunTerminal(runId, request, runs.get(runId));
     if (terminal) return terminal;
   }
-  if (expectedStatePath !== undefined) readOwnedAutoRunState(runId, expectedStatePath);
-  const pendingStop = stopOperations.get(runId);
-  if (pendingStop) {
-    return cloneAutoRunState(await pendingStop);
-  }
-  const current = readOwnedAutoRunState(runId, expectedStatePath);
-  if (current.phase === "stopped") {
+  const current = commandOwner(runId, expectedStatePath, request);
+  const source =
+    request && "cancelledStart" in request ? "cancel" : (request?.command.source ?? "control");
+  const pending = stopOperations.get(runId);
+  if (request && "command" in request && !isNonTerminalAutoRunPhase(request.command.phase))
     return cloneAutoRunState(current);
+  if (pending) {
+    assertAutoRunOwner(pending.owner, current);
+    if (pending.source !== source) throw new Error("auto_run_stop_in_progress");
+    return cloneAutoRunState(await pending.result);
   }
-  stopIntents.add(runId);
-  const stopOperation = (async () => {
-    const latest = runs.get(runId);
-    if (!latest) {
-      throw new Error(`Auto Run '${runId}' does not exist.`);
-    }
-    if (latest.phase === "stopped") {
-      return latest;
-    }
-    const loopOperation = runLoopOperations.get(runId);
-    let killed: string[] = [];
-    let tmuxCleanupError: unknown;
-    try {
-      killed = isInFlightAutoRunPhase(latest.phase) ? await killTmuxSessionsForRun(runId) : [];
-    } catch (error) {
-      tmuxCleanupError = error;
-    }
-    let agentCleanupError: unknown;
-    try {
-      await shutdownDesktopAgentRun(runId, "Desktop Auto Run stopped.");
-    } catch (error) {
-      agentCleanupError = error;
-    } finally {
-      runAbortControllers.get(runId)?.abort(new Error("Desktop Auto Run stopped."));
-    }
-    if (agentCleanupError !== undefined && tmuxCleanupError !== undefined) {
-      throw new AggregateError(
-        [agentCleanupError, tmuxCleanupError],
-        `Auto Run '${runId}' Agent and tmux cleanup did not complete cleanly.`
-      );
-    }
-    const agentCleanupWarning =
-      agentCleanupError !== undefined ? softStopAgentCleanupWarning(agentCleanupError) : null;
-    // Soft-stop: terminal agent cleanup noise must not block Pause from marking stopped.
-    if (agentCleanupError !== undefined && agentCleanupWarning === null) {
-      throw agentCleanupError;
-    }
-    if (tmuxCleanupError !== undefined) throw tmuxCleanupError;
-    let stopped: DesktopAutoRunState | undefined;
-    let terminalError: unknown;
-    try {
-      const terminal =
-        cancellation && cancelledAutoRunTerminal(runId, cancellation, runs.get(runId));
-      stopped = await (terminal ??
-        setState(
-          runId,
-          { phase: "stopped" },
-          "run_stopped",
-          {
-            killedTmuxSessions: killed,
-            ...(agentCleanupWarning
-              ? {
-                  agentCleanupWarning: {
-                    alreadyCleaned: agentCleanupWarning.alreadyCleaned,
-                    message: agentCleanupWarning.message,
-                    failures: agentCleanupWarning.failures
-                  }
-                }
-              : {})
-          },
-          (authority) => {
-            if (!cancellation) return true;
-            assertAutoRunOwner(
-              { ...cancellation.cancelledStart, projectRoot: cancellation.rootPath, runId },
-              authority
-            );
-            if (isResourceTerminalAutoRunPhase(authority.phase)) return false;
-            if (!isNonTerminalAutoRunPhase(authority.phase))
-              throw new Error("auto_run_scope_mismatch");
-            return true;
-          },
-          cancellation !== undefined
-        ));
-    } catch (error) {
-      terminalError = error;
-    }
-    let loopError: unknown;
-    if (loopOperation && !loopOperation.inFlight) {
-      try {
-        await loopOperation.result;
-      } catch (error) {
-        loopError = loopOperation.error ?? error;
-      } finally {
-        await loopOperation.handled;
-        if (runLoopOperations.get(runId) === loopOperation) {
-          runLoopOperations.delete(runId);
-        }
-      }
-    }
-    if (terminalError !== undefined && loopError !== undefined) {
-      throw new AggregateError(
-        [terminalError, loopError],
-        `Desktop Auto Run '${runId}' stop and loop settlement both failed.`
-      );
-    }
-    if (terminalError !== undefined) throw terminalError;
-    if (loopError !== undefined) throw loopError;
-    if (!stopped) throw new Error(`Desktop Auto Run '${runId}' did not persist its stopped state.`);
-    return stopped;
-  })();
-  stopOperations.set(runId, stopOperation);
+  if (!isNonTerminalAutoRunPhase(current.phase)) return cloneAutoRunState(current);
+  let admitted!: () => void;
+  const admission = new Promise<void>((resolve) => {
+    admitted = resolve;
+  });
+  const operation = {
+    owner: current,
+    source,
+    admission,
+    result: settleStop(current, admitted, request)
+  };
+  stopOperations.set(runId, operation);
   try {
-    return cloneAutoRunState(await stopOperation);
+    return cloneAutoRunState(await operation.result);
   } finally {
-    if (stopOperations.get(runId) === stopOperation) {
+    admitted();
+    if (stopOperations.get(runId) === operation) {
       stopOperations.delete(runId);
+      stopIntents.delete(runId);
+      releaseRunResources(runId);
     }
-    stopIntents.delete(runId);
   }
 }
 
@@ -1023,20 +1040,19 @@ export async function shutdownDesktopAutoRuns(
     ...runLoopOperations.keys(),
     ...[...runs.values()].filter((run) => isRunIdConflictProtected(run)).map((run) => run.runId)
   ]);
-  const loopOperations = [...runIds].flatMap((runId) => {
-    const operation = runLoopOperations.get(runId);
-    return operation ? [{ runId, operation }] : [];
-  });
+  const loopOperations = new Map(runLoopOperations);
   for (const runId of runIds) {
     runAbortControllers.get(runId)?.abort(new Error(reason));
     runCliAbortControllers.get(runId)?.abort(new Error(reason));
   }
-  const stopResults = await Promise.allSettled([...runIds].map((runId) => stopAutoRun(runId)));
-  const loopResults = await Promise.allSettled(
-    loopOperations.map(({ operation }) => operation.result)
+  const stopResults = await Promise.allSettled(
+    [...runIds].flatMap((id) => (runs.has(id) ? [stopAutoRun(id)] : []))
   );
-  await Promise.all(loopOperations.map(({ operation }) => operation.handled));
-  for (const { runId, operation } of loopOperations) {
+  const loopResults = await Promise.allSettled(
+    [...loopOperations.values()].map((operation) => operation.result)
+  );
+  await Promise.all([...loopOperations.values()].map((operation) => operation.handled));
+  for (const [runId, operation] of loopOperations) {
     if (runLoopOperations.get(runId) === operation) {
       runLoopOperations.delete(runId);
     }
@@ -1073,6 +1089,10 @@ export async function resetDesktopRuntimeState(
     }
     runtimeResetStateFiles.add(targetStateFile);
     ownsResetTarget = true;
+    if (await readPendingStop(workspace))
+      throw new Error(
+        "Cannot reset runtime state while Auto Run cleanup is pending. Retry Stop first."
+      );
     const activeRunIds = activeResetTargetAutoRunIds(projectRoot, normalizedCanvasId, workspace);
     if (activeRunIds.length > 0) {
       throw new Error(
@@ -1165,7 +1185,7 @@ export async function getAutoRunState(
 export async function getLatestAutoRunSummaryWithDiagnostics(
   projectRoot: string,
   canvasId?: string | null
-): Promise<DesktopLatestAutoRunSummary> {
+): Promise<Required<DesktopLatestAutoRunSummary>> {
   const normalizedCanvasId = canvasId ?? null;
   const workspace = await resolveTaskCanvasWorkspace(projectRoot, normalizedCanvasId);
   return getLatestAutoRunSummaryInWorkspace(
@@ -1195,11 +1215,15 @@ export async function hasNonTerminalAutoRunForTarget(
 export async function getDesktopRuntimeRefresh(
   ref: DesktopCanvasReference
 ): Promise<DesktopRuntimeRefreshSnapshot> {
-  const summary = await getLatestAutoRunSummaryWithDiagnostics(ref.projectRoot, ref.canvasId);
+  const { state, controlOwner, diagnostics } = await getLatestAutoRunSummaryWithDiagnostics(
+    ref.projectRoot,
+    ref.canvasId
+  );
   return {
-    latestAutoRun: summary.state,
-    diagnostics: summary.diagnostics,
-    errors: summary.diagnostics.map(formatDesktopDiagnostic)
+    latestAutoRun: state,
+    ...(state && { controlOwner }),
+    diagnostics,
+    errors: diagnostics.map(formatDesktopDiagnostic)
   };
 }
 

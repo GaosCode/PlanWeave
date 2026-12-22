@@ -123,6 +123,7 @@ export {
 export type { DesktopUpdateReviewPipelineInputParsed } from "./types/desktopReviewPipelineInputSchemas.js";
 export {
   desktopAutoRunCancellationSchema,
+  desktopAutoRunCommandSchema,
   desktopAutoRunOptionsSchema,
   desktopAutoRunScopeSchema,
   desktopAutoRunStepLimitSchema,

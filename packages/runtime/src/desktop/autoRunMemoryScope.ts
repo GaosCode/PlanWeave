@@ -1,4 +1,9 @@
-import { resolve } from "node:path";
+import { assertAutoRunOwner } from "./autoRunIdentity.js";
+import type {
+  DesktopAutoRunCommand,
+  DesktopAutoRunCancellation
+} from "./types/desktopRunInputSchemas.js";
+import { dirname, resolve } from "node:path";
 import type { ProjectWorkspace } from "../types.js";
 import { isNonTerminalAutoRunPhase } from "./autoRunPhasePolicy.js";
 import type { DesktopAutoRunState } from "./types.js";
@@ -17,6 +22,9 @@ export function autoRunMemoryScope(
     const owner = memory.workspaces.get(runId);
     return (
       owner !== undefined &&
+      owner.projectCreatedAt === workspace.projectCreatedAt &&
+      owner.packageStorageIdentity === workspace.packageStorageIdentity &&
+      owner.resultsStorageIdentity === workspace.resultsStorageIdentity &&
       resolve(owner.planweaveHome) === resolve(workspace.planweaveHome) &&
       resolve(owner.projectFile) === resolve(workspace.projectFile) &&
       resolve(owner.stateFile) === resolve(workspace.stateFile) &&
@@ -54,4 +62,25 @@ export function autoRunMemoryScope(
       );
     }
   };
+}
+
+export function assertCommandOwner(
+  current: DesktopAutoRunState,
+  workspace: ProjectWorkspace | undefined,
+  path: string | undefined,
+  request: DesktopAutoRunCommand | DesktopAutoRunCancellation
+) {
+  const owner = "command" in request ? request.command : request.cancelledStart;
+  if (
+    !workspace ||
+    request.projectId !== workspace.id ||
+    request.createdAt !== workspace.projectCreatedAt ||
+    request.kind !== workspace.kind ||
+    request.workspaceRoot !== dirname(workspace.projectFile) ||
+    owner.statePath !== path
+  )
+    throw new Error("auto_run_scope_mismatch");
+  assertAutoRunOwner({ ...owner, runId: current.runId, projectRoot: request.rootPath }, current);
+  if ("command" in request && request.command.startedAt !== current.startedAt)
+    throw new Error("auto_run_scope_mismatch");
 }

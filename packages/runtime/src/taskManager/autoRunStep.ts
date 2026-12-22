@@ -562,6 +562,7 @@ async function releaseBatchRefIfInProgress(options: {
 }
 
 export async function runAutoRunStep(options: {
+  firstClaimGeneration?: string;
   projectRoot: PackageWorkspaceRef;
   executor?: ExecutorAdapter;
   executorName?: string;
@@ -587,6 +588,8 @@ export async function runAutoRunStep(options: {
       options.executionSnapshot?.workspace ?? (await resolvePackageWorkspace(options.projectRoot))
   };
   let claim = await claimNext({
+    firstClaimGeneration: options.firstClaimGeneration,
+    firstClaimSignal: options.signal,
     projectRoot: options.projectRoot,
     parallel: options.parallel,
     scope: options.scope,
@@ -595,6 +598,8 @@ export async function runAutoRunStep(options: {
   });
   if (claim.kind === "none" && claim.reason === "no_parallel_blocks") {
     claim = await claimNext({
+      firstClaimGeneration: options.firstClaimGeneration,
+      firstClaimSignal: options.signal,
       projectRoot: options.projectRoot,
       scope: options.scope,
       executionSnapshot: options.executionSnapshot,

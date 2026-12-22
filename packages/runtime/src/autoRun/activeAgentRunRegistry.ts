@@ -390,6 +390,12 @@ export class ActiveAgentRunRegistry {
     throwAgentRunCleanupFailures(failures, "Active ACP run shutdown did not complete cleanly.");
   }
 
+  desktopProcessIds(desktopRunId: string) {
+    return [...this.handles]
+      .filter((handle) => handle.identity.desktopRunId === desktopRunId)
+      .map((handle) => handle.control.process.pid);
+  }
+
   async shutdownDesktopRun(desktopRunId: string, reason: string): Promise<void> {
     const matches = [...this.handles].filter(
       (handle) => handle.identity.desktopRunId === desktopRunId

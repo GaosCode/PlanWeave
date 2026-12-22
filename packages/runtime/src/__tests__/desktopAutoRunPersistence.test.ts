@@ -471,11 +471,13 @@ describe("desktop auto run persistence", () => {
       phase: "running"
     });
     startedRunIds.add(paused.runId);
-    for (let attempt = 0; attempt < 500; attempt += 1) {
-      const log = await readFile(paused.eventLogPath, "utf8").catch(() => "");
-      if (log.includes('"type":"step_start"')) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await vi.waitFor(
+      async () => {
+        expect(await readFile(paused.eventLogPath, "utf8")).toContain('"type":"step_start"');
+        expect((await readState(init.workspace.stateFile)).currentRefs).toContain("T-001#B-001");
+      },
+      { timeout: 5000, interval: 10 }
+    );
     await expect(shutdownDesktopAutoRuns("rehydrated run teardown")).resolves.toBeUndefined();
     const state = await readState(init.workspace.stateFile);
     expect(state.blocks["T-001#B-001"]?.status).toBe("ready");
@@ -544,6 +546,44 @@ describe("desktop auto run persistence", () => {
       runId: "DESKTOP-RUN-9001",
       canvasId: null
     });
+  });
+
+  it("distinguishes an older paused owner from a newer terminal summary", async () => {
+    const { root, init } = await createTestWorkspace(manifestTestBuilder().build());
+    const owner = persistedAutoRunState(init.workspace, {
+      runId: "DESKTOP-RUN-9512",
+      phase: "paused",
+      updatedAt: "2026-05-23T00:00:02.000Z"
+    });
+    const latest = persistedAutoRunState(init.workspace, {
+      runId: "DESKTOP-RUN-9511",
+      phase: "completed",
+      updatedAt: "2026-05-23T00:00:03.000Z"
+    });
+    await writePersistedAutoRunState(latest);
+    await writePersistedAutoRunState(owner);
+    await expect(getLatestAutoRunSummaryWithDiagnostics(root, null)).resolves.toMatchObject({
+      state: { runId: latest.runId },
+      controlOwner: { runId: owner.runId },
+      diagnostics: []
+    });
+    await expect(getAutoRunState(owner.runId)).resolves.toMatchObject({ phase: "paused" });
+  });
+
+  it("reports conflicting owners without adopting either paused run", async () => {
+    const { root, init } = await createTestWorkspace(manifestTestBuilder().build());
+    for (const runId of ["DESKTOP-RUN-9513", "DESKTOP-RUN-9514"])
+      await writePersistedAutoRunState(
+        persistedAutoRunState(init.workspace, { runId, phase: "paused" })
+      );
+    await expect(
+      getDesktopRuntimeRefresh({ projectRoot: root, canvasId: null })
+    ).resolves.toMatchObject({
+      controlOwner: null,
+      diagnostics: [expect.objectContaining({ code: "auto_run_owner_conflict" })]
+    });
+    for (const runId of ["DESKTOP-RUN-9513", "DESKTOP-RUN-9514"])
+      await expect(getAutoRunState(runId)).rejects.toThrow("does not exist");
   });
 
   it("rehydrates persisted manual Auto Run summaries as continuable manual-result sessions", async () => {

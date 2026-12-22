@@ -1,3 +1,4 @@
+import { desktopAutoRunPhaseSchema } from "../autoRunEventSchema.js";
 import { z } from "zod";
 import { desktopProjectPromptIdentitySchema } from "./desktopProjectRenameInputSchema.js";
 import { acpRunRecoveryExecutionSchema } from "../../autoRun/acpRunRecovery.js";
@@ -29,6 +30,18 @@ export const desktopAutoRunCancellationSchema = desktopProjectPromptIdentitySche
     })
     .strict()
 });
+
+export const desktopAutoRunCommandSchema = desktopProjectPromptIdentitySchema.safeExtend({
+  command: desktopAutoRunCancellationSchema.shape.cancelledStart.extend({
+    source: z.enum(["control", "unit"]),
+    phase: desktopAutoRunPhaseSchema,
+    startedAt: z.string().min(1),
+    updatedAt: z.string().min(1),
+    stepCount: z.number().int().nonnegative()
+  })
+});
+
+export type DesktopAutoRunCommand = z.infer<typeof desktopAutoRunCommandSchema>;
 
 export type DesktopAutoRunCancellation = z.infer<typeof desktopAutoRunCancellationSchema>;
 

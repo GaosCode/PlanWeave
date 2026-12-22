@@ -180,3 +180,37 @@ export function claimScope(scope: DesktopAutoRunScope): ClaimScope {
   }
   return { kind: "project" };
 }
+
+export function stepTransition(
+  step: AutoRunStepResult,
+  record: Awaited<ReturnType<typeof latestStatus>>["record"],
+  warnings: ValidationIssue[]
+) {
+  const patch = terminalPatch(step, warnings);
+  const completedWithoutWork = step.kind === "idle";
+  return {
+    changes: (authority: DesktopAutoRunState) => ({
+      stepCount: authority.stepCount + (completedWithoutWork ? 0 : 1),
+      currentRef: completedWithoutWork ? authority.currentRef : claimRef(step),
+      currentExecutor: completedWithoutWork ? authority.currentExecutor : executorName(step),
+      latestOutputSummary:
+        completedWithoutWork && authority.stepCount > 0
+          ? authority.latestOutputSummary
+          : outputSummary(step),
+      latestRecordId: completedWithoutWork ? authority.latestRecordId : (record?.recordId ?? null),
+      latestRecordPath: completedWithoutWork ? authority.latestRecordPath : (record?.path ?? null),
+      ...(patch ?? {}),
+      phase: phaseAfterStep(authority, patch)
+    }),
+
+    data: {
+      stepKind: step.kind,
+      claimRefs: claimRefs(step),
+      completedRefs: completedRefs(step),
+      recordId: record?.recordId ?? null,
+      recordPath: record?.path ?? null,
+      reviewAttemptId: reviewAttemptId(step),
+      reviewVerdict: reviewVerdict(step)
+    }
+  };
+}

@@ -1,3 +1,4 @@
+import { stateGeneration } from "./retryGeneration.js";
 import { withExecutionStateLock } from "./executionStateBoundary.js";
 import { resolvePackageWorkspace } from "../package/loadPackage.js";
 import { writeState } from "../state.js";
@@ -46,6 +47,8 @@ function effectiveExecutorsForRefs(
 }
 
 export async function claimNext(options: {
+  firstClaimGeneration?: string;
+  firstClaimSignal?: AbortSignal;
   projectRoot: PackageWorkspaceRef;
   parallel?: boolean;
   blockType?: BlockType;
@@ -67,6 +70,8 @@ export async function claimNext(options: {
 }
 
 async function claimNextUnlocked(options: {
+  firstClaimGeneration?: string;
+  firstClaimSignal?: AbortSignal;
   projectRoot: PackageWorkspaceRef;
   parallel?: boolean;
   blockType?: BlockType;
@@ -79,6 +84,11 @@ async function claimNextUnlocked(options: {
   const context = await loadRuntimeReadonly(options);
   let { state } = context;
   const { graph, manifest, workspace } = context;
+  if (options.firstClaimGeneration !== undefined) {
+    if ((await stateGeneration(workspace.stateFile)) !== options.firstClaimGeneration)
+      throw new Error("auto_run_retry_stale");
+  }
+  options.firstClaimSignal?.throwIfAborted();
   const scope = normalizeClaimScope(options.scope);
   const blockType = options.blockType;
   const invalidScope = validateClaimScope(scope, graph);
@@ -111,9 +121,11 @@ async function claimNextUnlocked(options: {
   if (readiness.claimOrder.kind === "blocked") {
     return readiness.claimOrder.result;
   }
-  if (!dryRun) {
+  if (!dryRun && !(options.parallel && options.firstClaimGeneration)) {
+    options.firstClaimSignal?.throwIfAborted();
     await persistReconciledRuntimeState(context);
   }
+  options.firstClaimSignal?.throwIfAborted();
 
   if (readiness.claimOrder.kind === "feedback") {
     const { feedbackId, feedback, taskId } = readiness.claimOrder;
@@ -174,10 +186,7 @@ async function claimNextUnlocked(options: {
     };
   };
 
-  const claimSequentialReviewBlock = async (): Promise<ClaimResult | null> => {
-    const candidate = readiness.sequentialReviewCandidates[0];
-    return candidate ? claimCandidate(candidate) : null;
-  };
+  const reviewCandidate = readiness.sequentialReviewCandidates[0];
 
   if (options.parallel) {
     if (!manifest.execution.parallel.enabled) {
@@ -199,8 +208,8 @@ async function claimNextUnlocked(options: {
     }
     const selected = readiness.parallelBatchRefs;
     if (selected.length === 0) {
-      const reviewClaim = await claimSequentialReviewBlock();
-      if (reviewClaim) {
+      if (reviewCandidate) {
+        const reviewClaim = await claimCandidate(reviewCandidate);
         if (dryRun && reviewClaim.kind === "block" && reviewClaim.blockType === "review") {
           return {
             ...reviewClaim,
@@ -229,7 +238,7 @@ async function claimNextUnlocked(options: {
         return readiness.firstProjectBlockedResult;
       }
       state.currentRefs = [];
-      if (!dryRun) {
+      if (!dryRun && !options.firstClaimGeneration) {
         await writeState(workspace.stateFile, refreshDerivedState(manifest, state));
       }
       return {
@@ -274,15 +283,8 @@ async function claimNextUnlocked(options: {
   // Sequential claim is task-closed-loop: finish a ready review gate before
   // starting another task's implementation. Parallel keeps implementation priority,
   // then fills remaining capacity with at most one ready review.
-  const reviewClaim = await claimSequentialReviewBlock();
-  if (reviewClaim) {
-    return reviewClaim;
-  }
-
-  const implementationClaim = readiness.sequentialImplementationCandidates[0];
-  if (implementationClaim) {
-    return claimCandidate(implementationClaim);
-  }
+  const candidate = reviewCandidate ?? readiness.sequentialImplementationCandidates[0];
+  if (candidate) return claimCandidate(candidate);
 
   if (readiness.firstProjectBlockedResult) {
     return readiness.firstProjectBlockedResult;

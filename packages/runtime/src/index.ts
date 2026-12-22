@@ -923,6 +923,7 @@ export {
   desktopReviewPipelineStepInputSchema,
   desktopUpdateReviewPipelineInputSchema,
   desktopAutoRunCancellationSchema,
+  desktopAutoRunCommandSchema,
   desktopAutoRunOptionsSchema,
   desktopAutoRunScopeSchema,
   desktopAutoRunStepLimitSchema,

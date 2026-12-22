@@ -739,6 +739,8 @@
         "desktopAgentRunControlApi.test.ts",
         "desktopAgentSettings.test.ts",
         "desktopAutoRunApi.test.ts",
+        "desktopAutoRunCommand.test.ts",
+        "desktopAutoRunInterleaving.test.ts",
         "desktopAutoRunControlEvents.test.ts",
         "desktopAutoRunEventTail.test.ts",
         "desktopAutoRunEventsLog.test.ts",

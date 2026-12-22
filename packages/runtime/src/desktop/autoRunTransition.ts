@@ -119,7 +119,9 @@ export type MutateAutoRunTransitionInput = {
   eventType: string;
   data?: Record<string, unknown>;
   buildSessionSummary: SessionSummaryBuilder;
-  mutate: (authority: DesktopAutoRunState) => DesktopAutoRunState | null;
+  mutate: (
+    authority: DesktopAutoRunState
+  ) => DesktopAutoRunState | null | Promise<DesktopAutoRunState | null>;
   adapters?: TransitionPersistenceAdapters;
 };
 
@@ -345,7 +347,7 @@ async function hasSessionTransitionEvent(
   });
 }
 
-function runSessionPhaseForPhase(phase: DesktopAutoRunPhase): RunSessionPhase {
+export function runSessionPhaseForPhase(phase: DesktopAutoRunPhase): RunSessionPhase {
   if (
     phase === "completed" ||
     phase === "manual" ||
@@ -846,7 +848,7 @@ export async function mutateAutoRunTransition(
       ...input,
       memoryState: input.memoryState
     });
-    const next = input.mutate(authority);
+    const next = await input.mutate(authority);
     if (next === null) {
       return { state: authority, applied: false, transitionId: null, eventType: null };
     }

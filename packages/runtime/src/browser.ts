@@ -24,6 +24,7 @@ export {
   projectTaskWorkspaceLiveSnapshot
 } from "./desktop/taskWorkspaceLiveProjection.js";
 export {
+  autoRunCommand,
   assertAutoRunOwner,
   sameAutoRunOwner,
   sameAutoRunScope

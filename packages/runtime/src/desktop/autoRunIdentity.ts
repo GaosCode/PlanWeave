@@ -1,3 +1,4 @@
+import type { DesktopAutoRunCommand } from "./types/desktopRunInputSchemas.js";
 import type { DesktopAutoRunScope, DesktopAutoRunState } from "./types.js";
 
 type AutoRunOwner = Pick<
@@ -30,4 +31,33 @@ export function sameAutoRunOwner(owner: AutoRunOwner, observed: AutoRunOwner) {
 
 export function assertAutoRunOwner(owner: AutoRunOwner, observed: AutoRunOwner) {
   if (!sameAutoRunOwner(owner, observed)) throw new Error("auto_run_scope_mismatch");
+}
+
+export function autoRunCommand(
+  state: DesktopAutoRunState,
+  source: "control" | "unit" = "control"
+): DesktopAutoRunCommand["command"] {
+  const {
+    canvasId,
+    scope,
+    runSessionId,
+    statePath,
+    eventLogPath,
+    phase,
+    startedAt,
+    updatedAt,
+    stepCount
+  } = state;
+  return {
+    source,
+    canvasId,
+    scope,
+    runSessionId,
+    statePath,
+    eventLogPath,
+    phase,
+    startedAt,
+    updatedAt,
+    stepCount
+  };
 }
