@@ -673,6 +673,7 @@ describe("Task Workspace run projection", () => {
   it("rejects a retry capability identity that differs from the persisted run", () => {
     const retryIdentity = taskWorkspaceRetryIdentitySchema.parse({
       version: "planweave.task-workspace-retry/v1",
+      targetVersion: "test-generation",
       projectId: "project-1",
       projectRoot: "/project",
       canvasId: "default",

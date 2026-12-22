@@ -1,3 +1,4 @@
+import { retryGeneration } from "../taskManager/retryGeneration.js";
 import { artifactReferenceSchema } from "../autoRun/runnerContractSchemas.js";
 import type { ProjectWorkspace } from "../types.js";
 import {
@@ -397,6 +398,7 @@ async function projectSummaryRunItem(options: {
   workspace: ProjectWorkspace;
   canvasId: TaskWorkspaceInput["canvasId"];
   taskId: TaskWorkspaceInput["taskId"];
+  targetVersion: string | null;
   block: DesktopBlockDetail;
   entry: DesktopRunRecordIndexEntry;
   retryIndex: number;
@@ -440,6 +442,7 @@ async function projectSummaryRunItem(options: {
       canvasId: options.canvasId,
       taskId: options.taskId,
       block: options.block,
+      targetVersion: options.targetVersion,
       record: { ...record, kind: "block" },
       selectedRecordId: options.selected ? record.recordId : null,
       latestRecordId: options.latestRecordId,
@@ -451,6 +454,7 @@ async function projectSummaryRunItem(options: {
       canvasId: options.canvasId,
       taskId: options.taskId,
       block: options.block,
+      targetVersion: options.targetVersion,
       record: { ...record, kind: "block" },
       selectedRecordId: options.selected ? record.recordId : null,
       latestRecordId: options.latestRecordId,
@@ -780,6 +784,12 @@ export async function listTaskWorkspaceRuns(
         canvasId: input.canvasId,
         taskId: input.taskId,
         block: detail,
+        targetVersion: retryGeneration(
+          workspace,
+          readContext.runtime.state,
+          detail.ref,
+          readContext.stateStamp
+        ),
         entry,
         retryIndex: locator.retryIndex,
         active: activeSet.has(locator.recordId),
@@ -892,6 +902,12 @@ export async function getTaskWorkspaceRunDetail(
       ? activeRecordIds.includes(record.recordId)
       : record.finishedAt === null && hasActiveAutoRun;
 
+  const targetVersion = retryGeneration(
+    workspace,
+    readContext.runtime.state,
+    blockDetail.ref,
+    readContext.stateStamp
+  );
   const projected = projectTaskWorkspaceRun({
     record: { ...record, kind: parsed.kind },
     runIdentity: canonicalTaskWorkspaceRunIdentity({
@@ -907,6 +923,7 @@ export async function getTaskWorkspaceRunDetail(
             canvasId: input.canvasId,
             taskId: input.taskId,
             block: blockDetail,
+            targetVersion,
             record,
             selectedRecordId,
             latestRecordId,
@@ -922,6 +939,7 @@ export async function getTaskWorkspaceRunDetail(
             canvasId: input.canvasId,
             taskId: input.taskId,
             block: blockDetail,
+            targetVersion,
             record,
             selectedRecordId,
             latestRecordId,

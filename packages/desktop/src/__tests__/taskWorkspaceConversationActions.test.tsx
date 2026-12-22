@@ -554,6 +554,84 @@ describe("Task Workspace conversation actions", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  for (const label of ["Retry", "Recover ACP session"]) {
+    const blocked = () => selection({ active: false, model: null, retry: true, recovery: true });
+    const failure =
+      "Error invoking remote method: Starting failed. The Block remains ready: EEXIST: file already exists, mkdir '/isolated/desktop/auto-run-ids'";
+    function setup() {
+      const pending = deferred<void>();
+      const action = vi.fn(() => pending.promise);
+      const api = { retryTaskWorkspaceRun: action, recoverTaskWorkspaceAcpRun: action };
+      const refresh = vi.fn();
+      const composer = (selectedRun: ReturnType<typeof blocked>) => (
+        <TaskWorkspaceComposer
+          api={api}
+          liveStatus="unavailable"
+          refresh={refresh}
+          runnerModel={null}
+          selectedRun={selectedRun}
+          t={t}
+        />
+      );
+      const view = render(composer(blocked()));
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      return {
+        pending,
+        action,
+        refresh,
+        show: (run: ReturnType<typeof blocked>) => view.rerender(composer(run))
+      };
+    }
+    it.each([true, false])(
+      label + " keeps a readable failure on ready, refresh first=%s",
+      async (first) => {
+        const { pending, action, show } = setup();
+        const ready = selection({ active: false, model: null });
+        ready.block.status = "ready";
+        if (first) show(ready);
+        await act(async () => pending.reject(new Error(failure)));
+        show(ready);
+        expect(screen.getByRole("alert")).toHaveTextContent(failure);
+        expect(screen.getByRole("alert")).not.toHaveClass("truncate");
+        expect(screen.queryByRole("button", { name: label })).toBeNull();
+        expect(action).toHaveBeenCalledOnce();
+        show(blocked());
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+    );
+    it.each(["project", "record", "version"])(
+      label + " drops stale results across a %s switch and return",
+      async (change) => {
+        const { pending, show } = setup();
+        const next = blocked();
+        if (change === "project") next.item.run.metadata.projectRoot = "/other";
+        if (change === "record") next.item.run.record.recordId = "T-001#B-001::RUN-002";
+        if (change === "version")
+          for (const cap of [
+            next.item.run.capabilities.retry,
+            next.item.run.capabilities.recoverAcpSession
+          ])
+            if (cap.identity) cap.identity.targetVersion = "other";
+        show(next);
+        show(blocked());
+        await act(async () => pending.reject(new Error(failure)));
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("button", { name: label })).toBeEnabled();
+      }
+    );
+    it(label + " clears a failed attempt on success", async () => {
+      const { pending, action, refresh } = setup();
+      await act(async () => pending.reject(new Error(failure)));
+      expect(screen.getByRole("alert")).toHaveTextContent(failure);
+      action.mockResolvedValueOnce(undefined);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: label }));
+      });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  }
+
   it("does not keep a newly selected retry disabled while an older identity is pending", async () => {
     const first = retrySelection("RUN-001");
     const second = retrySelection("RUN-002");

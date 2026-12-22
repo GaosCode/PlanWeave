@@ -202,6 +202,7 @@ export function selection(
             reason: null,
             identity: {
               version: "planweave.task-workspace-retry/v1",
+              targetVersion: "test-generation",
               projectId: "project-1",
               projectRoot: "/projects/demo",
               canvasId: "canvas-main",
@@ -220,6 +221,7 @@ export function selection(
             reason: null,
             identity: {
               version: "planweave.task-workspace-acp-recovery/v1",
+              targetVersion: "test-generation",
               projectId: "project-1",
               projectRoot: "/projects/demo",
               canvasId: "canvas-main",

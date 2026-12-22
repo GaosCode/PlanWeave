@@ -81,6 +81,7 @@ export const taskWorkspaceCancelCapabilitySchema = availabilityBaseSchema
 export const taskWorkspaceRetryIdentitySchema = z
   .object({
     version: z.literal("planweave.task-workspace-retry/v1"),
+    targetVersion: z.string().min(1),
     projectId: nonEmptyStringSchema.max(256),
     projectRoot: nonEmptyStringSchema,
     canvasId: canvasIdSchema,
@@ -124,6 +125,7 @@ export const taskWorkspaceRetryCapabilitySchema = availabilityBaseSchema
 export const taskWorkspaceAcpRecoveryIdentitySchema = z
   .object({
     version: z.literal("planweave.task-workspace-acp-recovery/v1"),
+    targetVersion: z.string().min(1),
     projectId: nonEmptyStringSchema.max(256),
     projectRoot: nonEmptyStringSchema,
     canvasId: canvasIdSchema,

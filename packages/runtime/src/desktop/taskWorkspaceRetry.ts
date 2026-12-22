@@ -1,3 +1,4 @@
+import { retryGeneration, stateGeneration } from "../taskManager/retryGeneration.js";
 import { runnerRunIdentitySchema } from "../autoRun/runnerContractSchemas.js";
 import { withCurrentRunSessionStorage } from "../runSessions/storageMutation.js";
 import { unblockBlock } from "../taskManager/blockStatusMutations.js";
@@ -32,6 +33,7 @@ export type TaskWorkspaceRetryEligibilityInput = {
     status: BlockStatus;
   };
   record: DesktopRunRecord;
+  targetVersion: string | null;
   selectedRecordId: string | null;
   latestRecordId: string | null;
   hasActiveRun: boolean;
@@ -111,11 +113,13 @@ export function evaluateTaskWorkspaceRetry(
     canvasId: input.canvasId,
     record: input.record
   });
+  if (!input.targetVersion) throw new Error("auto_run_retry_stale");
   return {
     available: true,
     reason: null,
     identity: {
       version: "planweave.task-workspace-retry/v1",
+      targetVersion: input.targetVersion,
       projectId: input.workspace.id,
       projectRoot: input.workspace.rootPath,
       canvasId: input.canvasId,
@@ -135,6 +139,7 @@ export function sameTaskWorkspaceRetryIdentity(
 ): boolean {
   return (
     left.version === right.version &&
+    left.targetVersion === right.targetVersion &&
     left.projectId === right.projectId &&
     left.projectRoot === right.projectRoot &&
     left.canvasId === right.canvasId &&
@@ -178,6 +183,12 @@ export async function executeTaskWorkspaceRetry(identity: TaskWorkspaceRetryIden
         status: requireBlockState(context.state, identity.claimRef).status
       },
       record,
+      targetVersion: retryGeneration(
+        workspace,
+        context.state,
+        identity.claimRef,
+        await stateGeneration(workspace.stateFile)
+      ),
       selectedRecordId: identity.recordId,
       latestRecordId: summaries[0]?.recordId ?? null,
       hasActiveRun: await hasNonTerminalAutoRunForTarget(identity.projectRoot, identity.canvasId),
@@ -204,7 +215,10 @@ export async function executeTaskWorkspaceRetry(identity: TaskWorkspaceRetryIden
         workspace,
         identity.projectRoot,
         identity.canvasId,
-        { kind: "block", blockRef: identity.claimRef }
+        { kind: "block", blockRef: identity.claimRef },
+        20,
+        undefined,
+        { workspaceRetryRef: identity.claimRef }
       );
     } catch (error) {
       const message =

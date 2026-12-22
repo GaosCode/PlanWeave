@@ -1,3 +1,4 @@
+import { stateGeneration } from "../taskManager/retryGeneration.js";
 import { resolve } from "node:path";
 import { createExecutionGraphSession } from "../graph/session.js";
 import {
@@ -27,6 +28,7 @@ import type { ExecutionGraphSession, PackageWorkspaceRef } from "../types.js";
 import { resolveTaskCanvasWorkspace } from "./canvasApi.js";
 
 interface TaskWorkspaceReadContext {
+  stateStamp: string | null;
   runtime: RuntimeContext;
   status: ExecutionStatus;
   planGraphPackage: LoadedPlanGraphPackage;
@@ -47,7 +49,9 @@ async function createTaskWorkspaceReadContext(options: {
     workspace = await resolveTaskCanvasWorkspace(workspace, options.canvasId);
   }
   const session = options.session ?? (await createExecutionGraphSession(workspace));
+  const before = await stateGeneration(workspace.stateFile);
   const runtime = await loadRuntimeReadonly({ projectRoot: workspace, session });
+  const stateStamp = before === (await stateGeneration(workspace.stateFile)) ? before : null;
   const projectAggregation = await loadProjectCanvasRuntimeAggregation(workspace, {
     runtimeSnapshotsByPackageDir: new Map([
       [resolve(workspace.packageDir), runtimeSnapshotFromGraphState(runtime.graph, runtime.state)]
@@ -79,6 +83,7 @@ async function createTaskWorkspaceReadContext(options: {
 
   return {
     runtime,
+    stateStamp,
     status,
     planGraphPackage,
     claimGuard,

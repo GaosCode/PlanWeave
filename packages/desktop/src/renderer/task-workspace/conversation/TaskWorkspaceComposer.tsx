@@ -18,6 +18,10 @@ import {
 import { TaskWorkspaceRetryRunAction } from "./TaskWorkspaceRetryRunAction";
 import { TaskWorkspaceRecoverAcpRunAction } from "./TaskWorkspaceRecoverAcpRunAction";
 import { TaskWorkspaceActivity } from "./TaskWorkspaceActivity";
+import {
+  useTaskWorkspaceRunAction,
+  type TaskWorkspaceRunAction
+} from "./useTaskWorkspaceRunAction";
 
 type ComposerApi = Partial<
   Pick<
@@ -32,26 +36,51 @@ type ComposerApi = Partial<
   >
 >;
 
-export function TaskWorkspaceComposer({
-  accessory,
-  api = null,
-  canvasRef = null,
-  cancelController,
-  composerController,
-  liveStatus,
-  refresh,
-  remoteConversation = null,
-  runnerModel,
-  selectedRun,
-  t
-}: Omit<TaskWorkspaceComposerSlotProps, "workspace"> & {
+type ComposerProps = Omit<TaskWorkspaceComposerSlotProps, "workspace"> & {
   accessory?: ReactNode;
   api?: ComposerApi | null;
   canvasRef?: import("@planweave-ai/runtime").DesktopCanvasWriteReference | null;
   cancelController?: TaskWorkspaceCancelRunController;
   composerController?: TaskWorkspaceComposerController;
   t: ReturnType<typeof createTranslator>;
-}) {
+};
+
+export function TaskWorkspaceComposer(props: ComposerProps) {
+  const request = useTaskWorkspaceRunAction(
+    props.remoteConversation ? null : props.selectedRun,
+    props.canvasRef ?? null,
+    props.refresh
+  );
+  return (
+    <>
+      {request.error ? (
+        <div className="pointer-events-auto px-5">
+          <p
+            className="mx-auto max-h-36 max-w-3xl overflow-y-auto whitespace-pre-wrap rounded-lg border border-destructive/40 bg-background p-3 text-xs text-destructive [overflow-wrap:anywhere]"
+            role="alert"
+          >
+            {props.t("acpActionError")}: {request.error}
+          </p>
+        </div>
+      ) : null}
+      <ComposerContent {...props} request={request} />
+    </>
+  );
+}
+
+function ComposerContent({
+  request,
+  accessory,
+  api = null,
+  canvasRef = null,
+  cancelController,
+  composerController,
+  liveStatus,
+  remoteConversation = null,
+  runnerModel,
+  selectedRun,
+  t
+}: ComposerProps & { request: TaskWorkspaceRunAction }) {
   const localController = useTaskWorkspaceComposerController({
     api: composerController || remoteConversation ? null : api,
     runnerModel: composerController || remoteConversation ? null : runnerModel,
@@ -91,15 +120,13 @@ export function TaskWorkspaceComposer({
       <TaskWorkspaceRecoverAcpRunAction
         api={api}
         buttonLabel={t("taskWorkspaceRecoverAcpAction")}
-        errorLabel={t("acpActionError")}
-        onRecovered={refresh}
+        request={request}
         selectedRun={selectedRun}
       />
       <TaskWorkspaceRetryRunAction
         api={api}
         buttonLabel={t("taskWorkspaceRetryAction")}
-        errorLabel={t("acpActionError")}
-        onRetried={refresh}
+        request={request}
         selectedRun={selectedRun}
       />
     </>

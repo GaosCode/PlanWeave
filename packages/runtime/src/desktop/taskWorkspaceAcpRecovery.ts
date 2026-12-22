@@ -10,6 +10,7 @@ import {
 import { projectAcpRecoveryToolSummary } from "../autoRun/acpRecoveryToolSummary.js";
 import { listExecutorProfiles, resolveExecutorAcpExecutionProfile } from "../autoRun/executors.js";
 import { withCurrentRunSessionStorage } from "../runSessions/storageMutation.js";
+import { retryGeneration, stateGeneration } from "../taskManager/retryGeneration.js";
 import { unblockBlock } from "../taskManager/blockStatusMutations.js";
 import { loadRuntimeReadonly } from "../taskManager/runtimeContext.js";
 import {
@@ -142,6 +143,7 @@ export async function evaluateTaskWorkspaceAcpRecovery(options: {
   taskId: string;
   block: { ref: string; blockId: string; status: string; effectiveExecutor: string | null };
   record: DesktopRunRecord;
+  targetVersion: string | null;
   selectedRecordId: string | null;
   latestRecordId: string | null;
   hasActiveRun: boolean;
@@ -227,11 +229,13 @@ export async function evaluateTaskWorkspaceAcpRecovery(options: {
   if (!(eligibility.available && source && terminal) || terminal.body.kind !== "terminal") {
     return unavailable(eligibility.available ? "source_identity_invalid" : eligibility.reason);
   }
+  if (!options.targetVersion) throw new Error("auto_run_retry_stale");
   return {
     available: true,
     reason: null,
     identity: taskWorkspaceAcpRecoveryIdentitySchema.parse({
       version: "planweave.task-workspace-acp-recovery/v1",
+      targetVersion: options.targetVersion,
       projectId: options.workspace.id,
       projectRoot: options.workspace.rootPath,
       canvasId: options.canvasId,
@@ -302,6 +306,12 @@ export async function recoverTaskWorkspaceAcpRun(
           "default"
       },
       record,
+      targetVersion: retryGeneration(
+        workspace,
+        context.state,
+        identity.claimRef,
+        await stateGeneration(workspace.stateFile)
+      ),
       selectedRecordId: identity.recordId,
       latestRecordId: summaries[0]?.recordId ?? null,
       hasActiveRun: await hasNonTerminalAutoRunForTarget(identity.projectRoot, identity.canvasId),
@@ -357,7 +367,8 @@ export async function recoverTaskWorkspaceAcpRun(
         {
           acpRecovery: recoveryExecution,
           executorOverride: identity.executorProfile
-        }
+        },
+        { workspaceRetryRef: identity.claimRef }
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

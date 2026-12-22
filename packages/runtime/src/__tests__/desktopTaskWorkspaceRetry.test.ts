@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { installFakeAcpCommands } from "./support/fakeAcpCommands.js";
+import { manifestTestBuilder } from "./manifestTestBuilder.js";
+import { taskWorkspaceRetryIdentitySchema } from "../desktop/types/taskWorkspaceTypes.js";
+import { listRunSessions } from "../runSessions/index.js";
+import { verifyClaimBarrier, races } from "./support/retryClaimBarrier.js";
+import { markBlockBlocked, unblockBlock } from "../taskManager/blockStatusMutations.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeJsonFile } from "../json.js";
 import { normalizedRunnerEventSchema } from "../autoRun/normalizedEventContract.js";
@@ -191,6 +197,7 @@ describe("desktop Task Workspace retry", () => {
       reason: null,
       identity: {
         version: "planweave.task-workspace-retry/v1",
+        targetVersion: expect.any(String),
         projectId: init.workspace.id,
         projectRoot: init.workspace.rootPath,
         canvasId: "default",
@@ -264,8 +271,8 @@ describe("desktop Task Workspace retry", () => {
     expect(cancelled.blocks[0]?.runs[1]?.run.capabilities.retry.available).toBe(false);
   });
 
-  it("revalidates retry identity, unblocks the Block, and starts a new block-scoped Auto Run", async () => {
-    const { root, init } = await createTestWorkspace();
+  async function failedRun(versioned = false, manifest = basicManifest()) {
+    const { root, init } = await createTestWorkspace(manifest);
     await writeBlockRun({
       resultsDir: init.workspace.resultsDir,
       blockId: "B-001",
@@ -282,6 +289,12 @@ describe("desktop Task Workspace retry", () => {
     state.blocks["T-001#B-001"] = { status: "blocked", blockedReason: "executor failed" };
     state.currentRefs = [];
     await writeState(init.workspace.stateFile, state);
+    if (versioned)
+      await markBlockBlocked({
+        projectRoot: init.workspace,
+        ref: "T-001#B-001",
+        reason: "executor failed"
+      });
     const before = await loadComposedTaskWorkspace({
       projectRoot: root,
       canvasId: "default",
@@ -291,6 +304,98 @@ describe("desktop Task Workspace retry", () => {
     const identity = before.blocks[0]?.runs[0]?.run.capabilities.retry.identity;
     if (!identity) throw new Error("Expected an available retry identity.");
 
+    return { init, identity };
+  }
+  it.each(races)("rejects %s after initialization", async (mode) => {
+    const { init, identity } = await failedRun();
+    await verifyClaimBarrier(init.workspace, mode, () => retryTaskWorkspaceRun(identity));
+  });
+  it("rejects missing evidence and a blocked capability after a separate release", async () => {
+    const { init, identity } = await failedRun(true);
+    const projectRoot = init.workspace;
+    expect(
+      taskWorkspaceRetryIdentitySchema.safeParse({ ...identity, targetVersion: undefined }).success
+    ).toBe(false);
+    const before = await listRunSessions(projectRoot);
+    await unblockBlock({ projectRoot, ref: identity.claimRef, reason: "external release" });
+    const ready = await readState(projectRoot.stateFile);
+    expect(ready.blocks[identity.claimRef].status).toBe("ready");
+    await expect(retryTaskWorkspaceRun(identity)).rejects.toThrow();
+    expect(await readState(projectRoot.stateFile)).toEqual(ready);
+    expect(await listRunSessions(projectRoot)).toEqual(before);
+  });
+  it.each([
+    true,
+    false
+  ])("rejects a new blocked generation for the same record, versioned=%s", async (versioned) => {
+    const fake = await installFakeAcpCommands("artifact-implementation", ["codex-acp"], true);
+    try {
+      const { init, identity } = await failedRun(
+        versioned,
+        manifestTestBuilder().withDefaultExecutor("codex-acp").build()
+      );
+      const ref = identity.claimRef;
+      const projectRoot = init.workspace;
+      const prior = (await readState(projectRoot.stateFile)).blocks[ref];
+      const reason = prior.blockedReason!;
+      expect(Boolean(prior.blockedRecordId)).toBe(versioned);
+      await unblockBlock({ projectRoot, ref, reason });
+      await markBlockBlocked({ projectRoot, ref, reason });
+      const sessions = await listRunSessions(projectRoot);
+      const beforeRetry = (await readState(projectRoot.stateFile)).blocks[ref];
+      expect(beforeRetry.blockedRecordId).toBeTruthy();
+      expect(beforeRetry.blockedRecordId).not.toBe(prior.blockedRecordId);
+      await expect(retryTaskWorkspaceRun(identity)).rejects.toThrow(/identity|stale/);
+      expect((await readState(projectRoot.stateFile)).blocks[ref]).toEqual(beforeRetry);
+      expect(await listRunSessions(projectRoot)).toEqual(sessions);
+      const detail = await getTaskWorkspaceRunDetail(
+        {
+          projectRoot: identity.projectRoot,
+          canvasId: identity.canvasId,
+          taskId: identity.taskId,
+          recordId: identity.recordId
+        },
+        { selectedRecordId: identity.recordId }
+      );
+      const current = detail.item.run.capabilities.retry.identity;
+      if (!current) throw Error("refreshed capability missing");
+      expect(current.recordId).toBe(identity.recordId);
+      expect(current.targetVersion).not.toBe(identity.targetVersion);
+      const log = join(fake.bin, "lifecycle.log");
+      const start = () => retryTaskWorkspaceRun(current);
+      const attempts = await Promise.allSettled([start(), start()]);
+      expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+
+      await vi.waitFor(
+        async () =>
+          expect((await readState(projectRoot.stateFile)).blocks[ref].status).toBe("completed"),
+        { timeout: 8000 }
+      );
+      const events = (await readFile(log, "utf8")).trim().split("\n");
+      expect(events.filter((e) => e.endsWith(" spawn"))).toHaveLength(1);
+      expect(events.filter((e) => e.endsWith(" session/prompt"))).toHaveLength(1);
+      expect(events.filter((e) => e.endsWith(" session/new"))).toHaveLength(1);
+    } finally {
+      await shutdownDesktopAutoRuns();
+      fake.restore();
+    }
+  });
+
+  it("keeps the selected blocked identity after an unrelated update and admits one retry", async () => {
+    const { init, identity } = await failedRun(true);
+    await markBlockBlocked({
+      projectRoot: init.workspace,
+      ref: "T-001#R-001",
+      reason: "unrelated"
+    });
+    const attempts = await Promise.allSettled([
+      retryTaskWorkspaceRun(identity),
+      retryTaskWorkspaceRun(identity)
+    ]);
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+  });
+  it("revalidates retry identity, unblocks the Block, and starts a new block-scoped Auto Run", async () => {
+    const { identity } = await failedRun();
     const autoRun = await retryTaskWorkspaceRun(identity);
 
     expect(autoRun.scope).toEqual({ kind: "block", blockRef: "T-001#B-001" });

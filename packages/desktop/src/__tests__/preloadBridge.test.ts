@@ -159,6 +159,7 @@ describe("preload bridge invocation", () => {
     expect(invoke).toHaveBeenCalledWith(desktopBridgeInvokeChannels.getTaskWorkspace, input);
     const retryIdentity = {
       version: "planweave.task-workspace-retry/v1" as const,
+      targetVersion: "test-generation",
       projectId: "project-1",
       projectRoot: "/tmp/project",
       canvasId: "canvas-a" as const,
@@ -176,6 +177,7 @@ describe("preload bridge invocation", () => {
     );
     const recoveryIdentity = {
       version: "planweave.task-workspace-acp-recovery/v1" as const,
+      targetVersion: "test-generation",
       projectId: "project-1",
       projectRoot: "/tmp/project",
       canvasId: "canvas-a" as const,

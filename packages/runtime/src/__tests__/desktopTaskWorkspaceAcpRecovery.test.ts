@@ -1,3 +1,9 @@
+import { taskWorkspaceAcpRecoveryIdentitySchema } from "../desktop/types/taskWorkspaceTypes.js";
+import { listRunSessions } from "../runSessions/index.js";
+import * as workspaceProjection from "../desktop/taskWorkspaceApi.js";
+import { resetRuntimeState } from "../runSessions/reset.js";
+import { verifyClaimBarrier, races } from "./support/retryClaimBarrier.js";
+import { markBlockBlocked, unblockBlock } from "../taskManager/blockStatusMutations.js";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -63,6 +69,7 @@ afterEach(async () => {
   await shutdownDesktopAutoRuns();
   fakeAcp?.restore();
   fakeAcp = undefined;
+
   delete process.env.PLANWEAVE_HOME;
   delete process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE;
 });
@@ -366,7 +373,10 @@ async function driveAutoRunWithPermissions(
 }
 
 describe("desktop Task Workspace ACP recovery", () => {
-  it("stops a live run without failure and recovers its session from the released ready Block", async () => {
+  it.each([
+    false,
+    true
+  ])("recovers the stopped session from ready with intervening reset=%s", async (reset) => {
     const fixture = await createTestWorkspace(
       manifestTestBuilder().withDefaultExecutor("codex-acp").build()
     );
@@ -431,7 +441,22 @@ describe("desktop Task Workspace ACP recovery", () => {
       );
       const sourceMetadata = await readFile(sourcePath, "utf8");
       await unlink(join(controlDir, "pause"));
-      const recovered = await recoverTaskWorkspaceAcpRun(recovery.identity, {
+      let identity = recovery.identity;
+      if (reset) {
+        await resetRuntimeState({ projectRoot: fixture.init.workspace });
+        expect(
+          (await readState(fixture.init.workspace.stateFile)).blocks[identity.claimRef].status
+        ).toBe("ready");
+        await expect(
+          recoverTaskWorkspaceAcpRun(identity, { source: "test", reason: "resume" })
+        ).rejects.toThrow(/identity|stale/);
+        const fresh = (await getTaskWorkspaceRunDetail(input)).item.run.capabilities
+          .recoverAcpSession.identity;
+        if (!fresh) throw new Error("Expected a refreshed recovery capability");
+        expect(fresh.targetVersion).not.toBe(identity.targetVersion);
+        identity = fresh;
+      }
+      const recovered = await recoverTaskWorkspaceAcpRun(identity, {
         source: "cancellation-regression",
         reason: "Continue the stopped session."
       });
@@ -730,9 +755,14 @@ describe("desktop Task Workspace ACP recovery", () => {
     }
   }, 20_000);
 
-  it("projects recovery separately from retry and creates only one lineage-linked attempt", async () => {
+  async function failedRun(versioned = false) {
     const fixture = await createRecoveryFixture();
-    const sourceMetadata = await readFile(fixture.metadataPath, "utf8");
+    if (versioned)
+      await markBlockBlocked({
+        projectRoot: fixture.init.workspace,
+        ref: "T-001#B-001",
+        reason: "ACP owner lost"
+      });
     const detail = await getTaskWorkspaceRunDetail(
       {
         projectRoot: fixture.root,
@@ -755,12 +785,132 @@ describe("desktop Task Workspace ACP recovery", () => {
     expect(detail.item.run.capabilities.retry.available).toBe(true);
     if (!recovery.identity) throw new Error("Expected an ACP recovery identity.");
 
+    const { init } = fixture;
+    const identity = recovery.identity;
+    return { init, identity, fixture };
+  }
+  it.each(races)("rejects %s after initialization", async (mode) => {
+    const { init, identity } = await failedRun();
+    await verifyClaimBarrier(
+      init.workspace,
+      mode,
+      async () =>
+        (await recoverTaskWorkspaceAcpRun(identity, { source: "test", reason: "recover" })).state
+    );
+  });
+  it("binds CLI recovery to the post-reconciliation capability", async () => {
+    const { init, identity } = await failedRun();
+    const projectRoot = init.workspace;
+    const original = workspaceProjection.getTaskWorkspaceRunDetail;
+    const projection = vi
+      .spyOn(workspaceProjection, "getTaskWorkspaceRunDetail")
+      .mockImplementationOnce(async (...args) => {
+        const detail = await original(...args);
+        expect(detail.item.run.capabilities.recoverAcpSession.identity).toEqual(identity);
+        await unblockBlock({ projectRoot, ref: identity.claimRef, reason: "released" });
+        await markBlockBlocked({ projectRoot, ref: identity.claimRef, reason: "ACP owner lost" });
+        return detail;
+      });
+    try {
+      await expect(
+        recoverAcpRunByRecord(
+          { projectRoot: projectRoot.rootPath, canvasId: "default", recordId: identity.recordId },
+          { source: "cli", reason: "resume" }
+        )
+      ).rejects.toThrow(/identity|stale/);
+      expect(projection).toHaveBeenCalledOnce();
+      expect((await readState(projectRoot.stateFile)).blocks[identity.claimRef].status).toBe(
+        "blocked"
+      );
+    } finally {
+      projection.mockRestore();
+    }
+  });
+  it("rejects missing evidence and a blocked capability after a separate release", async () => {
+    const { init, identity } = await failedRun(true);
+    const projectRoot = init.workspace;
+    expect(
+      taskWorkspaceAcpRecoveryIdentitySchema.safeParse({ ...identity, targetVersion: undefined })
+        .success
+    ).toBe(false);
+    const before = await listRunSessions(projectRoot);
+    await unblockBlock({ projectRoot, ref: identity.claimRef, reason: "external release" });
+    const ready = await readState(projectRoot.stateFile);
+    expect(ready.blocks[identity.claimRef].status).toBe("ready");
+    await expect(
+      recoverTaskWorkspaceAcpRun(identity, { source: "test", reason: "resume" })
+    ).rejects.toThrow();
+    expect(await readState(projectRoot.stateFile)).toEqual(ready);
+    expect(await listRunSessions(projectRoot)).toEqual(before);
+  });
+  it.each([
+    true,
+    false
+  ])("rejects a new blocked generation for the same record, versioned=%s", async (versioned) => {
+    fakeAcp?.restore();
+    fakeAcp = await installFakeAcpCommands("load-recovered-implementation", ["codex-acp"], true);
+    const { init, identity } = await failedRun(versioned);
+    const ref = identity.claimRef;
+    const projectRoot = init.workspace;
+    const prior = (await readState(projectRoot.stateFile)).blocks[ref];
+    const reason = prior.blockedReason!;
+    expect(Boolean(prior.blockedRecordId)).toBe(versioned);
+    await unblockBlock({ projectRoot, ref, reason });
+    await markBlockBlocked({ projectRoot, ref, reason });
+    const sessions = await listRunSessions(projectRoot);
+    const beforeRetry = (await readState(projectRoot.stateFile)).blocks[ref];
+    expect(beforeRetry.blockedRecordId).toBeTruthy();
+    expect(beforeRetry.blockedRecordId).not.toBe(prior.blockedRecordId);
+    await expect(recoverTaskWorkspaceAcpRun(identity, { source: "test", reason })).rejects.toThrow(
+      /identity|stale/
+    );
+    expect((await readState(projectRoot.stateFile)).blocks[ref]).toEqual(beforeRetry);
+    expect(await listRunSessions(projectRoot)).toEqual(sessions);
+    const detail = await getTaskWorkspaceRunDetail(
+      {
+        projectRoot: identity.projectRoot,
+        canvasId: identity.canvasId,
+        taskId: identity.taskId,
+        recordId: identity.recordId
+      },
+      { selectedRecordId: identity.recordId }
+    );
+    const current = detail.item.run.capabilities.recoverAcpSession.identity;
+    if (!current) throw Error("refreshed capability missing");
+    expect(current.recordId).toBe(identity.recordId);
+    expect(current.targetVersion).not.toBe(identity.targetVersion);
+    const log = join(fakeAcp.bin, "lifecycle.log");
+    const start = () => recoverTaskWorkspaceAcpRun(current, { source: "test", reason });
+    const attempts = await Promise.allSettled([start(), start()]);
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    expect(
+      attempts.find((a) => a.status === "fulfilled")?.value.state.options.acpRecovery?.lineage
+    ).toMatchObject({
+      sourceRecordId: identity.recordId,
+      sourceRunId: identity.runId,
+      sourceSessionId: identity.sessionId,
+      sourceTerminalEventSequence: 1
+    });
+    await vi.waitFor(
+      async () =>
+        expect((await readState(projectRoot.stateFile)).blocks[ref].status).toBe("completed"),
+      { timeout: 8000 }
+    );
+    const events = (await readFile(log, "utf8")).trim().split("\n");
+    expect(events.filter((e) => e.endsWith(" spawn"))).toHaveLength(1);
+    expect(events.filter((e) => e.endsWith(" session/prompt"))).toHaveLength(1);
+    expect(events.filter((e) => e.endsWith(" session/load"))).toHaveLength(1);
+  });
+
+  it("projects recovery separately from retry and creates only one lineage-linked attempt", async () => {
+    const { identity, fixture } = await failedRun();
+    const sourceMetadata = await readFile(fixture.metadataPath, "utf8");
     const attempts = await Promise.allSettled([
-      recoverTaskWorkspaceAcpRun(recovery.identity, {
+      recoverTaskWorkspaceAcpRun(identity, {
         source: "coordinator-a",
         reason: "recover interrupted session"
       }),
-      recoverTaskWorkspaceAcpRun(recovery.identity, {
+      recoverTaskWorkspaceAcpRun(identity, {
         source: "coordinator-b",
         reason: "recover interrupted session"
       })

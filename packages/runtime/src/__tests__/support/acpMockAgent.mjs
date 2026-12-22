@@ -231,6 +231,7 @@ const app = agent({ name: "planweave-acp-mock" })
           scenario === "load-capable" ||
           scenario === "load-capable-error" ||
           scenario === "load-capable-delayed" ||
+          scenario === "load-recovered-implementation" ||
           scenario === "load-capable-artifact" ||
           scenario === "load-auth-capable" ||
           scenario === "load-capable-permission" ||
@@ -474,6 +475,7 @@ const app = agent({ name: "planweave-acp-mock" })
       scenario !== "load-capable" &&
       scenario !== "load-capable-error" &&
       scenario !== "load-capable-delayed" &&
+      scenario !== "load-recovered-implementation" &&
       scenario !== "load-capable-artifact" &&
       scenario !== "load-auth-capable" &&
       scenario !== "load-capable-permission" &&
@@ -620,6 +622,7 @@ const app = agent({ name: "planweave-acp-mock" })
       scenario === "multi-interaction" ||
       scenario === "artifact-session-config" ||
       scenario === "artifact-session-config-live" ||
+      (scenario === "load-recovered-implementation" && session.recovered === true) ||
       (scenario === "load-capable-artifact" && session.recovered !== true) ||
       scenario === "recovery-permission-artifact";
     if (
@@ -643,6 +646,7 @@ const app = agent({ name: "planweave-acp-mock" })
               scenario === "env-auth" ||
               scenario === "artifact-session-config" ||
               scenario === "artifact-session-config-live" ||
+              (scenario === "load-recovered-implementation" && session.recovered === true) ||
               (scenario === "load-capable-artifact" && session.recovered !== true) ||
               scenario === "delayed-artifact-implementation" ||
               scenario === "terminal-output" ||

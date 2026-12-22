@@ -95,6 +95,7 @@ describe("Task Workspace runtime bridge", () => {
     const { runtimeMock } = getRuntimeBridgeMocks();
     const identity = {
       version: "planweave.task-workspace-retry/v1",
+      targetVersion: "test-generation",
       projectId: "project-1",
       projectRoot: "/tmp/project",
       canvasId: "canvas-a",
@@ -117,6 +118,7 @@ describe("Task Workspace runtime bridge", () => {
     await expect(
       registeredHandler(desktopBridgeInvokeChannels.retryTaskWorkspaceRun)(null, {
         version: "planweave.task-workspace-retry/v1",
+        targetVersion: "test-generation",
         projectId: "project-1",
         projectRoot: "/tmp/project",
         canvasId: "canvas-a",
