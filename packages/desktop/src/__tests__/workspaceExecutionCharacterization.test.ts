@@ -1,10 +1,13 @@
+import { verifyOwnerRetryStart } from "./helpers/ownerRetryStart.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  remoteInteractionResponseSchema,
   remoteInteractionViewSchema,
   remoteOperationObservationSchema
 } from "@planweave-ai/collaboration-protocol/remote-run";
+import { contentVersionIdSchema } from "@planweave-ai/collaboration-protocol/core/primitives";
 import { exampleHumanIdentityToken } from "@planweave-ai/collaboration-protocol/fixtures/collaboration";
 import {
   capturePackageSnapshot,
@@ -90,6 +93,7 @@ function fixture() {
     throw new Error("unused_remote_operation_port_method");
   };
   const client: CollaborationRemoteOperationsPort = {
+    acpConversation: unused,
     readRemoteResumeStatus: async () => null,
     listAgentEndpoints,
     dispatchRemoteOperation,
@@ -131,7 +135,7 @@ describe("workspace execution authority characterization", () => {
       kind: "present",
       revision: 2,
       content: {
-        versionId: "version-b",
+        versionId: contentVersionIdSchema.parse("version-b"),
         canonicalDigest: "b".repeat(64),
         verification: "complete"
       }
@@ -252,6 +256,13 @@ describe("workspace execution authority characterization", () => {
     "accepted response lost",
     "start accepted response lost",
     "start before accept failure",
+    "start retry reset",
+    "start retry reblock",
+    "start retry after catalog",
+    "start retry after session",
+    "start retry cancel after catalog",
+    "start retry after dispatch",
+    "start retry replay",
     "start local writeback failure"
   ] as const)("preserves owner Canvas cancellation identity through %s", async (replacementAt) => {
     const { root } = await createTestWorkspace();
@@ -484,6 +495,16 @@ describe("workspace execution authority characterization", () => {
         operatorControl,
         sessionsRoot
       );
+      if (replacementAt.startsWith("start retry "))
+        return verifyOwnerRetryStart({
+          mode: replacementAt,
+          requestInput,
+          client,
+          first,
+          restart: () =>
+            new WorkspaceExecutionDesktopService(collaboration, operatorControl, sessionsRoot),
+          actions
+        });
       const startInput = { ...requestInput, startRequestId: "start-lost" };
       await expect(first.start(startInput)).rejects.toMatchObject({
         code:
@@ -551,7 +572,7 @@ describe("workspace execution authority characterization", () => {
                 ref: requestInput.blockRef,
                 operationId: "different-owner"
               })
-            ).ownership.operationId
+            ).ownership?.operationId
           ).toBe("different-owner");
         }
       }
@@ -588,8 +609,8 @@ describe("workspace execution authority characterization", () => {
           operationId: started.handle.target === "remote" ? started.handle.operationId : ""
         })
     });
-    const response = {
-      type: "interaction.permission_response" as const,
+    const response = remoteInteractionResponseSchema.parse({
+      type: "interaction.permission_response",
       dispatchId: "dispatch-attempt-1",
       leaseId: "lease-1",
       executionAttemptId: "attempt-1",
@@ -597,7 +618,7 @@ describe("workspace execution authority characterization", () => {
       acpSessionId: "acp-session-1",
       decision: "select_option" as const,
       optionId: "tool-approve-once"
-    };
+    });
     const responded = await runWithOwner(async ({ coordinator, request: value }) => {
       await coordinator.respond({ request: value, sessionId, response });
       return coordinator.follow(value, sessionId);
@@ -709,7 +730,7 @@ describe("workspace execution authority characterization", () => {
                 stateVersion: currentObservation.attempt.stateVersion + 1
               }
             });
-            return "delivered";
+            return "delivered" as const;
           }
         },
         ownerToken

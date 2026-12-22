@@ -2,10 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { remoteHumanExecutionActionCommandSchema } from "@planweave-ai/collaboration-protocol/remote-run";
-import { dispatchIdSchema, executionAttemptIdSchema } from "@planweave-ai/agent-host-protocol";
+import {
+  writeBackOwnerCanvasExecution,
+  obsoleteOwnerRetry,
+  type OwnerLocalWritebackContext
+} from "./workspaceExecutionOwnerWriteback.js";
 import {
   WorkspaceExecutionCoordinator,
-  RemoteOwnershipConflictError,
   createRemoteWorkspaceExecutionAdapter,
   createWorkspaceAuthorityBindingResolver,
   projectWorkspaceExecutionCoordinatorView,
@@ -46,6 +49,10 @@ import {
   workspaceStartDispatchKey
 } from "./workspaceExecutionStartIntents.js";
 
+import { safeWorkspaceExecutionErrorCode } from "./workspaceExecutionIpcResult.js";
+type PendingOwnerRetries = NonNullable<
+  DesktopWorkspaceExecutionCancellationRecovery["pendingOwnerRetries"]
+>;
 type RemoteBinding = ValidatedWorkspaceAuthorityBinding & RemoteWorkspaceAuthorityBinding;
 type WorkspaceRemoteBinding = ValidatedWorkspaceAuthorityBinding &
   WorkspaceCanvasRemoteAuthorityBinding;
@@ -65,13 +72,6 @@ type RemoteOperationsCancellationPort =
   | OwnerCanvasRemoteOperations;
 type WorkspaceExecutionCancelOutcome = "already_terminal" | "remote_terminal" | "cancelled";
 
-type OwnerLocalWritebackContext = {
-  request: WorkspaceExecutionRequest & { authority: { kind: "owner_canvas" } };
-  view: WorkspaceExecutionCoordinatorView;
-  runtime: RemoteBlockRuntimePort;
-  remoteOperations: OwnerCanvasRemoteOperations;
-};
-
 function isOwnerCanvasExecutionInput(
   input: DesktopWorkspaceExecutionStartInput
 ): input is OwnerCanvasExecutionInput {
@@ -83,88 +83,6 @@ function requireWorkspaceRemoteBinding(binding: RemoteBinding): WorkspaceRemoteB
     throw new Error("workspace_execution_authority_kind_mismatch");
   }
   return binding;
-}
-
-async function writeBackOwnerCanvasExecution(input: OwnerLocalWritebackContext): Promise<void> {
-  if (input.view.handle.target !== "remote" || input.request.scope.kind !== "block") {
-    throw new Error("owner_canvas_remote_block_handle_required");
-  }
-  const handle = input.view.handle;
-  if (!handle.executionAttemptId) return;
-  const ref = input.request.scope.blockRef;
-  const source = input.request.authority.expected;
-  try {
-    const existing = await input.runtime.query({ ref, operationId: handle.operationId });
-    if (existing.terminalReceipt) return;
-  } catch (error) {
-    if (
-      !(error instanceof RemoteOwnershipConflictError) ||
-      error.code !== "remote_ownership_not_active"
-    ) {
-      throw error;
-    }
-    await input.runtime.claim({
-      ref,
-      operationId: handle.operationId,
-      controlPlane: "owner",
-      sourceRevision: source.contentRevision,
-      graphFingerprint: source.graphFingerprint
-    });
-  }
-  const identity = {
-    ref,
-    operationId: handle.operationId,
-    controlPlane: "owner" as const,
-    sourceRevision: source.contentRevision,
-    graphFingerprint: source.graphFingerprint,
-    dispatchId: dispatchIdSchema.parse(handle.dispatchId),
-    executionAttemptId: executionAttemptIdSchema.parse(handle.executionAttemptId)
-  };
-  await input.runtime.activate(identity);
-  if (input.view.session.phase === "completed") {
-    const result = await input.remoteOperations.readOwnerRemoteOperationTerminalResult(
-      handle.operationId
-    );
-    const metadata = result.metadata;
-    if (
-      metadata.operationId !== handle.operationId ||
-      metadata.projectId !== input.request.authority.projectId ||
-      metadata.canvasId !== input.request.authority.canvasId ||
-      metadata.blockRef !== ref ||
-      metadata.sourceRevision !== source.contentRevision ||
-      metadata.graphFingerprint !== source.graphFingerprint ||
-      metadata.dispatchId !== handle.dispatchId ||
-      metadata.executionAttemptId !== handle.executionAttemptId
-    ) {
-      throw new Error("owner_canvas_terminal_result_identity_mismatch");
-    }
-    await input.runtime.complete({
-      ...identity,
-      reportArtifactRef: metadata.reportArtifactRef,
-      reportBytes: new Uint8Array(result.reportBytes)
-    });
-    return;
-  }
-  if (input.view.session.phase === "failed" || input.view.session.phase === "stopped") {
-    await input.runtime.fail({
-      ...identity,
-      failure: {
-        code:
-          input.view.session.phase === "stopped"
-            ? "execution_cancelled"
-            : "remote_execution_failed",
-        message:
-          input.view.session.error ??
-          (input.view.session.phase === "stopped"
-            ? "Remote operation was cancelled."
-            : "Remote operation failed."),
-        retryable: input.view.session.phase === "stopped"
-      },
-      ...(input.request.effectiveExecutor?.agentId
-        ? { agentId: input.request.effectiveExecutor.agentId }
-        : {})
-    });
-  }
 }
 
 function assertCancellationViewIdentity(
@@ -360,7 +278,7 @@ export class WorkspaceExecutionDesktopService {
     }
     try {
       return await this.withRequestCoordinator(
-        async ({ coordinator, request, remoteOperations, localRuntime }) => {
+        async ({ coordinator, request, remoteOperations, localRuntime, retry }) => {
           const view = projectWorkspaceExecutionCoordinatorView(
             await coordinator.execute(
               request,
@@ -373,6 +291,7 @@ export class WorkspaceExecutionDesktopService {
               request: request as OwnerLocalWritebackContext["request"],
               view,
               runtime: localRuntime,
+              retry,
               remoteOperations: remoteOperations as OwnerCanvasRemoteOperations
             });
           }
@@ -418,21 +337,27 @@ export class WorkspaceExecutionDesktopService {
             workspaceStartDispatchKey(command.startRequestId)
         );
         if (matches.length > 1) throw new Error("workspace_execution_resume_mismatch");
-        return { cancellation, session: matches[0], settled };
+        const session = matches[0];
+        const declined =
+          session?.phase === "failed" &&
+          session.error === WorkspaceExecutionCoordinator.dispatchDeclined &&
+          !session.workspaceExecution?.handle;
+        return { cancellation, session: declined ? undefined : session, settled };
       })
     );
     let confirmed = false;
-    if (!pending.session) confirmed = pending.settled;
+    const { session } = pending;
+    if (!session) confirmed = pending.settled;
     else {
       const recovered = await this.withRequestCoordinator(
         async ({ coordinator, request }) =>
-          coordinator.recoverForCancellation(request, pending.session.sessionId),
-        { ...input, sessionId: pending.session.sessionId }
+          coordinator.recoverForCancellation(request, session.sessionId),
+        { ...input, sessionId: session.sessionId }
       );
       if (recovered) {
         const cancelled = await this.cancel({
           ...input,
-          sessionId: pending.session.sessionId,
+          sessionId: session.sessionId,
           actionId: pending.cancellation.actionId,
           reason: pending.cancellation.reason,
           expectedRemoteHandle: recovered.handle.target === "remote" ? recovered.handle : undefined
@@ -467,7 +392,7 @@ export class WorkspaceExecutionDesktopService {
       );
     }
     return this.withRequestCoordinator(
-      async ({ coordinator, request, remoteOperations, localRuntime }) => {
+      async ({ coordinator, request, remoteOperations, localRuntime, retry }) => {
         const view = projectWorkspaceExecutionCoordinatorView(
           await coordinator.follow(request, input.sessionId)
         );
@@ -476,6 +401,7 @@ export class WorkspaceExecutionDesktopService {
             request: request as OwnerLocalWritebackContext["request"],
             view,
             runtime: localRuntime,
+            retry,
             remoteOperations: remoteOperations as OwnerCanvasRemoteOperations
           });
         }
@@ -562,7 +488,7 @@ export class WorkspaceExecutionDesktopService {
 
   respond(input: DesktopWorkspaceExecutionRespondInput) {
     return this.withRequestCoordinator(
-      async ({ coordinator, request, remoteOperations, localRuntime }) => {
+      async ({ coordinator, request, remoteOperations, localRuntime, retry }) => {
         await coordinator.respond({
           request,
           sessionId: input.sessionId,
@@ -576,6 +502,7 @@ export class WorkspaceExecutionDesktopService {
             request: request as OwnerLocalWritebackContext["request"],
             view,
             runtime: localRuntime,
+            retry,
             remoteOperations: remoteOperations as OwnerCanvasRemoteOperations
           });
         }
@@ -603,18 +530,160 @@ export class WorkspaceExecutionDesktopService {
     );
   }
 
+  private readonly recovering = new Map<string, Promise<PendingOwnerRetries>>();
+
+  private async recoverOwnerRetries(
+    storage: WorkspaceExecutionSessionStorage,
+    locator: OwnerCanvasExecutionInput["locator"]
+  ) {
+    const key = JSON.stringify(storage);
+    const current = this.recovering.get(key);
+    if (current) return current;
+    const recovery = this.resumeOwnerRetries(storage, locator);
+    this.recovering.set(key, recovery);
+    try {
+      return await recovery;
+    } finally {
+      this.recovering.delete(key);
+    }
+  }
+
+  private async resumeOwnerRetries(
+    storage: WorkspaceExecutionSessionStorage,
+    locator: OwnerCanvasExecutionInput["locator"]
+  ) {
+    const candidates = await this.sessions.withMutation(storage, async () => {
+      const records = (await this.starts.list(locator)).filter(
+        (record) =>
+          "retry" in record.input &&
+          record.input.retry &&
+          !record.cancellationConfirmed &&
+          this.starts.ownerHasEnded(record)
+      );
+      if (!records.length) return [];
+      const listed = await this.sessions.list(storage);
+      if (listed.diagnostics.length) throw new Error("workspace_execution_resume_mismatch");
+      return records.flatMap((record) => {
+        const input = record.input;
+        if (!isOwnerCanvasExecutionInput(input) || !input.retry || !input.startRequestId)
+          throw new Error("workspace_execution_resume_mismatch");
+        const key = workspaceStartDispatchKey(input.startRequestId);
+        const matches = listed.sessions.filter(
+          (s) => s.workspaceExecution?.dispatchIntent?.idempotencyKey === key
+        );
+        if (matches.length > 1) throw new Error("workspace_execution_resume_mismatch");
+        const session = matches[0];
+        if (
+          !session ||
+          (session.phase === "failed" &&
+            session.error === WorkspaceExecutionCoordinator.dispatchDeclined &&
+            !session.workspaceExecution?.handle)
+        )
+          return [];
+        if (
+          session.workspaceExecution?.dispatchIntent?.agentEndpointId !== input.agentEndpointId ||
+          session.scope.kind !== "block" ||
+          session.scope.blockRef !== input.blockRef
+        )
+          throw new Error("workspace_execution_resume_mismatch");
+        return [
+          {
+            input,
+            session,
+            startRequestId: input.startRequestId,
+            cancellation: record.cancellation
+          }
+        ];
+      });
+    });
+    const pending: PendingOwnerRetries = [];
+    for (const { input, session, startRequestId, cancellation } of candidates) {
+      if (cancellation) {
+        await this.cancelStart(cancellation);
+        continue;
+      }
+      if (session.workspaceExecution?.cancellationIntent) continue;
+      const cancel = await withOwnerCanvasExecutionCoordinator({
+        requestInput: input,
+        starts: this.starts,
+        operatorControl: this.operatorControl,
+        sessions: this.sessions,
+        sessionId: session.sessionId,
+        operation: async ({ coordinator, request, retry, localRuntime, remoteOperations }) => {
+          if (!retry || request.authority.kind !== "owner_canvas")
+            throw new Error("workspace_execution_resume_mismatch");
+          const handle = session.workspaceExecution?.handle;
+          const result =
+            handle?.target === "remote" &&
+            ["completed", "failed", "stopped"].includes(session.phase)
+              ? { session, handle, events: [] }
+              : await coordinator.recoverForCancellation(request, session.sessionId);
+          if (!result) throw new Error("workspace_execution_start_unconfirmed");
+          const view = projectWorkspaceExecutionCoordinatorView(result);
+          const terminal = ["completed", "failed", "stopped"].includes(view.session.phase);
+          const proceed = await this.sessions.withMutation(storage, async () => {
+            const record = await this.starts.read(input);
+            const latest = (await this.sessions.get(storage, session.sessionId)).session;
+            if (
+              !record ||
+              !this.starts.ownerHasEnded(record) ||
+              latest.stateVersion !== view.session.stateVersion
+            )
+              throw new Error("workspace_execution_resume_mismatch");
+            return !record.cancellation && !latest.workspaceExecution?.cancellationIntent;
+          });
+          if (!proceed) return false;
+          try {
+            await writeBackOwnerCanvasExecution({
+              request: request as OwnerLocalWritebackContext["request"],
+              retry,
+              view,
+              runtime: localRuntime,
+              remoteOperations
+            });
+          } catch (error) {
+            if (!obsoleteOwnerRetry(error)) throw error;
+            return !terminal;
+          }
+          if (!terminal) pending.push({ blockRef: input.blockRef, error: null });
+          return false;
+        }
+      }).catch((error: unknown) => {
+        pending.push({ blockRef: input.blockRef, error: safeWorkspaceExecutionErrorCode(error) });
+        return false;
+      });
+      if (cancel)
+        await this.cancelStart({
+          input,
+          startRequestId,
+          actionId: randomUUID(),
+          reason: "Desktop Auto Run stop requested."
+        });
+    }
+    return pending;
+  }
+
   recoverCancellations(input: {
     locator: DesktopWorkspaceExecutionStartInput["locator"];
   }): Promise<DesktopWorkspaceExecutionCancellationRecovery> {
     return this.withCancellationStorage(input.locator, async (storage) => {
-      const listed = await this.sessions.list(storage);
-      const starts = await this.starts.recover(input.locator);
+      const pendingOwnerRetries =
+        input.locator.kind === "owner_canvas"
+          ? await this.recoverOwnerRetries(storage, input.locator)
+          : [];
+      const { listed, starts } = await this.sessions.withMutation(storage, async () => ({
+        listed: await this.sessions.list(storage),
+        starts: (await this.starts.list(input.locator)).flatMap((record) =>
+          record.cancellation && !record.cancellationConfirmed ? [record.cancellation] : []
+        )
+      }));
       const startKeys = new Set(
         starts.map((start) => workspaceStartDispatchKey(start.startRequestId))
       );
       return {
         version: "planweave.workspace-cancellation-recovery/v1",
         starts,
+        ...(pendingOwnerRetries.length ? { pendingOwnerRetries } : {}),
         sessions: listed.sessions.flatMap((session) => {
           const intent = session.workspaceExecution?.cancellationIntent;
           return intent &&
@@ -699,7 +768,7 @@ export class WorkspaceExecutionDesktopService {
   async cancel(input: DesktopWorkspaceExecutionCancelInput) {
     const cancellation = await this.persistCancellationIntent(input, false);
     const result = await this.withRequestCoordinator(
-      async ({ coordinator, request, remoteOperations, localRuntime }) => {
+      async ({ coordinator, request, remoteOperations, localRuntime, retry }) => {
         const follow = async () =>
           projectWorkspaceExecutionCoordinatorView(
             await coordinator.follow(request, input.sessionId)
@@ -741,12 +810,17 @@ export class WorkspaceExecutionDesktopService {
           throw error;
         }
         if (localRuntime && request.authority.kind === "owner_canvas") {
-          await writeBackOwnerCanvasExecution({
-            request: request as OwnerLocalWritebackContext["request"],
-            view,
-            runtime: localRuntime,
-            remoteOperations: remoteOperations as OwnerCanvasRemoteOperations
-          });
+          try {
+            await writeBackOwnerCanvasExecution({
+              request: request as OwnerLocalWritebackContext["request"],
+              view,
+              runtime: localRuntime,
+              retry,
+              remoteOperations: remoteOperations as OwnerCanvasRemoteOperations
+            });
+          } catch (error) {
+            if (!retry || !obsoleteOwnerRetry(error)) throw error;
+          }
         }
         return view;
       },
@@ -763,12 +837,14 @@ export class WorkspaceExecutionDesktopService {
       request: WorkspaceExecutionRequest;
       remoteOperations: RemoteOperationsCancellationPort;
       localRuntime?: RemoteBlockRuntimePort;
+      retry?: OwnerCanvasExecutionInput["retry"];
     }) => Promise<T>,
     input: DesktopWorkspaceExecutionStartInput & { sessionId?: string }
   ): Promise<T> {
     if (isOwnerCanvasExecutionInput(input)) {
       return withOwnerCanvasExecutionCoordinator({
         requestInput: input,
+        starts: this.starts,
         operatorControl: this.operatorControl,
         sessions: this.sessions,
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),

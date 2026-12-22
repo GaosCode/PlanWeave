@@ -511,6 +511,7 @@
         "workspaceAgentEndpointRetryAdmission.test.tsx",
         "workspaceAgentEndpointReleasedStop.test.tsx",
         "workspaceAgentEndpointPreAdmissionStop.test.tsx",
+        "workspaceExecutionOwnerCrash.test.ts",
         "workspaceExecutionPreSessionCrash.test.ts",
         "workspaceExecutionUnconfirmedSealRestart.test.ts",
         "workspaceExecutionOperatorCas.test.ts",

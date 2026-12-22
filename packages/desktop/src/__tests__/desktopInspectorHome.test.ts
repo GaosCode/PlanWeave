@@ -451,8 +451,21 @@ describe("Inspector Home admission through Main IPC", () => {
       });
       expect(remotePort).toHaveBeenCalledOnce();
       remotePort.mockClear();
+      const recovery = { locator: start.locator };
+      await expect(
+        invoke(
+          workspaceExecutionInvokeChannels.recoverCancellation,
+          fixture.main,
+          recovery,
+          fixture.ownerB
+        )
+      ).rejects.toThrow();
+      await expect(
+        invoke(workspaceExecutionInvokeChannels.recoverCancellation, old, recovery)
+      ).resolves.toMatchObject({ ok: true, value: { starts: [], sessions: [] } });
       await fixture.save({ planweaveHome: fixture.homeB });
       for (const [channel, input] of [
+        [workspaceExecutionInvokeChannels.recoverCancellation, recovery],
         [
           workspaceExecutionInvokeChannels.start,
           desktopWorkspaceExecutionStartInputSchema.parse(start)

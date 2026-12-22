@@ -3,13 +3,14 @@ import { z } from "zod";
 import { exampleHumanIdentityToken } from "@planweave-ai/collaboration-protocol/fixtures/collaboration";
 import { CollaborationService } from "../main/collaboration/collaborationService.js";
 import { OperatorControlClient } from "../main/operatorControl/OperatorControlClient.js";
-import { WorkspaceExecutionDesktopService } from "../main/workspaceExecutionDesktopService.js";
+import { mock } from "node:test";
 import { desktopWorkspaceExecutionStartInputSchema } from "../shared/workspaceExecution.js";
 
 const config = z
   .object({
     root: z.string(),
     token: z.string(),
+    preparing: z.boolean().optional(),
     input: desktopWorkspaceExecutionStartInputSchema
   })
   .parse(JSON.parse(process.argv[2]));
@@ -27,7 +28,10 @@ const client = new OperatorControlClient({
     getHumanIdentityToken: () => exampleHumanIdentityToken
   },
   request: async (input, init) => {
-    if (new URL(String(input)).pathname === "/api/v1/agent-endpoints") {
+    if (
+      !("retry" in config.input) &&
+      new URL(String(input)).pathname === "/api/v1/agent-endpoints"
+    ) {
       process.send!({ kind: "catalog-paused" });
       await new Promise<void>(() => {});
     }
@@ -49,6 +53,26 @@ const collaboration = new CollaborationService({
   credentialsPath: join(config.root, "credentials.json"),
   invitationsPath: join(config.root, "invitations.json")
 });
+if (config.preparing) {
+  const runtime = await import("@planweave-ai/runtime");
+  mock.module("@planweave-ai/runtime", {
+    namedExports: {
+      ...runtime,
+      createRemoteBlockRuntimePort: (
+        options: Parameters<typeof runtime.createRemoteBlockRuntimePort>[0]
+      ) => ({
+        ...runtime.createRemoteBlockRuntimePort(options),
+        async activate() {
+          process.send!({ kind: "preparing" });
+          await new Promise<never>(() => {});
+        }
+      })
+    }
+  });
+}
+const { WorkspaceExecutionDesktopService } = await import(
+  "../main/workspaceExecutionDesktopService.js"
+);
 const service = new WorkspaceExecutionDesktopService(
   collaboration,
   { withExecutionProfile: async (_profile, operation) => operation(client) },

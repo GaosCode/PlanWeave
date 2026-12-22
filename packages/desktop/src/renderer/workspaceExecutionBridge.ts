@@ -28,6 +28,8 @@ export function bindWorkspaceExecutionOwner(
 ) {
   return {
     ...api,
+    recoverWorkspaceExecutionCancellations: (request) =>
+      api.recoverWorkspaceExecutionCancellations(request, owner),
     startWorkspaceExecution: (request) => api.startWorkspaceExecution(request, owner),
     followWorkspaceExecution: (request) => api.followWorkspaceExecution(request, owner),
     cancelWorkspaceExecution: (request) => api.cancelWorkspaceExecution(request, owner),

@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
+  isRemoteRetryStart,
   desktopWorkspaceExecutionStartInputSchema,
   desktopWorkspaceExecutionStartCancellationInputSchema,
-  type DesktopWorkspaceExecutionStartInput,
-  type DesktopWorkspaceExecutionStartCancellationInput
+  type DesktopWorkspaceExecutionStartInput
 } from "../shared/workspaceExecution.js";
 
 const intentSchema = z
@@ -69,10 +69,38 @@ export class WorkspaceExecutionStartIntents {
   }
 
   async read(input: DesktopWorkspaceExecutionStartInput): Promise<StartIntent | null> {
+    const intent = await this.readStored(input);
+    if (intent && !isDeepStrictEqual(intent.input, input))
+      throw new Error("workspace_execution_resume_mismatch");
+    return intent;
+  }
+
+  async ownerRetryForSession(input: DesktopWorkspaceExecutionStartInput, key: string | undefined) {
+    const prefix = workspaceStartDispatchKey("");
+    const id = key?.startsWith(prefix) ? key.slice(prefix.length) : undefined;
+    if (!isRemoteRetryStart(id)) {
+      if ("retry" in input && input.retry) throw new Error("workspace_execution_resume_mismatch");
+      return undefined;
+    }
+    const original = (await this.readStored({ ...input, startRequestId: id }))?.input;
+    if (
+      !original ||
+      !("retry" in original) ||
+      !original.retry ||
+      original.startRequestId !== id ||
+      !isDeepStrictEqual(original.locator, input.locator) ||
+      original.blockRef !== input.blockRef ||
+      ("retry" in input && input.retry && !isDeepStrictEqual(original.retry, input.retry))
+    )
+      throw new Error("workspace_execution_resume_mismatch");
+    return original.retry;
+  }
+
+  private async readStored(
+    input: DesktopWorkspaceExecutionStartInput
+  ): Promise<StartIntent | null> {
     try {
       const intent = intentSchema.parse(JSON.parse(await readFile(this.path(input), "utf8")));
-      if (!isDeepStrictEqual(intent.input, input))
-        throw new Error("workspace_execution_resume_mismatch");
       return intent;
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
@@ -89,9 +117,7 @@ export class WorkspaceExecutionStartIntents {
     await rename(temporary, target);
   }
 
-  async recover(
-    locator: DesktopWorkspaceExecutionStartInput["locator"]
-  ): Promise<DesktopWorkspaceExecutionStartCancellationInput[]> {
+  async list(locator: DesktopWorkspaceExecutionStartInput["locator"]): Promise<StartIntent[]> {
     const directory = this.directory(locator);
     let names: string[];
     try {
@@ -108,10 +134,10 @@ export class WorkspaceExecutionStartIntents {
           intentSchema.parse(JSON.parse(await readFile(join(directory, name), "utf8")))
         )
     );
-    return records.flatMap((record) => {
+    for (const record of records) {
       if (!isDeepStrictEqual(record.input.locator, locator))
         throw new Error("workspace_execution_resume_mismatch");
-      return record.cancellation && !record.cancellationConfirmed ? [record.cancellation] : [];
-    });
+    }
+    return records;
   }
 }

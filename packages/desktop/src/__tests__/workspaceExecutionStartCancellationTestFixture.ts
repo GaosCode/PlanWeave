@@ -57,7 +57,7 @@ export function createStartCancellationServerFixture(input: {
             }
           })
         );
-        return "delivered";
+        return "delivered" as const;
       }
     },
     token

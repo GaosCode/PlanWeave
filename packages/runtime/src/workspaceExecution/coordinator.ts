@@ -168,6 +168,8 @@ function remoteIntent(input: {
 export class WorkspaceExecutionCoordinator {
   private readonly sessions: WorkspaceExecutionSessionRepositoryPort;
 
+  static readonly dispatchDeclined = "workspace_execution_dispatch_not_started";
+
   constructor(
     private readonly input: {
       authority: WorkspaceAuthorityBindingPort;
@@ -176,6 +178,7 @@ export class WorkspaceExecutionCoordinator {
       local: LocalWorkspaceExecutionAdapter;
       remote: RemoteWorkspaceExecutionAdapter;
       assertRemoteDispatchReady?: () => Promise<void>;
+      assertInitialLaunchReady?: () => Promise<void>;
       sessions?: WorkspaceExecutionSessionRepositoryPort;
       sessionStorage?: (
         binding: ValidatedWorkspaceAuthorityBinding
@@ -308,6 +311,23 @@ export class WorkspaceExecutionCoordinator {
         phase: "running",
         workspaceExecution: remoteSessionState(binding, intent, null)
       });
+      if (this.input.assertInitialLaunchReady) {
+        try {
+          await this.input.assertInitialLaunchReady();
+        } catch (error) {
+          await this.sessions.update(
+            storage,
+            session.sessionId,
+            {
+              phase: "failed",
+              error: WorkspaceExecutionCoordinator.dispatchDeclined,
+              finishedAt: (this.input.clock?.() ?? new Date()).toISOString()
+            },
+            { expectedStateVersion: session.stateVersion }
+          );
+          throw error;
+        }
+      }
       const snapshot = await this.input.remote.launch({
         request,
         binding,
@@ -721,7 +741,12 @@ export class WorkspaceExecutionCoordinator {
       );
     }
     const intent = session.workspaceExecution.dispatchIntent;
-    if (intent === null) throw new WorkspaceExecutionError("workspace_execution_resume_mismatch");
+    if (
+      intent === null ||
+      (session.phase === "failed" &&
+        session.error === WorkspaceExecutionCoordinator.dispatchDeclined)
+    )
+      throw new WorkspaceExecutionError("workspace_execution_resume_mismatch");
     const recovered = await this.input.remote.recover({ binding, session, intent, signal });
     if (recovered)
       return this.acceptCheckpoint(

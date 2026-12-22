@@ -39,6 +39,7 @@ function handleWorkspaceExecution<T>(
       isRecord(request.locator) &&
       request.locator.kind === "owner_canvas" &&
       (channel === channels.start ||
+        channel === channels.recoverCancellation ||
         channel === channels.cancel ||
         channel === channels.cancelStart ||
         channel === channels.respond ||

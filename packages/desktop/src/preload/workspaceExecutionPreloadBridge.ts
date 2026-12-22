@@ -56,11 +56,12 @@ export function createWorkspaceExecutionPreloadApi(
       if (!result.ok) throw new Error(result.error.code);
       return desktopWorkspaceExecutionStartCancellationSchema.parse(result.value);
     },
-    recoverWorkspaceExecutionCancellations: async (input) => {
+    recoverWorkspaceExecutionCancellations: async (input, expectedIdentity) => {
       const result = workspaceExecutionIpcResultSchema.parse(
         await invoke(
           workspaceExecutionInvokeChannels.recoverCancellation,
-          desktopWorkspaceExecutionCancellationRecoveryInputSchema.parse(input)
+          desktopWorkspaceExecutionCancellationRecoveryInputSchema.parse(input),
+          ...(expectedIdentity ? [expectedIdentity] : [])
         )
       );
       if (!result.ok) throw new Error(result.error.code);

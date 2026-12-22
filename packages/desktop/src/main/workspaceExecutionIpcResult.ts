@@ -5,7 +5,7 @@ import {
 } from "../shared/workspaceExecutionIpc.js";
 import { redactCollaborationText } from "./collaboration/redaction.js";
 
-function safeWorkspaceExecutionErrorCode(error: unknown): WorkspaceExecutionIpcErrorCode {
+export function safeWorkspaceExecutionErrorCode(error: unknown): WorkspaceExecutionIpcErrorCode {
   const candidate =
     error && typeof error === "object" && "code" in error
       ? error.code

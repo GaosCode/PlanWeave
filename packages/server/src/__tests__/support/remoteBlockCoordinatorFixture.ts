@@ -269,7 +269,7 @@ export async function setup(
     projectId: workspace.init.workspace.id,
     canvasId: "default"
   };
-  const runtime = createRemoteBlockRuntimePort({ projectRoot: workspace.root });
+  const runtime = createRemoteBlockRuntimePort({ projectRoot: workspace.init.workspace });
   const registry = new RemoteRuntimePortRegistry();
   const runtimeArtifacts = createRemoteBlockArtifactSource({ projectRoot: workspace.root });
   const capturedContent = await captureAuthorizedCanvasContent({
@@ -427,17 +427,9 @@ export async function setupFleetUnboundHost(manifest: PlanPackageManifest = remo
 
 export async function completeDispatchToTerminal(
   fixture: Awaited<ReturnType<typeof setupFleetUnboundHost>>,
-  outcome: Awaited<ReturnType<typeof fixture.coordinator.dispatch>>
+  outcome: Pick<Awaited<ReturnType<typeof fixture.coordinator.dispatch>>, "operation">,
+  execute?: () => Promise<Buffer>
 ) {
-  const report = Buffer.from("# Remote result\n\nCompleted by the remote host.\n");
-  const artifact = await fixture.artifacts.put({
-    expectedSha256: createHash("sha256").update(report).digest("hex"),
-    expectedSizeBytes: report.byteLength,
-    mediaType: "text/markdown",
-    chunks: (async function* () {
-      yield report;
-    })()
-  });
   const dispatch = fixture.dispatches.getRequired(outcome.operation.dispatchId);
   fixture.dispatches.accept(
     fixture.host.id,
@@ -446,6 +438,17 @@ export async function completeDispatchToTerminal(
     dispatch.leaseId,
     dispatch.executionAttemptId
   );
+  const report = execute
+    ? await execute()
+    : Buffer.from("# Remote result\n\nCompleted by the remote host.\n");
+  const artifact = await fixture.artifacts.put({
+    expectedSha256: createHash("sha256").update(report).digest("hex"),
+    expectedSizeBytes: report.byteLength,
+    mediaType: "text/markdown",
+    chunks: (async function* () {
+      yield report;
+    })()
+  });
   const grant = fixture.artifactAuthorization.createOutputGrant({
     operationId: "fleet-unbound-completion-report",
     workspaceId: dispatch.workspaceId,

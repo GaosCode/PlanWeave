@@ -1,3 +1,4 @@
+import type { WorkspaceExecutionStartIntents } from "./workspaceExecutionStartIntents.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { RemoteHumanExecutionActionCommand } from "@planweave-ai/collaboration-protocol/remote-run";
 import { humanPrincipalIdSchema } from "@planweave-ai/collaboration-protocol/core/primitives";
@@ -47,6 +48,7 @@ export type OwnerCanvasExecutionContext = {
   request: WorkspaceExecutionRequest;
   remoteOperations: OwnerCanvasRemoteOperations;
   localRuntime: RemoteBlockRuntimePort;
+  retry?: OwnerCanvasExecutionInput["retry"];
 };
 
 type OwnerCanvasLocator = OwnerCanvasExecutionInput["locator"];
@@ -58,6 +60,7 @@ function createOwnerCanvasCoordinator(input: {
   locator: OwnerCanvasLocator;
   sessions: DesktopWorkspaceExecutionSessionRepository;
   assertRemoteDispatchReady?: () => Promise<void>;
+  checkRetry?: () => Promise<void>;
 }): WorkspaceExecutionCoordinator {
   const workAuthority = { ensure: async () => null };
   const authority = createWorkspaceAuthorityBindingResolver({
@@ -80,6 +83,7 @@ function createOwnerCanvasCoordinator(input: {
     },
     workAuthority,
     assertRemoteDispatchReady: input.assertRemoteDispatchReady,
+    assertInitialLaunchReady: input.checkRetry,
     local: {
       async launch() {
         throw new Error("local_execution_unavailable");
@@ -238,6 +242,7 @@ export function ownerSessionStorage(
 
 export async function withOwnerCanvasExecutionCoordinator<T>(input: {
   requestInput: OwnerCanvasExecutionInput;
+  starts?: WorkspaceExecutionStartIntents;
   operatorControl: Pick<OperatorControlService, "withExecutionProfile">;
   sessions: DesktopWorkspaceExecutionSessionRepository;
   sessionId?: string;
@@ -251,10 +256,34 @@ export async function withOwnerCanvasExecutionCoordinator<T>(input: {
     projectId: locator.projectId,
     canvasId: locator.canvasId
   } as const;
-  const sessionBinding = input.sessionId
+  const existing = input.sessionId
     ? (await input.sessions.get(ownerSessionStorage(locator), input.sessionId)).session
-        .workspaceExecution?.binding
+        .workspaceExecution
     : null;
+  const sessionBinding = existing?.binding;
+  const retry =
+    input.sessionId && input.starts
+      ? await input.starts.ownerRetryForSession(
+          input.requestInput,
+          existing?.dispatchIntent?.idempotencyKey
+        )
+      : input.requestInput.retry;
+  if (retry && locator.projectId !== workspace.id) throw new Error("auto_run_retry_stale");
+  const checkRetry = retry
+    ? async () => {
+        await assertRemoteBlockDispatchableInWorkspace(
+          workspace,
+          input.requestInput.blockRef,
+          retry
+        );
+        if (input.starts && !input.sessionId) {
+          const intent = await input.starts.read(input.requestInput);
+          if (!intent) throw new Error("workspace_execution_resume_mismatch");
+          if (intent.cancellation) throw new Error("workspace_execution_cancel_unconfirmed");
+        }
+      }
+    : undefined;
+  if (!input.sessionId && checkRetry) await checkRetry();
   if (
     sessionBinding &&
     (sessionBinding.kind !== "remote" || !isOwnerCanvasRemoteAuthorityBinding(sessionBinding))
@@ -363,12 +392,13 @@ export async function withOwnerCanvasExecutionCoordinator<T>(input: {
       localAuthority,
       locator,
       sessions: input.sessions,
+      checkRetry,
       assertRemoteDispatchReady: async () => {
         const ref = input.requestInput.blockRef;
         if (activeAutoRunBlockRefsInWorkspace(workspace).includes(ref)) {
           throw new WorkspaceExecutionError("local_auto_run_active");
         }
-        await assertRemoteBlockDispatchableInWorkspace(workspace, ref);
+        await assertRemoteBlockDispatchableInWorkspace(workspace, ref, retry);
         if (activeAutoRunBlockRefsInWorkspace(workspace).includes(ref)) {
           throw new WorkspaceExecutionError("local_auto_run_active");
         }
@@ -385,6 +415,7 @@ export async function withOwnerCanvasExecutionCoordinator<T>(input: {
         readOwnerRemoteOperationTerminalResult: (operationId) =>
           client.readOwnerRemoteOperationTerminalResult(operationId, locator.humanPrincipalId)
       },
+      retry,
       localRuntime: createRemoteBlockRuntimePort({ projectRoot: workspace })
     });
   });

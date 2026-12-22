@@ -5,6 +5,7 @@ import type {
   DesktopRemoteAcpConversationPage
 } from "./remoteAcpConversation.js";
 import {
+  remoteRetryClaimSchema,
   effectiveWorkspaceExecutorSchema,
   workspaceExecutionCancellationIntentSchema,
   remoteWorkspaceExecutionHandleSchema,
@@ -46,8 +47,29 @@ export const desktopOwnerCanvasExecutionLocatorSchema = z
   .strict();
 
 const desktopOwnerCanvasExecutionStartInputSchema = z
-  .object({ locator: desktopOwnerCanvasExecutionLocatorSchema, ...blockExecutionShape })
-  .strict();
+  .object({
+    locator: desktopOwnerCanvasExecutionLocatorSchema,
+    ...blockExecutionShape,
+    retry: remoteRetryClaimSchema.optional()
+  })
+  .strict()
+  .refine((input) =>
+    input.retry
+      ? input.startRequestId === remoteRetryStartId(input.retry.requestId)
+      : !isRemoteRetryStart(input.startRequestId)
+  );
+
+export function remoteRetryStartId(requestId: string) {
+  return `owner-retry-${requestId}`;
+}
+
+export function isRemoteRetryStart(id: string | undefined) {
+  return (
+    !!id &&
+    id.startsWith("owner-retry-") &&
+    z.uuid().safeParse(id.slice("owner-retry-".length)).success
+  );
+}
 
 export const desktopWorkspaceExecutionStartInputSchema = z.union([
   desktopWorkspaceCanvasExecutionStartInputSchema,
@@ -57,7 +79,7 @@ export const desktopWorkspaceExecutionStartInputSchema = z.union([
 const sessionIdShape = { sessionId: z.string().regex(/^SESSION-\d{4,}$/) };
 const desktopWorkspaceExecutionSessionFollowInputSchema = z.union([
   desktopWorkspaceCanvasExecutionStartInputSchema.extend(sessionIdShape).strict(),
-  desktopOwnerCanvasExecutionStartInputSchema.extend(sessionIdShape).strict()
+  desktopOwnerCanvasExecutionStartInputSchema.safeExtend(sessionIdShape).strict()
 ]);
 
 const desktopWorkspaceExecutionExistingFollowInputSchema = z.union([
@@ -117,13 +139,13 @@ const cancellationShape = {
 };
 export const desktopWorkspaceExecutionCancelInputSchema = z.union([
   desktopWorkspaceCanvasExecutionStartInputSchema.extend(cancellationShape).strict(),
-  desktopOwnerCanvasExecutionStartInputSchema.extend(cancellationShape).strict()
+  desktopOwnerCanvasExecutionStartInputSchema.safeExtend(cancellationShape).strict()
 ]);
 
 const responseShape = { ...sessionIdShape, response: remoteInteractionResponseSchema };
 export const desktopWorkspaceExecutionRespondInputSchema = z.union([
   desktopWorkspaceCanvasExecutionStartInputSchema.extend(responseShape).strict(),
-  desktopOwnerCanvasExecutionStartInputSchema.extend(responseShape).strict()
+  desktopOwnerCanvasExecutionStartInputSchema.safeExtend(responseShape).strict()
 ]);
 
 export const desktopWorkspaceExecutionCancellationRecoveryInputSchema = z
@@ -153,6 +175,16 @@ export const desktopWorkspaceExecutionCancellationRecoverySchema = z
   .object({
     version: z.literal("planweave.workspace-cancellation-recovery/v1"),
     starts: z.array(desktopWorkspaceExecutionStartCancellationInputSchema),
+    pendingOwnerRetries: z
+      .array(
+        z
+          .object({
+            blockRef: blockExecutionShape.blockRef,
+            error: z.string().min(1).max(256).nullable()
+          })
+          .strict()
+      )
+      .optional(),
     sessions: z.array(
       z
         .object({
@@ -201,7 +233,8 @@ export interface PlanWeaveWorkspaceExecutionApi {
     expectedIdentity?: ProjectIdentity
   ): Promise<z.infer<typeof desktopWorkspaceExecutionStartCancellationSchema>>;
   recoverWorkspaceExecutionCancellations(
-    input: z.infer<typeof desktopWorkspaceExecutionCancellationRecoveryInputSchema>
+    input: z.infer<typeof desktopWorkspaceExecutionCancellationRecoveryInputSchema>,
+    expectedIdentity?: ProjectIdentity
   ): Promise<DesktopWorkspaceExecutionCancellationRecovery>;
   remoteAcpConversation(
     input: DesktopRemoteAcpConversationInput

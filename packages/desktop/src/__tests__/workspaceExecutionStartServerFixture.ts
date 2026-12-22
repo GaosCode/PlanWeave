@@ -1,3 +1,7 @@
+import {
+  OPERATOR_OWNER_TERMINAL_RESULT_MEDIA_TYPE,
+  OPERATOR_OWNER_TERMINAL_RESULT_METADATA_HEADER
+} from "@planweave-ai/agent-host-protocol";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +13,10 @@ import { OperatorSessionStore } from "../../../server/src/identity/operatorSessi
 import { WorkspaceIdentityRepository } from "../../../server/src/identity/workspaceRepository.js";
 import { hashOperatorToken, OperatorTokenRegistry } from "../../../server/src/operatorAuth.js";
 import { RemoteControlService } from "../../../server/src/remoteControlService.js";
-import { setupFleetUnboundHost } from "../../../server/src/__tests__/support/remoteBlockCoordinatorFixture.js";
+import {
+  remoteManifest,
+  setupFleetUnboundHost
+} from "../../../server/src/__tests__/support/remoteBlockCoordinatorFixture.js";
 import { TEST_REMOTE_AGENT_OWNER_ID } from "../../../server/src/__tests__/support/remoteAgentOwnerFixture.js";
 import { CollaborationService } from "../main/collaboration/collaborationService.js";
 import { OperatorControlClient } from "../main/operatorControl/OperatorControlClient.js";
@@ -23,8 +30,8 @@ afterEach(async () => {
   );
 });
 
-export async function setupWorkspaceExecutionStartServer() {
-  const f = await setupFleetUnboundHost();
+export async function setupWorkspaceExecutionStartServer(deliver = false) {
+  const f = await setupFleetUnboundHost(remoteManifest(deliver));
   const token = `pw_operator_${"T".repeat(43)}`;
   new OperatorSessionStore(f.server.database).create({
     workspaceId: f.locator.workspaceId,
@@ -105,8 +112,9 @@ export async function setupWorkspaceExecutionStartServer() {
       });
     if (url.pathname === "/api/v1/remote-operations") {
       if (init?.method === "POST") {
-        await control.dispatch(principal, body, "public-runtime-v1");
+        const accepted = await control.dispatch(principal, body, "public-runtime-v1");
         launches += 1;
+        if (deliver) return Response.json(accepted);
         throw new Error("accepted_response_lost");
       }
       return Response.json(
@@ -120,6 +128,17 @@ export async function setupWorkspaceExecutionStartServer() {
     const match = /^\/api\/v1\/remote-operations\/([^/]+)(.*)$/.exec(url.pathname);
     if (!match) throw new Error(`unexpected_route:${url.pathname}`);
     const [, operationId, suffix] = match;
+    if (suffix === "/terminal-result") {
+      const result = await control.readOwnerOperationTerminalResult(principal, operationId);
+      return new Response(Buffer.from(result.reportBytes), {
+        headers: {
+          "content-type": OPERATOR_OWNER_TERMINAL_RESULT_MEDIA_TYPE,
+          [OPERATOR_OWNER_TERMINAL_RESULT_METADATA_HEADER]: Buffer.from(
+            JSON.stringify(result.metadata)
+          ).toString("base64url")
+        }
+      });
+    }
     if (suffix === "/actions")
       return Response.json(await control.executeAction(principal, operationId, body), {
         status: 202
@@ -186,6 +205,7 @@ export async function setupWorkspaceExecutionStartServer() {
   };
   return {
     f,
+    client,
     root,
     request,
     token,

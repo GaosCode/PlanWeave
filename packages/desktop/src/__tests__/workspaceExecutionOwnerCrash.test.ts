@@ -1,0 +1,357 @@
+import { unblockBlock } from "../../../runtime/src/taskManager/blockStatusMutations.js";
+import { runOwnerRemoteExecutor } from "./helpers/ownerRemoteExecutor.js";
+import { fork } from "node:child_process";
+import { previewClaimNext } from "../../../runtime/src/desktop/claimPreviewApi.js";
+import { once } from "node:events";
+import { cp, readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { completeDispatchToTerminal } from "../../../server/src/__tests__/support/remoteBlockCoordinatorFixture.js";
+import { ownerSessionStorage } from "../main/workspaceExecutionOwnerCanvas.js";
+import { WorkspaceExecutionStartIntents } from "../main/workspaceExecutionStartIntents.js";
+import { DesktopWorkspaceExecutionSessionRepository } from "../main/workspaceExecutionDesktopSessionRepository.js";
+import { releaseForOwner } from "./helpers/ownerRetryStart.js";
+import { setupWorkspaceExecutionStartServer } from "./workspaceExecutionStartServerFixture.js";
+
+it.each([
+  "lost",
+  "active",
+  "preparing",
+  "running",
+  "failure",
+  "stop",
+  "stale",
+  "reset",
+  "reset-ack",
+  "report",
+  "identity",
+  "concurrent",
+  "lost-stop",
+  "query"
+])("recovers an owner retry after process exit at %s", async (mode) => {
+  const reset = mode === "reset" || mode === "reset-ack";
+  const h = await setupWorkspaceExecutionStartServer(true);
+  const home = join(h.root, "desktop");
+  await cp(h.f.workspace.home, home, { recursive: true });
+  function select(path: string) {
+    process.env.PLANWEAVE_HOME = path;
+    process.env.PLANWEAVE_DESKTOP_SETTINGS_FILE = join(path, "desktop-settings.json");
+  }
+  select(home);
+  const owner = await releaseForOwner(h.input);
+  const input = owner.request;
+  const { locator } = input;
+  const preview = (blockRef: string) =>
+    previewClaimNext(
+      h.input.locator.projectRoot,
+      locator.canvasId,
+      { kind: "block", blockRef },
+      { parallel: false }
+    );
+  const original = await owner.disk();
+  for (let index = 0; index < 2; index++)
+    expect(await preview(input.blockRef)).toMatchObject({ kind: "block", ref: input.blockRef });
+  expect(await owner.disk()).toBe(original);
+  expect(h.launches()).toBe(0);
+  const journal = new WorkspaceExecutionStartIntents(h.root);
+  const sessions = async () =>
+    (
+      await new DesktopWorkspaceExecutionSessionRepository(h.root).list(
+        ownerSessionStorage(h.input.locator)
+      )
+    ).sessions;
+  const child = fork(
+    new URL("./workspaceExecutionPreSessionCrashFixture.ts", import.meta.url),
+    [JSON.stringify({ root: h.root, token: h.token, input, preparing: mode === "preparing" })],
+    {
+      execArgv: [
+        "--import",
+        "tsx",
+        ...(mode === "preparing" ? ["--experimental-test-module-mocks"] : [])
+      ],
+      stdio: ["ignore", "ignore", "inherit", "ipc"]
+    }
+  );
+  const exit = once(child, "exit");
+  let snapshot = "";
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", () => reject(Error("unexpected exit")));
+      child.on(
+        "message",
+        async (msg: {
+          kind: string;
+          url: string;
+          id: number;
+          body: string;
+          method: string;
+          error: string;
+        }) => {
+          try {
+            if (msg.kind === "request") {
+              select(h.f.workspace.home);
+              const response = await h.request(msg.url, { method: msg.method, body: msg.body });
+              select(home);
+              if (msg.method === "POST") {
+                expect(msg.body).not.toContain(owner.retry.version);
+                if (mode === "lost" || mode === "lost-stop") {
+                  resolve();
+                  return;
+                }
+                if (mode === "stale" || reset) {
+                  await owner.reset();
+                  snapshot = await owner.disk();
+                }
+              }
+              child.send({
+                kind: "response",
+                id: msg.id,
+                status: response.status,
+                body: await response.text()
+              });
+            } else {
+              if (mode === "stale" || reset) expect(msg.error).toContain("auto_run_retry_stale");
+              else
+                expect(msg.kind, msg.error).toBe(
+                  mode === "preparing" ? "preparing" : "unexpected-start-completion"
+                );
+              resolve();
+            }
+          } catch (e) {
+            reject(e);
+          }
+        }
+      );
+    });
+    expect((await journal.read(input))?.cancellation).toBeNull();
+    expect((await sessions())[0].workspaceExecution?.cancellationIntent).toBeUndefined();
+    expect(await h.create().recoverCancellations({ locator })).toMatchObject({
+      starts: [],
+      sessions: []
+    });
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await exit;
+    select(home);
+  }
+  const operation = h.f.operations.findByIdempotencyKeyInScope({
+    ...h.f.locator,
+    blockRef: input.blockRef,
+    idempotencyKey: "workspace-execution-" + input.startRequestId
+  });
+  if (!operation) throw Error("operation_missing");
+  if (!snapshot)
+    expect((await owner.read()).remoteOwnership?.phase).toBe(
+      mode === "lost" || mode === "lost-stop"
+        ? undefined
+        : mode === "preparing"
+          ? "preparing"
+          : "active"
+    );
+  select(h.f.workspace.home);
+  const dispatch = h.f.dispatches.getRequired(operation.dispatchId);
+  const reopen = () => h.create().recoverCancellations({ locator });
+  if (mode === "running") {
+    select(home);
+    expect(await reopen()).toMatchObject({
+      pendingOwnerRetries: [{ blockRef: input.blockRef, error: null }]
+    });
+    select(h.f.workspace.home);
+  }
+  let execution: Awaited<ReturnType<typeof runOwnerRemoteExecutor>> | undefined;
+  const useExecutor = ["lost", "preparing", "active"].includes(mode);
+  if (["reset", "reset-ack", "failure", "stop", "lost-stop"].includes(mode))
+    h.f.dispatches.accept(
+      h.f.host.id,
+      "accepted",
+      dispatch.id,
+      dispatch.leaseId,
+      dispatch.executionAttemptId
+    );
+  else
+    await completeDispatchToTerminal(
+      h.f,
+      { operation },
+      useExecutor
+        ? async () => {
+            execution = await runOwnerRemoteExecutor(h, dispatch.id);
+            return execution.report;
+          }
+        : undefined
+    );
+  if (useExecutor) expect(execution).toBeDefined();
+  select(home);
+  if (mode === "failure" || mode === "stop" || mode === "lost-stop") {
+    select(h.f.workspace.home);
+    await h.f.dispatches.fail(
+      h.f.host.id,
+      "failure",
+      dispatch.id,
+      dispatch.leaseId,
+      dispatch.executionAttemptId,
+      {
+        code: mode !== "failure" ? "execution_cancelled" : "remote_execution_failed",
+        message: "failure",
+        retryable: false
+      }
+    );
+    select(home);
+    await reopen();
+    const failed = await owner.disk();
+    await reopen();
+    expect(await owner.disk()).toBe(failed);
+    if (mode === "lost-stop") {
+      expect(await owner.read()).toMatchObject({
+        status: "ready",
+        retryRelease: { version: owner.retry.version }
+      });
+      expect((await owner.read()).remoteOperationReceipt).toBeUndefined();
+      expect((await sessions())[0].phase).toBe("stopped");
+      return;
+    }
+    expect((await owner.read()).remoteOperationReceipt).toMatchObject({
+      operationId: operation.id,
+      outcome: "failed"
+    });
+    expect(h.launches()).toBe(1);
+    return;
+  }
+  const report = vi.spyOn(h.client, "readOwnerRemoteOperationTerminalResult");
+  if (mode === "identity") {
+    const valid = await h.client.readOwnerRemoteOperationTerminalResult(
+      operation.id,
+      h.input.locator.humanPrincipalId
+    );
+    report.mockClear();
+    report.mockResolvedValueOnce({
+      ...valid,
+      metadata: { ...valid.metadata, blockRef: "T-002#B-001" }
+    });
+    const before = await owner.disk();
+    expect(await reopen()).toMatchObject({
+      pendingOwnerRetries: [
+        { blockRef: input.blockRef, error: "owner_canvas_terminal_result_identity_mismatch" }
+      ]
+    });
+    expect(await owner.disk()).toBe(before);
+  }
+  if (mode === "concurrent") {
+    const service = h.create();
+    await Promise.all([
+      service.recoverCancellations({ locator }),
+      service.recoverCancellations({ locator })
+    ]);
+  }
+  if (mode === "report") report.mockRejectedValueOnce(Error("report_unavailable"));
+  if (mode === "query")
+    vi.spyOn(h.client, "observeRemoteOperation").mockRejectedValueOnce(Error("offline"));
+  if (mode === "report" || mode === "query")
+    expect(await reopen()).toMatchObject({
+      pendingOwnerRetries: [{ blockRef: input.blockRef, error: expect.any(String) }]
+    });
+  const execute = h.client.executeRemoteOperationAction.bind(h.client);
+  const cancel = vi.spyOn(h.client, "executeRemoteOperationAction");
+  if (mode === "reset-ack") {
+    cancel.mockImplementationOnce(async (...args) => {
+      await execute(...args);
+      throw Error("first_confirmation_lost");
+    });
+    await expect(reopen()).rejects.toThrow("first_confirmation_lost");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect((await journal.read(input))?.cancellationConfirmed).toBe(false);
+    expect(await owner.disk()).toBe(snapshot);
+    expect(
+      h.f.mailbox.listAfter(h.f.host.id, 0).filter((m) => m.command.type === "cancel_execution")
+    ).toHaveLength(1);
+  }
+  await reopen();
+  if (reset) {
+    if (mode === "reset-ack") {
+      expect(cancel).toHaveBeenCalledTimes(2);
+      expect(cancel.mock.calls[1]).toEqual(cancel.mock.calls[0]);
+      expect(cancel.mock.calls[0][1].actionId).toBe(
+        (await journal.read(input))?.cancellation?.actionId
+      );
+    }
+    expect((await journal.read(input))?.cancellation?.actionId).toBeTruthy();
+    select(h.f.workspace.home);
+    await h.f.dispatches.fail(
+      h.f.host.id,
+      "cancelled",
+      dispatch.id,
+      dispatch.leaseId,
+      dispatch.executionAttemptId,
+      { code: "execution_cancelled", message: "Cancelled", retryable: false }
+    );
+    select(home);
+    await reopen();
+    expect((await journal.read(input))?.cancellationConfirmed).toBe(true);
+  }
+  if (snapshot) expect(await owner.disk()).toBe(snapshot);
+  else {
+    expect(await owner.read()).toMatchObject({
+      status: "completed",
+      remoteOperationReceipt: { operationId: operation.id, outcome: "completed" }
+    });
+    expect((await owner.read()).retryRelease).toBeUndefined();
+    const runs = join(owner.resultsDir, "T-001", "blocks", "B-001", "runs");
+    const entries = (await readdir(runs)).filter(
+      (name) => name !== ".planweave-task-workspace-run-index"
+    );
+    const receipt = (await owner.read()).remoteOperationReceipt;
+    if (receipt?.outcome !== "completed") throw Error("missing report");
+    expect(entries).toEqual([receipt.runId]);
+    expect(await readFile(join(runs, entries[0], "report.md"), "utf8")).toBe(
+      execution?.report.toString() ?? "# Remote result\n\nCompleted by the remote host.\n"
+    );
+    expect(report).toHaveBeenCalledTimes(mode === "report" || mode === "identity" ? 2 : 1);
+  }
+  const completed = await owner.disk();
+  await reopen();
+  expect(await owner.disk()).toBe(completed);
+  if (!snapshot) {
+    expect(await preview(input.blockRef)).toMatchObject({ kind: "none" });
+    expect(await preview("T-002#B-001")).toMatchObject({ kind: "block", ref: "T-002#B-001" });
+  }
+  expect((await sessions())[0].phase).toBe(reset ? "stopped" : "completed");
+  if (execution) {
+    const events = await execution.events();
+    expect(events.filter((e) => e.endsWith(" spawn"))).toHaveLength(1);
+    expect(events.filter((e) => e.endsWith(" session/prompt"))).toHaveLength(1);
+  }
+  expect(h.launches()).toBe(1);
+  expect(
+    h.f.mailbox.listAfter(h.f.host.id, 0).filter((m) => m.command.type === "cancel_execution")
+  ).toHaveLength(reset ? 1 : 0);
+  if (mode === "reset-ack") {
+    expect(h.f.operations.getRequired(operation.id).state).toBe("cancelled");
+    select(h.f.workspace.home);
+    await unblockBlock({
+      projectRoot: h.f.workspace.init.workspace,
+      ref: input.blockRef,
+      reason: "new remote request"
+    });
+    select(home);
+    expect(await owner.disk()).toBe(snapshot);
+    const newInput = { ...h.input, startRequestId: "new-owner-after-cancel" };
+    const next = await h.create().start(newInput);
+    expect(h.launches()).toBe(2);
+    if (next.handle.target !== "remote") throw Error("new remote execution missing");
+    expect(next.handle.operationId).not.toBe(operation.id);
+    expect((await owner.read()).remoteOwnership?.operationId).toBe(next.handle.operationId);
+    expect((await owner.read()).remoteOwnership?.phase).toBe("active");
+    const successor = h.f.operations.getRequired(next.handle.operationId);
+    select(h.f.workspace.home);
+    await completeDispatchToTerminal(h.f, { operation: successor }, async () => {
+      const result = await runOwnerRemoteExecutor(h, successor.dispatchId);
+      expect((await result.events()).filter((e) => e.endsWith(" session/prompt"))).toHaveLength(1);
+      return result.report;
+    });
+    select(home);
+    const terminal = await h.create().follow({ ...newInput, sessionId: next.session.sessionId });
+    expect(terminal.session.phase).toBe("completed");
+    await reopen();
+    expect((await owner.read()).remoteOperationReceipt?.operationId).toBe(successor.id);
+  }
+}, 30000);
