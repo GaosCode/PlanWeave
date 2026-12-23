@@ -275,6 +275,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  integration-gate:
+    name: Integration tests (Runtime, Desktop, and MCP)
+    needs: integration-tests
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all integration matrix jobs to pass
+        env:
+          INTEGRATION_RESULT: ${{ needs.integration-tests.result }}
+        run: test "$INTEGRATION_RESULT" = success
+
   integration-tests:
     name: Integration tests (${{ matrix.label }})
     needs: test-suite-classification

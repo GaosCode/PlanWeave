@@ -22,6 +22,17 @@ function workflowJob(workflow: string, id: string): string {
 }
 
 describe("CI workflow configuration", () => {
+  it("keeps the required integration check dependent on the entire matrix", async () => {
+    const workflow = await readFile(resolve(repoRoot, ".github/workflows/ci.yml"), "utf8");
+    const gate = workflowJob(workflow, "integration-gate");
+    expect(gate).toContain("name: Integration tests (Runtime, Desktop, and MCP)");
+    expect(gate).toContain("needs: integration-tests\n");
+    expect(gate).toContain("if: ${{ always() }}");
+    expect(gate).toContain("INTEGRATION_RESULT: ${{ needs.integration-tests.result }}");
+    expect(gate).toContain('run: test "$INTEGRATION_RESULT" = success');
+    expect(gate).not.toContain("continue-on-error");
+  });
+
   it("runs every core integration partition once with distinct failure artifacts", async () => {
     const workflow = await readFile(resolve(repoRoot, ".github/workflows/ci.yml"), "utf8");
     const job = workflowJob(workflow, "integration-tests");
