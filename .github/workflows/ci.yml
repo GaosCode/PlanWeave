@@ -502,7 +502,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
+          - macos-26-intel
           - windows-latest
 
     steps:

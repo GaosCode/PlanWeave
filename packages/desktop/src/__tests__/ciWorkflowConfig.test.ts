@@ -109,11 +109,17 @@ describe("CI workflow configuration", () => {
     expect(workflow).toContain("name: Block Run Index performance regression");
     expect(workflow).toContain("pnpm test:performance --maxWorkers=1");
     expect(workflow).not.toContain("pnpm test:performance --maxWorkers=2");
-    expect(workflow).toContain("name: Platform tests (${{ matrix.os }})");
-    expect(workflow).toContain("- ubuntu-latest");
-    expect(workflow).toContain("- macos-latest");
-    expect(workflow).toContain("- windows-latest");
-    expect(workflow).toContain("pnpm test:platform --maxWorkers=2");
+    const platform = workflowJob(workflow, "platform-tests");
+    expect(platform).toContain("name: Platform tests (${{ matrix.os }})");
+    expect(platform).toContain("runs-on: ${{ matrix.os }}");
+    expect(platform).toContain("- ubuntu-latest");
+    expect(platform).toContain("- macos-26-intel");
+    expect(platform).toContain("- windows-latest");
+    expect(platform).toContain("if: runner.os == 'macOS'");
+    expect(platform).toContain(
+      "pnpm test:file packages/runtime/src/__tests__/acpConnectionCleanup.test.ts"
+    );
+    expect(platform).toContain("pnpm test:platform --maxWorkers=2");
     expect(workflow).not.toContain("pnpm test:platform -- --maxWorkers=2");
     expect(workflow).toContain("name: Windows WSL execution-host integration");
     expect(workflow).toContain("runs-on: windows-2025");
@@ -193,7 +199,12 @@ describe("CI workflow configuration", () => {
       "group: desktop-smoke-${{ github.workflow }}-${{ github.ref }}"
     );
     expect(desktopSmokeWorkflow).toContain("cancel-in-progress: true");
-    expect(desktopSmokeWorkflow).toContain("name: macOS packaged smoke");
+    const macSmoke = workflowJob(desktopSmokeWorkflow, "desktop-smoke");
+    expect(macSmoke).toContain("name: macOS packaged smoke");
+    expect(macSmoke).toContain(
+      "runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}"
+    );
+    expect(macSmoke).toContain("pnpm --dir packages/desktop verify:packaged:mac");
     expect(desktopSmokeWorkflow).not.toContain("docker run");
 
     expect(packageJson.scripts["smoke:packaged:win"]).toBe("node scripts/verify-packaged-app.mjs");

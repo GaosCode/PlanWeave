@@ -48,7 +48,7 @@ concurrency:
 jobs:
   desktop-smoke:
     name: macOS packaged smoke
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 45
 
     steps:
