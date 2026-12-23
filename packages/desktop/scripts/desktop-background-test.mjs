@@ -1,7 +1,7 @@
 import { extractFile } from "@electron/asar";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createTestDirectories } from "../../../scripts/test-temporary-directories.mjs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
@@ -9,7 +9,7 @@ const mainEntry = resolve(desktopRoot, "dist/main/main.js");
 
 export function assertBackgroundTestBuild(asarPath) {
   const read = (path) =>
-    asarPath ? extractFile(asarPath, path) : readFileSync(resolve(desktopRoot, path));
+    asarPath ? extractFile(asarPath, normalize(path)) : readFileSync(resolve(desktopRoot, path));
   const main = read("dist/main/main.js");
   if (
     !main.includes("PLANWEAVE_DESKTOP_BACKGROUND_TEST") ||
