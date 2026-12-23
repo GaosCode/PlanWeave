@@ -207,6 +207,27 @@ describe("main canvas-selection IPC persistence", () => {
     }
   });
 
+  it("rejects a queued external selection when its alias is redirected", async () => {
+    const a = await fixture("source-a");
+    const b = await fixture("source-b");
+    const alias = join(temporaryRoot, "source-alias");
+    await fs.symlink(a.root, alias, "dir");
+    const gate = holdNextActiveRename(a.activePath);
+    const first = a.select(a.root, a.bId);
+    await gate.entered.promise;
+    const second = a.select(alias, "default");
+    try {
+      await fs.rename(alias, join(temporaryRoot, "previous-alias"));
+      await fs.symlink(b.root, alias, "dir");
+    } finally {
+      gate.release.resolve();
+    }
+    await expect(second).rejects.toThrow("workspace changed");
+    expect(await first).toBe(a.bId);
+    await expectDefaultReaders(a, a.bId, "B");
+    await expectDefaultReaders(b, "default", "A");
+  });
+
   it("does not serialize an unrelated project's selection behind a delayed disk write", async () => {
     const a = await fixture("source-a");
     const b = await fixture("source-b");

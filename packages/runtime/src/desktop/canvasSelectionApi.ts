@@ -36,11 +36,12 @@ export function selectTaskCanvas(
   const home = resolvePlanweaveHome();
   const root = resolve(projectRoot);
   let key: string;
+  let canonicalRoot: string;
   let admittedIdentity: ProjectWorkspaceAdmissionIdentity;
   try {
     // Identity must be known before an asynchronous resolution can reorder intent admission.
     const canonicalHome = realpathSync.native(home);
-    const canonicalRoot = realpathSync.native(root);
+    canonicalRoot = realpathSync.native(root);
     key = `${canonicalHome}\0${canonicalRoot}`;
     admittedIdentity = captureProjectWorkspaceAdmissionIdentity(canonicalRoot, canonicalHome);
   } catch (caught) {
@@ -49,23 +50,24 @@ export function selectTaskCanvas(
   const previous = selectionQueues.get(key) ?? Promise.resolve();
   const operation = previous.then(async () => {
     const projectWorkspace = await resolveProjectWorkspaceInHome(root, home);
-    if (
-      expected &&
-      (expected.rootPath !== projectRoot ||
-        !sameProjectInstance(expected, {
-          projectId: projectWorkspace.id,
-          kind: projectWorkspace.kind,
-          createdAt: admittedIdentity.projectCreatedAt,
-          ...registeredProjectPaths(projectWorkspace),
-          ...projectDirectoryFields(projectWorkspace.kind, admittedIdentity.rootIdentity)
-        }))
-    )
-      throw new Error("The project workspace changed. Refresh projects and try again.");
     const apply = () => selectTaskCanvasForWorkspace(projectWorkspace, canvasId, admittedIdentity);
     if (!expected) return apply();
+    const admitted =
+      expected.kind === "external" ? { ...expected, rootPath: canonicalRoot } : expected;
+    if (
+      expected.rootPath !== projectRoot ||
+      !sameProjectInstance(admitted, {
+        projectId: projectWorkspace.id,
+        kind: projectWorkspace.kind,
+        createdAt: admittedIdentity.projectCreatedAt,
+        ...registeredProjectPaths(projectWorkspace),
+        ...projectDirectoryFields(projectWorkspace.kind, admittedIdentity.rootIdentity)
+      })
+    )
+      throw new Error("The project workspace changed. Refresh projects and try again.");
     return runWithWorkspaceWriteAuthority(
       {
-        expected,
+        expected: admitted,
         checkSession: () => projectWorkspace.planweaveHome === home,
         confirm: () => assertCurrentProjectWorkspace(projectWorkspace)
       },
