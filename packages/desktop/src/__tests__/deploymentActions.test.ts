@@ -653,7 +653,7 @@ fs.opendirSync = (path, ...args) => {
 
     await writeFile(extraEntry, "");
     await expect(exportBundle()).resolves.toMatchObject({ state: "invalid_project" });
-    expect(await readFile(bundlePath)).toEqual(previous);
+    expect((await readFile(bundlePath)).equals(previous)).toBe(true);
     expect((await readdir(root)).sort()).toEqual([
       "append-entry",
       "archive-fixture-worker.cjs",
