@@ -358,6 +358,16 @@ it.each([
       });
       expect((await owner.read()).remoteOperationReceipt).toBeUndefined();
       expect((await sessions())[0].phase).toBe("stopped");
+      expect((await owner.read()).remoteOwnership).toBeUndefined();
+      expect((await journal.read(input))?.ownerSettlement).toMatchObject({
+        operationId: operation.id,
+        phase: "stopped"
+      });
+      await checkUnavailableProfile(true);
+      await checkUnavailableProfile(true);
+      expect(
+        h.f.mailbox.listAfter(h.f.host.id, 0).filter((m) => m.command.type === "cancel_execution")
+      ).toHaveLength(0);
       return;
     }
     expect((await owner.read()).remoteOperationReceipt).toMatchObject({
@@ -484,6 +494,16 @@ it.each([
     expect(await preview("T-002#B-001")).toMatchObject({ kind: "block", ref: "T-002#B-001" });
   }
   expect((await sessions())[0].phase).toBe(reset ? "stopped" : "completed");
+  if (mode === "stale") {
+    expect(await owner.disk()).toBe(snapshot);
+    expect((await journal.read(input))?.ownerSettlement).toMatchObject({
+      operationId: operation.id,
+      phase: "completed"
+    });
+    await checkUnavailableProfile(true);
+    await checkUnavailableProfile(true);
+    expect(report).not.toHaveBeenCalled();
+  }
   if (mode === "active") {
     const receipt = (await owner.read()).remoteOperationReceipt;
     if (receipt?.outcome !== "completed") throw Error("missing report");

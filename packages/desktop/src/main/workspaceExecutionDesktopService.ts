@@ -658,6 +658,7 @@ export class WorkspaceExecutionDesktopService {
               await this.writeBackOwner(input, {
                 request: request as OwnerLocalWritebackContext["request"],
                 retry,
+                recovering: true,
                 view,
                 runtime: localRuntime,
                 remoteOperations

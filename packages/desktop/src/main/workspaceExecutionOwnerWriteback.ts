@@ -41,6 +41,7 @@ export type OwnerLocalWritebackContext = {
   view: WorkspaceExecutionCoordinatorView;
   runtime: RemoteBlockRuntimePort;
   retry?: OwnerCanvasExecutionInput["retry"];
+  recovering?: boolean;
   remoteOperations: OwnerCanvasRemoteOperations;
 };
 
@@ -179,8 +180,8 @@ export async function writeBackOwnerCanvasExecution(
   starts: WorkspaceExecutionStartIntents,
   sessions: DesktopWorkspaceExecutionSessionRepository
 ): Promise<void> {
-  const committed = await writeBack(input);
-  if (!committed || !input.retry || start.locator.kind !== "owner_canvas") return;
+  const settled = await writeBack(input);
+  if (!settled || !input.retry || start.locator.kind !== "owner_canvas") return;
   await recordOwnerSettlement(
     starts,
     sessions,
@@ -208,14 +209,23 @@ async function writeBack(input: OwnerLocalWritebackContext) {
   }
   const ref = input.request.scope.blockRef;
   const source = input.request.authority.expected;
-  let active = false;
+  const phase = input.view.session.phase;
+  let existing: RemoteBlockBindingView | undefined;
   try {
-    const existing = await input.runtime.query({ ref, operationId: handle.operationId });
+    existing = await input.runtime.query({ ref, operationId: handle.operationId });
+  } catch (error) {
+    if (
+      !(error instanceof RemoteOwnershipConflictError) ||
+      error.code !== "remote_ownership_not_active"
+    )
+      throw error;
+    if (input.retry && phase === "stopped") return true;
+  }
+  if (existing) {
     const owner = existing.terminalReceipt ?? existing.ownership;
     if (!matchesOwnerOperation(owner, source, handle))
       throw new Error("workspace_execution_resume_mismatch");
     if (existing.terminalReceipt) {
-      const phase = input.view.session.phase;
       return (
         !existing.ownership &&
         (phase === "completed"
@@ -224,32 +234,29 @@ async function writeBack(input: OwnerLocalWritebackContext) {
             existing.terminalReceipt.outcome === "failed")
       );
     }
-    if (input.retry)
+  }
+  if (!existing || input.retry) {
+    try {
       await input.runtime.claim({
         ref,
-        retry: input.retry,
+        ...(input.retry ? { retry: input.retry } : {}),
         operationId: handle.operationId,
         controlPlane: "owner",
         sourceRevision: source.contentRevision,
         graphFingerprint: source.graphFingerprint
       });
-    active = existing.ownership?.phase === "active";
-  } catch (error) {
-    if (
-      !(error instanceof RemoteOwnershipConflictError) ||
-      error.code !== "remote_ownership_not_active"
-    ) {
-      throw error;
+    } catch (claimError) {
+      if (
+        !existing &&
+        input.recovering &&
+        input.retry &&
+        (phase === "completed" || phase === "failed") &&
+        claimError instanceof Error &&
+        claimError.message === "auto_run_retry_stale"
+      )
+        return true;
+      throw claimError;
     }
-    if (input.retry && input.view.session.phase === "stopped") return;
-    await input.runtime.claim({
-      ref,
-      ...(input.retry ? { retry: input.retry } : {}),
-      operationId: handle.operationId,
-      controlPlane: "owner",
-      sourceRevision: source.contentRevision,
-      graphFingerprint: source.graphFingerprint
-    });
   }
   const identity = {
     ref,
@@ -260,7 +267,7 @@ async function writeBack(input: OwnerLocalWritebackContext) {
     dispatchId: dispatchIdSchema.parse(handle.dispatchId),
     executionAttemptId: executionAttemptIdSchema.parse(handle.executionAttemptId)
   };
-  if (!active) await input.runtime.activate(identity);
+  if (existing?.ownership?.phase !== "active") await input.runtime.activate(identity);
   if (input.view.session.phase === "completed") {
     const result = await input.remoteOperations.readOwnerRemoteOperationTerminalResult(
       handle.operationId
