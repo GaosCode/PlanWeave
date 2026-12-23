@@ -22,6 +22,22 @@ function workflowJob(workflow: string, id: string): string {
 }
 
 describe("CI workflow configuration", () => {
+  it("runs every core integration partition once with distinct failure artifacts", async () => {
+    const workflow = await readFile(resolve(repoRoot, ".github/workflows/ci.yml"), "utf8");
+    const job = workflowJob(workflow, "integration-tests");
+    const partitions = job
+      .split("- shard: ")
+      .slice(1)
+      .map((entry) => {
+        const shard = entry.split("\n")[0];
+        const part = entry.match(/partition:\s*(\d+\/\d+)/)?.[1];
+        return `${shard}:${part}`;
+      });
+    expect(partitions.sort()).toEqual(["cli:1/1", "core:1/3", "core:2/3", "core:3/3"]);
+    expect(job).toContain("--shard=${{ matrix.partition }}");
+    expect(job).toContain("integration-test-report-${{ matrix.shard }}-${{ strategy.job-index }}");
+  });
+
   it("preserves failed test reports after an earlier step fails", async () => {
     const workflow = await readFile(resolve(repoRoot, ".github/workflows/ci.yml"), "utf8");
     const testSteps = ["unit", "integration", "performance", "platform"] as const;

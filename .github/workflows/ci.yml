@@ -286,11 +286,25 @@ jobs:
         include:
           - shard: cli
             label: CLI
+            partition: 1/1
             job_timeout_minutes: 25
             test_timeout_minutes: 15
             max_workers: 2
           - shard: core
-            label: Runtime, Desktop, and MCP
+            label: Runtime, Desktop, and MCP 1/3
+            partition: 1/3
+            job_timeout_minutes: 25
+            test_timeout_minutes: 15
+            max_workers: 2
+          - shard: core
+            label: Runtime, Desktop, and MCP 2/3
+            partition: 2/3
+            job_timeout_minutes: 25
+            test_timeout_minutes: 15
+            max_workers: 2
+          - shard: core
+            label: Runtime, Desktop, and MCP 3/3
+            partition: 3/3
             job_timeout_minutes: 25
             test_timeout_minutes: 15
             max_workers: 2
@@ -323,7 +337,7 @@ jobs:
       - name: Run integration tests
         id: integration-tests
         timeout-minutes: ${{ matrix.test_timeout_minutes }}
-        run: pnpm test:integration:${{ matrix.shard }} --maxWorkers=${{ matrix.max_workers }} --reporter=default --reporter=junit --outputFile.junit=reports/integration-${{ matrix.shard }}.xml
+        run: pnpm test:integration:${{ matrix.shard }} --maxWorkers=${{ matrix.max_workers }} --shard=${{ matrix.partition }} --reporter=default --reporter=junit --outputFile.junit=reports/integration-${{ matrix.shard }}.xml
 
       - name: Report slowest integration tests
         if: always() && steps.integration-tests.outcome != 'skipped'
@@ -338,7 +352,7 @@ jobs:
         if: always() && steps.integration-tests.outcome == 'failure' && steps.redact-integration.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: integration-test-report-${{ matrix.shard }}
+          name: integration-test-report-${{ matrix.shard }}-${{ strategy.job-index }}
           path: reports
           if-no-files-found: error
           retention-days: 7
