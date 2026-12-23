@@ -4,7 +4,7 @@ import {
   CANVAS_RUNTIME_CAPABILITY
 } from "@planweave-ai/agent-host-protocol";
 import { WebSocket } from "ws";
-import { expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseServerConfig } from "../../../server/src/config.js";
 import { RuntimeArtifactGrantRepository } from "../../../server/src/canvas/runtimeArtifactGrantRepository.js";
 import { RuntimeArtifactRetention } from "../../../server/src/canvas/runtimeArtifactRetention.js";
@@ -14,7 +14,10 @@ import { openServerDatabase } from "../../../server/src/sqlite.js";
 import { ProjectAccessRepository } from "../../../server/src/projectAccessRepository.js";
 import { scope, setup, storeReport } from "./support/canvasRuntimeArtifactLoopbackFixture.js";
 
-it("collects real Host RPC and HTTP history after a Server restart without reviving old grants", async () => {
+const leasesBeforeHostRestart = 60;
+const lastLeaseIndex = 120;
+
+async function prepareRetentionHistory() {
   const fixture = await setup();
   const bytes = Buffer.from("retention round trip payload\n");
   const artifact = await storeReport(fixture.artifacts, bytes);
@@ -52,10 +55,7 @@ it("collects real Host RPC and HTTP history after a Server restart without reviv
         .get()!.n
     )
   });
-  let oldUrl = "";
-  let oldGrantId = "";
-  let oldLease: ReturnType<typeof fixture.grants.lease>;
-  for (let index = 0; index < 121; index++) {
+  const appendLease = async (index: number) => {
     const acquired = await fixture.adapter.acquire(scope);
     const row = fixture.server.database
       .prepare("SELECT runtime_lease_id FROM canvas_runtime_leases ORDER BY rowid DESC LIMIT 1")
@@ -71,7 +71,7 @@ it("collects real Host RPC and HTTP history after a Server restart without reviv
     };
     const download = fixture.grants.createDownloadGrant({ ...input, sizeBytes: bytes.length });
     const upload = fixture.grants.createUploadGrant({ ...input, maxSizeBytes: 1024 });
-    if (index === 0 || index === 120) {
+    if (index === 0 || index === lastLeaseIndex) {
       expect(
         Buffer.from(await fixture.transfer.download(download, new AbortController().signal))
       ).toEqual(bytes);
@@ -83,13 +83,56 @@ it("collects real Host RPC and HTTP history after a Server restart without reviv
       );
       expect(await fixture.artifacts.read(artifact.ref)).toEqual(bytes);
     }
-    if (index === 0) {
-      oldLease = lease;
-      oldGrantId = download.grantId;
-      oldUrl = `/agent-hosts/${fixture.hostRegistration.host.id}/canvas-runtime/leases/${lease.runtimeLeaseId}/artifacts/${artifact.sha256}`;
-    }
-    if (index < 120) await acquired.release();
-    if (index === 59) await fixture.restartHost();
+    if (index < lastLeaseIndex) await acquired.release();
+    return { lease, grantId: download.grantId };
+  };
+  const first = await appendLease(0);
+  for (let index = 1; index < leasesBeforeHostRestart; index++) await appendLease(index);
+  expect(counts()).toEqual({ leases: 61, grants: 121 });
+  return {
+    fixture,
+    bytes,
+    artifact,
+    access,
+    removedScope,
+    removedLease,
+    counts,
+    appendLease,
+    first
+  };
+}
+
+type RetentionHistory = Awaited<ReturnType<typeof prepareRetentionHistory>>;
+
+describe("runtime artifact retention across Host and Server restarts", () => {
+  let history: RetentionHistory;
+  beforeEach(async () => {
+    history = await prepareRetentionHistory();
+  });
+
+  it("collects real Host RPC and HTTP history after a Server restart without reviving old grants", async () => {
+    await verifyRetentionAfterRestart(history);
+  });
+});
+
+async function verifyRetentionAfterRestart(history: RetentionHistory) {
+  const {
+    fixture,
+    bytes,
+    artifact,
+    access,
+    removedScope,
+    removedLease,
+    counts,
+    appendLease,
+    first
+  } = history;
+  const { lease: oldLease, grantId: oldGrantId } = first;
+  const oldUrl = `/agent-hosts/${fixture.hostRegistration.host.id}/canvas-runtime/leases/${oldLease.runtimeLeaseId}/artifacts/${artifact.sha256}`;
+  await fixture.restartHost();
+  for (let index = leasesBeforeHostRestart; index <= lastLeaseIndex; index++) {
+    const { lease } = await appendLease(index);
+    expect(lease.attachmentVersion).toBeGreaterThan(oldLease.attachmentVersion);
   }
   expect(counts()).toEqual({ leases: 122, grants: 243 });
   access.reconcileRuntimeCanvases(scope.workspaceId, scope.projectId, [scope.canvasId]);
@@ -219,7 +262,7 @@ it("collects real Host RPC and HTTP history after a Server restart without reviv
         maxArtifactBytes: 1024,
         clock: () => now,
         leaseActive: () => false
-      }).recordLease(oldLease!)
+      }).recordLease(oldLease)
     ).toThrow("runtime_artifact_scope_forbidden");
     expect(count()).toEqual({ leases: 0, grants: 0 });
     process.stdout.write(
@@ -241,7 +284,7 @@ it("collects real Host RPC and HTTP history after a Server restart without reviv
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     database.close();
   }
-});
+}
 
 it("finalizes a real HTTP upload while new grants and maintenance interleave", async () => {
   let now = new Date();
