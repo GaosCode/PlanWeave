@@ -276,7 +276,7 @@ describe("PlanGraph projections", () => {
       status.blocks.reverse();
       for (const block of status.blocks.filter((item) => item.blockId === "B-001")) {
         block.status = "blocked";
-        block.reason = "waiting for " + block.taskId;
+        block.reason = `waiting for ${block.taskId}`;
         if (block.taskId === "T-002") block.remoteExecution = stopped;
         status.blocks.push({ ...block, status: "completed", reason: null, remoteExecution: null });
       }
@@ -343,8 +343,8 @@ describe("PlanGraph projections", () => {
       let taskReads = 0;
       let blockReads = 0;
       for (let i = 1; i <= size; i++) {
-        const taskId = "T-" + String(i).padStart(4, "0");
-        const ref = taskId + "#B-001";
+        const taskId = `T-${String(i).padStart(4, "0")}`;
+        const ref = `${taskId}#B-001`;
         graph.tasks.set(taskId, { ...templateTask, taskId, blockRefs: [ref] });
         graph.blocks.set(ref, { ...templateBlock, ref, taskId });
         status.tasks.push({
@@ -367,7 +367,7 @@ describe("PlanGraph projections", () => {
       status.blocks.reverse();
       const projection = buildPlanGraphViewProjection({ graph, runtime, status });
       expect(projection.tasks).toHaveLength(size);
-      expect(projection.tasks.at(-1)!.blocks[0]!.ref).toBe(status.blocks[0]!.taskId + "#B-001");
+      expect(projection.tasks.at(-1)!.blocks[0]!.ref).toBe(`${status.blocks[0]!.taskId}#B-001`);
       expect(taskReads).toBeGreaterThan(0);
       expect(blockReads).toBeGreaterThan(0);
       expect(taskReads).toBeLessThanOrEqual(2 * size);

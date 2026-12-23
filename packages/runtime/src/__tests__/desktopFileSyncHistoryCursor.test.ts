@@ -294,7 +294,7 @@ describe("file sync preserves the current undo and redo position", () => {
     expect(before).toMatchObject({ cursor: null, redo: 1 });
     const manifest = await readFile(peer.manifestFile, "utf8");
     if (change === "title") await writeExternalTitle(peer);
-    else await writeFile(peer.manifestFile, manifest + "\n");
+    else await writeFile(peer.manifestFile, `${manifest}\n`);
     if (change === "prompt")
       await writeFile(join(peer.packageDir, "nodes/T-001/prompt.md"), "Changed prompt content");
     const result = await refreshPackageFileChanges(peer, { changedPaths: ["manifest.json"] });

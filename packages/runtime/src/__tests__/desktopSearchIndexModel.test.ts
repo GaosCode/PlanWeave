@@ -447,7 +447,7 @@ describe("desktop search index model", () => {
       { source: "İxX", query: "X", start: 1, text: "x" },
       { source: "ABC中文", query: "bc中", start: 1, text: "BC中" },
       {
-        source: prefix + "İX" + " after".repeat(30),
+        source: `${prefix}İX${" after".repeat(30)}`,
         query: "x",
         start: prefix.length + 1,
         text: "X"

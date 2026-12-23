@@ -378,7 +378,7 @@ export function registerProjectWorkspaceHistoryTests() {
       const readPosition = () =>
         ui.current().graphWorkspace.nodes.find((node) => node.id === task)?.position;
       expect(readPosition()).not.toEqual(position);
-      fireEvent.keyDown(await screen.findByRole("textbox", { name: task + " prompt" }), {
+      fireEvent.keyDown(await screen.findByRole("textbox", { name: `${task} prompt` }), {
         key: "z",
         ctrlKey: true,
         shiftKey: action === "redo"
@@ -395,7 +395,7 @@ export function registerProjectWorkspaceHistoryTests() {
       "refresh"
     ] as const)("publishes the current selection's %s error", async (stage) => {
       const ui = await mountHistory();
-      const failure = "current-" + stage;
+      const failure = `current-${stage}`;
       const success = { ok: true };
       bridges.desktop.target.undoPlanGraphCommand =
         stage === "command"

@@ -151,7 +151,7 @@ it.each([
   const operation = h.f.operations.findByIdempotencyKeyInScope({
     ...h.f.locator,
     blockRef: input.blockRef,
-    idempotencyKey: "workspace-execution-" + input.startRequestId
+    idempotencyKey: `workspace-execution-${input.startRequestId}`
   });
   if (!operation) throw Error("operation_missing");
   if (!snapshot)
@@ -175,7 +175,7 @@ it.each([
     const intent = await journal.read(input);
     const service = h.create();
     const profile = vi
-      .spyOn(service["operatorControl"], "withExecutionProfile")
+      .spyOn(h.operatorControl, "withExecutionProfile")
       .mockRejectedValue(Error("remote_observation_unavailable"));
     try {
       const recovered = await service.recoverCancellations({ locator });

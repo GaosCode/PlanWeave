@@ -244,7 +244,7 @@ describe.each(["managed", "external"] as const)("workspace write owners for %s",
         await Promise.race([
           entered.promise,
           result.then(() => {
-            throw new Error("Write completed before " + point);
+            throw new Error(`Write completed before ${point}`);
           })
         ]);
         const during = await disk(root);
@@ -270,12 +270,12 @@ describe.each(["managed", "external"] as const)("workspace write owners for %s",
       });
       expect(await disk(root)).toEqual(before);
       if (point === "publication") {
-        await rename(root, root + "-copy");
+        await rename(root, `${root}-copy`);
         await rename(original, root);
         const accepted = await edit(operation);
         if (operation !== "canvas") expect(accepted).toMatchObject({ ok: true });
         expect((await disk(root))[operation]).toContain("Stale");
-        expect(await disk(root + "-copy")).toEqual(before);
+        expect(await disk(`${root}-copy`)).toEqual(before);
       }
     });
   }
@@ -626,7 +626,7 @@ describe.each(["managed", "external"] as const)("destructive publication in %s",
         }
       });
       if (event === "replacement") {
-        await rename(root, root + "-backup");
+        await rename(root, `${root}-backup`);
         await rename(original, root);
       } else if (event === "home") await settings.mergePatch({ planweaveHome: home });
       const after = await disk(root);

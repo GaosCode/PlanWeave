@@ -582,44 +582,45 @@ describe("Task Workspace conversation actions", () => {
         show: (run: ReturnType<typeof blocked>) => view.rerender(composer(run))
       };
     }
-    it.each([true, false])(
-      label + " keeps a readable failure on ready, refresh first=%s",
-      async (first) => {
-        const { pending, action, show } = setup();
-        const ready = selection({ active: false, model: null });
-        ready.block.status = "ready";
-        if (first) show(ready);
-        await act(async () => pending.reject(new Error(failure)));
-        show(ready);
-        expect(screen.getByRole("alert")).toHaveTextContent(failure);
-        expect(screen.getByRole("alert")).not.toHaveClass("truncate");
-        expect(screen.queryByRole("button", { name: label })).toBeNull();
-        expect(action).toHaveBeenCalledOnce();
-        show(blocked());
-        expect(screen.queryByRole("alert")).toBeNull();
-      }
-    );
-    it.each(["project", "record", "version"])(
-      label + " drops stale results across a %s switch and return",
-      async (change) => {
-        const { pending, show } = setup();
-        const next = blocked();
-        if (change === "project") next.item.run.metadata.projectRoot = "/other";
-        if (change === "record") next.item.run.record.recordId = "T-001#B-001::RUN-002";
-        if (change === "version")
-          for (const cap of [
-            next.item.run.capabilities.retry,
-            next.item.run.capabilities.recoverAcpSession
-          ])
-            if (cap.identity) cap.identity.targetVersion = "other";
-        show(next);
-        show(blocked());
-        await act(async () => pending.reject(new Error(failure)));
-        expect(screen.queryByRole("alert")).toBeNull();
-        expect(screen.getByRole("button", { name: label })).toBeEnabled();
-      }
-    );
-    it(label + " clears a failed attempt on success", async () => {
+    it.each([
+      true,
+      false
+    ])(`${label} keeps a readable failure on ready, refresh first=%s`, async (first) => {
+      const { pending, action, show } = setup();
+      const ready = selection({ active: false, model: null });
+      ready.block.status = "ready";
+      if (first) show(ready);
+      await act(async () => pending.reject(new Error(failure)));
+      show(ready);
+      expect(screen.getByRole("alert")).toHaveTextContent(failure);
+      expect(screen.getByRole("alert")).not.toHaveClass("truncate");
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
+      expect(action).toHaveBeenCalledOnce();
+      show(blocked());
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+    it.each([
+      "project",
+      "record",
+      "version"
+    ])(`${label} drops stale results across a %s switch and return`, async (change) => {
+      const { pending, show } = setup();
+      const next = blocked();
+      if (change === "project") next.item.run.metadata.projectRoot = "/other";
+      if (change === "record") next.item.run.record.recordId = "T-001#B-001::RUN-002";
+      if (change === "version")
+        for (const cap of [
+          next.item.run.capabilities.retry,
+          next.item.run.capabilities.recoverAcpSession
+        ])
+          if (cap.identity) cap.identity.targetVersion = "other";
+      show(next);
+      show(blocked());
+      await act(async () => pending.reject(new Error(failure)));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", { name: label })).toBeEnabled();
+    });
+    it(`${label} clears a failed attempt on success`, async () => {
       const { pending, action, refresh } = setup();
       await act(async () => pending.reject(new Error(failure)));
       expect(screen.getByRole("alert")).toHaveTextContent(failure);

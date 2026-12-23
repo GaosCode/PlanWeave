@@ -200,7 +200,7 @@ describe("desktop renderer component interactions", () => {
 
     it("retains the original bounded excerpt when the query exceeds its capacity", () => {
       const query = "x".repeat(121);
-      const results = projectResults("İ" + query, "", query);
+      const results = projectResults(`İ${query}`, "", query);
       expect(results).toHaveLength(1);
       expect(results[0]!.match).toMatchObject({
         start: 1,

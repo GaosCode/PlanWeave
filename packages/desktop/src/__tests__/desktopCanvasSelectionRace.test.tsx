@@ -643,7 +643,7 @@ describe("read-only current canvas reload", () => {
     else if (stage === "activity error") active.reject(new Error("retired read"));
     else active.resolve("canvas-main");
     await waitFor(() => expect(h.bridge.getActiveTaskCanvasId).toHaveBeenCalledTimes(2));
-    expect(h.result.current.state.graph?.projectTitle).toBe(project.rootPath + ":canvas-main");
+    expect(h.result.current.state.graph?.projectTitle).toBe(`${project.rootPath}:canvas-main`);
     await act(async () => {
       fresh.resolve("default");
       await reload;

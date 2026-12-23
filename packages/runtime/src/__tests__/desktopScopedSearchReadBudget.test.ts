@@ -125,7 +125,7 @@ describe("large project search indexes", () => {
           tier,
           canvasId,
           canvasName: canvasId,
-          ref: tier + "-" + i,
+          ref: `${tier}-${i}`,
           title: tier === "summary" && marked ? "summary marker" : "Other",
           body: tier === "body" && marked ? "body marker" : ""
         });

@@ -17,7 +17,7 @@ import {
   target
 } from "../workspaceAgentEndpointBlockRetryFixture";
 for (const scope of [task, project]) {
-  it("drops the " + scope.kind + " authorization before a mixed ready continuation", async () => {
+  it(`drops the ${scope.kind} authorization before a mixed ready continuation`, async () => {
     const h = await renderRetry("online", "sibling", true);
     const preview = h.previewClaimNext.getMockImplementation()!;
     h.previewClaimNext
@@ -32,47 +32,47 @@ for (const scope of [task, project]) {
     expect(bridge.unblockBlock).not.toHaveBeenCalled();
     expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
   });
-  it.each(["target", "sibling"] as const)(
-    "refuses mixed " + scope.kind + " retry of %s before scheduling",
-    async (source) => {
-      const h = await renderRetry("online", source);
-      const before = await h.disk();
-      await act(() => h.run(scope));
-      expect(h.previewClaimNext).not.toHaveBeenCalled();
-      expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+  it.each([
+    "target",
+    "sibling"
+  ] as const)(`refuses mixed ${scope.kind} retry of %s before scheduling`, async (source) => {
+    const h = await renderRetry("online", source);
+    const before = await h.disk();
+    await act(() => h.run(scope));
+    expect(h.previewClaimNext).not.toHaveBeenCalled();
+    expect(h.api.startWorkspaceExecution).not.toHaveBeenCalled();
+    expect(bridge.startAutoRun).not.toHaveBeenCalled();
+    expect(await h.disk()).toEqual(before);
+    expect(h.setError).toHaveBeenCalledWith(expect.stringMatching(/retry.*block|单独重试/i));
+    expect(bridge.unblockBlock).not.toHaveBeenCalled();
+    if (source === "sibling") {
+      const previous = h.captured()?.requestId;
+      const port = createRemoteBlockRuntimePort({ projectRoot: h.ref.projectRoot });
+      const ref = sibling.blockRef;
+      h.api.startWorkspaceExecution.mockImplementationOnce(async (input) => {
+        if (!("retry" in input) || !input.retry || input.blockRef !== ref)
+          throw Error("Missing explicit retry");
+        const candidate = await port.inspect({ ref });
+        await port.claim({
+          ref,
+          retry: input.retry,
+          operationId: "explicit-retry",
+          controlPlane: "owner",
+          sourceRevision: candidate.sourceRevision,
+          graphFingerprint: candidate.graphFingerprint
+        });
+        throw Error("Controlled interruption after explicit claim");
+      });
+      await act(h.retry);
+      expect(h.captured()?.requestId).not.toBe(previous);
+      expect(bridge.unblockBlock).toHaveBeenCalledOnce();
+      expect(h.api.startWorkspaceExecution).toHaveBeenCalledOnce();
       expect(bridge.startAutoRun).not.toHaveBeenCalled();
-      expect(await h.disk()).toEqual(before);
-      expect(h.setError).toHaveBeenCalledWith(expect.stringMatching(/retry.*block|单独重试/i));
-      expect(bridge.unblockBlock).not.toHaveBeenCalled();
-      if (source === "sibling") {
-        const previous = h.captured()?.requestId;
-        const port = createRemoteBlockRuntimePort({ projectRoot: h.ref.projectRoot });
-        const ref = sibling.blockRef;
-        h.api.startWorkspaceExecution.mockImplementationOnce(async (input) => {
-          if (!("retry" in input) || !input.retry || input.blockRef !== ref)
-            throw Error("Missing explicit retry");
-          const candidate = await port.inspect({ ref });
-          await port.claim({
-            ref,
-            retry: input.retry,
-            operationId: "explicit-retry",
-            controlPlane: "owner",
-            sourceRevision: candidate.sourceRevision,
-            graphFingerprint: candidate.graphFingerprint
-          });
-          throw Error("Controlled interruption after explicit claim");
-        });
-        await act(h.retry);
-        expect(h.captured()?.requestId).not.toBe(previous);
-        expect(bridge.unblockBlock).toHaveBeenCalledOnce();
-        expect(h.api.startWorkspaceExecution).toHaveBeenCalledOnce();
-        expect(bridge.startAutoRun).not.toHaveBeenCalled();
-        expect(await port.query({ ref, operationId: "explicit-retry" })).toMatchObject({
-          ownership: { phase: "preparing" }
-        });
-      }
+      expect(await port.query({ ref, operationId: "explicit-retry" })).toMatchObject({
+        ownership: { phase: "preparing" }
+      });
     }
-  );
+  });
 }
 
 for (const scope of [task, project]) {
@@ -84,7 +84,7 @@ for (const scope of [task, project]) {
       "reset",
       "preview-reset",
       "preview-cancel"
-    ] as const)("guards mixed " + scope.kind + " " + source + " at %s", async (stage) => {
+    ] as const)(`guards mixed ${scope.kind} ${source} at %s`, async (stage) => {
       const h = await renderRetry("online", source);
       const projectRoot = h.ref.projectRoot;
       const ref = (source === "target" ? target : sibling).blockRef;

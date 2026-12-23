@@ -206,6 +206,7 @@ export async function setupWorkspaceExecutionStartServer(deliver = false) {
   return {
     f,
     client,
+    operatorControl,
     root,
     request,
     token,
