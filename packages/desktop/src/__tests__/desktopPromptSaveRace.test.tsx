@@ -207,10 +207,10 @@ it.each([
     vi.mocked(h.bridge.updateProjectPrompt).mockReturnValueOnce(pending.promise);
     save("Project");
   }
-  const matched = furtherEdit ? "typed while\nsaving" : "x\ny";
+  const matched = furtherEdit ? "typed\nwhile\nsaving" : "x\ny";
   if (furtherEdit) fireEvent.change(textbox("Project"), { target: { value: matched } });
   if (match === "edit") fireEvent.change(textbox("Project"), { target: { value: "" } });
-  else await h.publishProjectBody(matched.replace("\n", "\r\n"));
+  else await h.publishProjectBody(matched.replaceAll("\n", "\r\n"));
   await h.publishProjectBody("external after match");
   expect(textbox("Project")).toHaveValue("external after match");
   if (saving) {
