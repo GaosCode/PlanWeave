@@ -131,12 +131,22 @@ describe("desktop project rename transaction", () => {
       'import { access } from "node:fs/promises";',
       'import { saveCanvasMapLayout } from "./packages/runtime/src/desktop/index.ts";',
       'import { canvasMapLayoutDiskLockPath } from "./packages/runtime/src/desktop/canvasMapLayout.ts";',
+      'import { defaultLockFs, lockHolderSchema } from "./packages/runtime/src/fs/advisoryLockOwner.ts";',
       'import { resolveProjectWorkspace } from "./packages/runtime/src/project.ts";',
       "const [projectRoot, projectId] = process.argv.slice(1);",
       "const workspace = await resolveProjectWorkspace(projectRoot);",
       "const lockPath = canvasMapLayoutDiskLockPath(workspace);",
       "await access(lockPath);",
-      "process.stdout.write('writer-ready:' + JSON.stringify({projectId:workspace.id,lockPath}) + '\\n');",
+      "const readHolder = defaultLockFs.readFile;",
+      "defaultLockFs.readFile = async (path, encoding) => {",
+      "  const contents = await readHolder(path, encoding);",
+      "  const holder = lockHolderSchema.parse(JSON.parse(contents));",
+      "  if (holder.pid === process.ppid && holder.operation === 'rename-project') {",
+      "    defaultLockFs.readFile = readHolder;",
+      "    process.stdout.write('writer-contended:' + JSON.stringify({projectId:workspace.id,lockPath}) + '\\n');",
+      "  }",
+      "  return contents;",
+      "};",
       "try {",
       "  const saved = await saveCanvasMapLayout(projectRoot, {version:'desktop-canvas-map-layout/v1',projectId,nodes:[{canvasId:'default',x:707,y:909}],updatedAt:'2026-07-01T00:00:00.000Z'});",
       "  process.stdout.write('writer-result:' + JSON.stringify({status:'fulfilled',projectId:saved.projectId}) + '\\n');",
@@ -171,30 +181,30 @@ describe("desktop project rename transaction", () => {
           stdio: ["ignore", "pipe", "inherit"]
         }
       );
-      writerExit = once(writer, "exit");
+      writerExit = once(writer, "close");
       if (!writer.stdout) {
         throw new Error("External writer stdout pipe is unavailable");
       }
-      let signalWriterReady!: () => void;
-      const writerReady = new Promise<void>((resolveReady) => {
-        signalWriterReady = resolveReady;
+      let signalContention!: () => void;
+      const writerContended = new Promise<void>((resolveContention) => {
+        signalContention = resolveContention;
       });
       writer.stdout.setEncoding("utf8");
       writer.stdout.on("data", (chunk: string) => {
         writerOutput += chunk;
-        if (writerOutput.includes("writer-ready:")) {
-          signalWriterReady();
+        if (writerOutput.includes("writer-contended:") && writerOutput.includes("\n")) {
+          signalContention();
         }
       });
 
       await withTimeout(
         Promise.race([
-          writerReady,
+          writerContended,
           writerExit.then(() => {
-            throw new Error(`External writer exited before ready: ${writerOutput}`);
+            throw new Error(`External writer exited before lock contention: ${writerOutput}`);
           })
         ]),
-        "external writer ready barrier"
+        "external writer waiting on the rename lock"
       );
       expect(writerOutput).toContain(`"projectId":"${nextProjectId}"`);
       expect(writerOutput).toContain(`"lockPath":"${canvasMapLayoutDiskLockPath(nextWorkspace)}"`);
