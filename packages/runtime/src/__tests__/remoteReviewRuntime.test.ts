@@ -455,8 +455,29 @@ describe("remote review runtime lifecycle", () => {
     expect(afterInterrupt.currentRefs).not.toContain("T-001#R-001");
     expect(afterInterrupt.blocks["T-001#R-001"]).toMatchObject({
       status: "diverged",
+      divergenceReason: expect.any(String),
       remoteInterruption: { reason: "transport_lost", resumable: true }
     });
+
+    const ref = "T-001#R-001";
+    const result = {
+      reviewBlockRef: ref,
+      taskId: "T-001",
+      verdict: "passed",
+      content: "Review completed after transport recovery."
+    };
+    const completed = await port.complete({
+      ref,
+      ...reviewIdentity,
+      ...reportInput(Buffer.from(JSON.stringify(result)))
+    });
+    const review = (await readState(init.workspace.stateFile)).blocks[ref];
+    expect(review).toMatchObject({
+      status: "completed",
+      remoteOperationReceipt: { outcome: "completed", runId: completed.runId }
+    });
+    expect(review).not.toHaveProperty("divergenceReason");
+    expect(review).not.toHaveProperty("remoteInterruption");
   });
 
   it("clears current pointers when reconcile records remote source drift", async () => {

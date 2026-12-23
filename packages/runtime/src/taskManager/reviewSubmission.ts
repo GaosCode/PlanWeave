@@ -678,15 +678,16 @@ async function submitReviewResultLocked(
     await stageRemoteResult();
     const sealRemoteCompletion = async (attemptId: string): Promise<void> => {
       if (!options.remote) return;
-      state.blocks[options.ref] = sealRemoteBlockOperationCompleted({
+      const sealed = sealRemoteBlockOperationCompleted({
         blockType: "review",
         blockState: state.blocks[options.ref],
         ownership: options.remote,
         runId: attemptId
       });
       if (blockState.status === "diverged" && blockState.remoteInterruption?.resumable) {
-        delete state.blocks[options.ref].divergenceReason;
+        delete sealed.divergenceReason;
       }
+      state.blocks[options.ref] = sealed;
       await persist(attemptId);
     };
     const attemptId =
