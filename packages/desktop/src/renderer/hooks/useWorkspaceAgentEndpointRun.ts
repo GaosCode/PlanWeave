@@ -11,6 +11,7 @@ import { bindWorkspaceExecutionOwner } from "../workspaceExecutionBridge";
 import { autoRunCommand, projectInstanceIdentity } from "@planweave-ai/runtime/browser";
 import { createWorkspaceScopeCancellation } from "../collaboration/workspaceScopeCancellation";
 import {
+  projectScopeCancellation,
   restoreWorkspaceScopeCancellation,
   type ActiveEndpointScopeRun,
   type EndpointScopeCancellationState,
@@ -249,6 +250,7 @@ export function useWorkspaceAgentEndpointRun(
   const createId = input.createId ?? createDispatchId;
   const activeEndpointScopeRun = useRef<ActiveEndpointScopeRun | null>(null);
   const retainedRuns = useRef(new Map<string, ActiveEndpointScopeRun>());
+  const deferredCancellations = useRef(new Map<string, ActiveEndpointScopeRun>());
   const [cancellation, setCancellation] = useState<EndpointScopeCancellationState | null>(null);
   const executionScopeIdentity = input.canvasBinding
     ? (input.workspaceRuntimeAuthorityKey ??
@@ -288,33 +290,7 @@ export function useWorkspaceAgentEndpointRun(
         if (!run.failed) run.lifecycle?.onCancelled?.();
         return;
       }
-      const cancellationRow = (
-        blockRef: string,
-        sessionId: string,
-        error: string | null
-      ): EndpointScopeCancellationState["sessions"][number] => ({
-        blockRef,
-        sessionId,
-        status: run.cancellationRequests.has(sessionId)
-          ? "in_flight"
-          : error
-            ? "failed"
-            : "pending",
-        error
-      });
-      const sessions = [
-        ...Array.from(run.workspaceSessions, ([blockRef, session]) =>
-          cancellationRow(blockRef, session.sessionId, session.error)
-        ),
-        ...Array.from(run.workspaceStarts.values(), (start) =>
-          cancellationRow(start.input.blockRef, start.startRequestId, start.error)
-        )
-      ];
-      const state: EndpointScopeCancellationState = {
-        scopeIdentity: run.scopeIdentity,
-        phase: sessions.some((session) => session.status === "failed") ? "failed" : "cancelling",
-        sessions
-      };
+      const state = projectScopeCancellation(run);
       if (activeExecutionScopeIdentity.current === run.scopeIdentity) setCancellation(state);
       run.lifecycle?.onCancellationChanged?.(state);
     },
@@ -367,6 +343,16 @@ export function useWorkspaceAgentEndpointRun(
     const { executionApi: currentApi, recoveryLocator: locator } = recoveryInput.current;
     if (!currentApi || !locator || !current() || retainedRuns.current.has(executionScopeIdentity))
       return;
+    const activate = (run: ActiveEndpointScopeRun) => {
+      retainedRuns.current.set(executionScopeIdentity, run);
+      activeEndpointScopeRun.current = run;
+      publishCancellation(run);
+    };
+    const deferred = deferredCancellations.current.get(recoveryKey);
+    if (deferred) {
+      deferredCancellations.current.delete(recoveryKey);
+      return activate(deferred);
+    }
     const pending = checks.pending.get(recoveryKey);
     if (pending) return pending;
     checks.unconfirmed.add(recoveryKey);
@@ -388,17 +374,18 @@ export function useWorkspaceAgentEndpointRun(
             ? { setError: input.setError, captureErrorClear: input.captureErrorClear }
             : undefined
         );
-        if (!current() || retainedRuns.current.has(executionScopeIdentity)) return;
         const run = restoreWorkspaceScopeCancellation({
           recovered,
           locator,
           scopeIdentity: executionScopeIdentity
         });
-        if (run) {
-          retainedRuns.current.set(executionScopeIdentity, run);
-          activeEndpointScopeRun.current = run;
-          publishCancellation(run);
-        } else setCancellation(null);
+        if (!current()) {
+          if (run) deferredCancellations.current.set(recoveryKey, run);
+          return;
+        }
+        if (retainedRuns.current.has(executionScopeIdentity)) return;
+        if (run) activate(run);
+        else setCancellation(null);
       } catch (error) {
         if (!current()) return;
         setCancellation({ scopeIdentity: executionScopeIdentity, phase: "failed", sessions: [] });

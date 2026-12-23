@@ -53,6 +53,34 @@ export type WorkspaceAgentEndpointScopeLifecycle = {
   onCancellationChanged?: (state: EndpointScopeCancellationState) => void;
 };
 
+export function projectScopeCancellation(
+  run: ActiveEndpointScopeRun
+): EndpointScopeCancellationState {
+  const cancellationRow = (
+    blockRef: string,
+    sessionId: string,
+    error: string | null
+  ): EndpointScopeCancellationState["sessions"][number] => ({
+    blockRef,
+    sessionId,
+    status: run.cancellationRequests.has(sessionId) ? "in_flight" : error ? "failed" : "pending",
+    error
+  });
+  const sessions = [
+    ...Array.from(run.workspaceSessions, ([blockRef, session]) =>
+      cancellationRow(blockRef, session.sessionId, session.error)
+    ),
+    ...Array.from(run.workspaceStarts.values(), (start) =>
+      cancellationRow(start.input.blockRef, start.startRequestId, start.error)
+    )
+  ];
+  return {
+    scopeIdentity: run.scopeIdentity,
+    phase: sessions.some((session) => session.status === "failed") ? "failed" : "cancelling",
+    sessions
+  };
+}
+
 export function restoreWorkspaceScopeCancellation(input: {
   recovered: DesktopWorkspaceExecutionCancellationRecovery;
   locator: DesktopWorkspaceExecutionStartInput["locator"];

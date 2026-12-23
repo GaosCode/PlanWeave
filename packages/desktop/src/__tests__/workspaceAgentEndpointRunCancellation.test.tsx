@@ -476,10 +476,58 @@ describe("local owner recovery identity", () => {
       }
     };
   }
+  function recoveredStart(h: ReturnType<typeof setup>) {
+    return {
+      input: {
+        locator: h.recover.mock.calls[0][0].locator,
+        blockRef,
+        startRequestId: "request-1",
+        agentEndpointId: "endpoint-windows",
+        effectiveExecutor: { name: "codex", agentId: "codex" }
+      },
+      startRequestId: "request-1",
+      actionId: "action-1",
+      reason: "Desktop Auto Run stop requested."
+    };
+  }
   const poll = () =>
     act(async () => {
       await vi.advanceTimersToNextTimerAsync();
     });
+  it("retains a late start cancellation for its original owner only", async () => {
+    const h = setup();
+    try {
+      await act(async () => {});
+      const original = recoveredStart(h);
+      h.rerender({ ...initial, operatorProfileId: "op2" });
+      await act(async () => h.next.resolve(empty));
+      await act(async () =>
+        h.first.resolve(
+          desktopWorkspaceExecutionCancellationRecoverySchema.parse({
+            ...empty,
+            starts: [original]
+          })
+        )
+      );
+      expect(h.result.current.run.cancellation).toBeNull();
+      await act(h.result.current.run.stop);
+      expect(h.cancel).not.toHaveBeenCalled();
+      h.rerender(initial);
+      expect(h.result.current.run.cancellation).toMatchObject({
+        phase: "failed",
+        sessions: [{ sessionId: original.startRequestId }]
+      });
+      h.cancel.mockResolvedValue({
+        version: "planweave.workspace-start-cancellation/v1",
+        confirmed: true
+      });
+      await act(h.result.current.run.stop);
+      expect(h.cancel).toHaveBeenCalledExactlyOnceWith(original);
+      expect(h.result.current.run.cancellation).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
   it.each([
     true,
     false
@@ -487,18 +535,7 @@ describe("local owner recovery identity", () => {
     const h = setup();
     try {
       await act(async () => {});
-      const original = {
-        input: {
-          locator: h.recover.mock.calls[0][0].locator,
-          blockRef,
-          startRequestId: "request-1",
-          agentEndpointId: "endpoint-windows",
-          effectiveExecutor: { name: "codex", agentId: "codex" }
-        },
-        startRequestId: "request-1",
-        actionId: "action-1",
-        reason: "Desktop Auto Run stop requested."
-      };
+      const original = recoveredStart(h);
       await act(async () =>
         h.first.resolve(
           desktopWorkspaceExecutionCancellationRecoverySchema.parse({
